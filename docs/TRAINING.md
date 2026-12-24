@@ -1,0 +1,97 @@
+# 从零训练行鹤输入法 XHIM
+
+在仓库根目录运行下列命令。只想运行输入法或测试解码器时，请看 [快速开始](../README.md)。
+
+## 下载和复用语料
+
+[training/sources.json](../training/sources.json) 集中记录下载直链和 SHA-256 校验值。[下载脚本](../training/fetch.py) 直接读取这份清单。只下载语料需要 Python 3.11 或更高版本，以及 PATH 中的 curl。
+
+```shell
+python training/fetch.py
+```
+
+|原始文件|数据范围|版本|
+|---|---|---|
+|`cmn_sentences.tsv.bz2`|Tatoeba 普通话例句|基线日期 2026-12-19，下载地址随官方更新|
+|`mdn.zip`|MDN 简体中文文档，含用于补充英文词典的代码和标记|固定 Git 提交，清单同时记录基线缓存的归档校验值|
+|`wiki.parquet`|中文维基百科 20231101.zh 的第 2 个分片|固定数据集修订和分片|
+
+下载器校验已有文件，仅下载缺失项。换机时也可以直接复制 `data/raw/` 后运行相同命令。每次成功校验后，脚本将实际使用的文件地址和校验值写入本机 `data/raw/sources.json`。jieba 词典、pypinyin 读音表和 OpenCC 转换表随[指定版本的依赖](../training/requirements.txt)安装，混输模板由 [prepare.py](../training/prepare.py) 和 [adapt_terms.py](../training/adapt_terms.py) 生成。
+
+[Tatoeba 每周更新](https://tatoeba.org/en/downloads)。如需与基线使用完全相同的例句，请保留或复制原来的 `cmn_sentences.tsv.bz2`。若接受新快照，单独下载用 `python training/fetch.py --new-tatoeba`，完整训练用 `.\training\train.ps1 -NewTatoeba`。该选项仍复用已有缓存，仅放宽普通话例句的版本校验。更换语料会改变评测结果。
+
+## 环境和执行
+
+重训会覆盖 `model/` 中的三个运行文件及本地训练记录。要保留现有版本，可在单独的工作副本中运行。首次下载的三个原始文件共约 374 MB，GPU 版 PyTorch 依赖单独下载。下列环境按本机 Windows、Python 3.13 和 CUDA 12.8 版 PyTorch 配置。
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r training/requirements.txt
+.\.venv\Scripts\python.exe -m pip install torch==2.8.0+cu128 --index-url https://download.pytorch.org/whl/cu128 --extra-index-url https://pypi.org/simple
+.\training\train.ps1
+```
+
+训练流程需要 Rust 稳定版、Cargo 和 curl，Windows 使用 MSVC 工具链。训练入口先构建 [xhim-tools](../crates/xhim-tools/)，再获取并校验语料、生成训练数据、训练模型和排序器。最终导出后调用 `cargo xhim check` 检查数据隔离、运行 Rust 工作区测试并记录[评测历史](BENCHMARKS.md)。GPU 训练固定了随机种子，结果仍可能受硬件和算子版本影响。
+
+## 数据目录
+
+[训练入口](../training/train.ps1) 按顺序执行各阶段。[路径定义](../training/paths.py) 把本机数据放在 `data/`，首次运行会自动建目录。
+
+|目录|内容|
+|---|---|
+|`data/raw/`|原始压缩包、Parquet 和本次下载的 `sources.json`|
+|`data/processed/`|切分文本、词频、二进制训练样本、按键及排序特征|
+|`data/checkpoints/`|训练检查点 `lm.pt`，包含 FP32 参数、对应词表和自归一化常量|
+|`data/reports/`|当前训练记录、评测结果和开发集错例|
+|`data/logs/`|本机保存的安装和训练日志|
+|`model/`|桌面端所用的量化权重、词典、排序器和许可文本。只有许可文本纳入 Git|
+
+## 导出和部署
+
+基础训练在 CUDA 上使用 BF16 混合精度，模型主参数以 FP32 保存。导出时直接从 FP32 参数逐行计算 INT8 权重和缩放系数。额外转一次 FP16 会引入一次舍入，当前桌面解码器也不读取 FP16 文件。
+
+训练脚本在基础训练完成后调用一次 [export.py](../training/export.py)，用量化后的模型采集排序器训练候选。术语补训后再次导出，得到最终的部署权重。中间检查点只写入本机训练目录。
+
+已有 `data/checkpoints/lm.pt` 时，可在安装了训练依赖的环境中单独重新导出语言模型。这一步不读取原始语料，也不修改词典或排序器。
+
+```powershell
+.\.venv\Scripts\python.exe training/export.py
+```
+
+|运行文件|生产者|内容|
+|---|---|---|
+|`model/lm.int8.safetensors`|[export.py](../training/export.py)|语言模型，约 16 MB|
+|`model/lexicon.json`|[lexicon.py](../training/lexicon.py)|双拼索引 `cn`、英文词表 `en`、术语列表 `pinned`、备选写法 `variants` 和上下文提示 `caseHints`|
+|`model/rank.json`|[rank.py](../training/rank.py)|按 [解码器](../crates/xhim-core/src/lib.rs) 特征顺序排列的 10 个系数|
+
+[加载器](../crates/xhim-model/src/lib.rs) 读取型号为 `xhim-neural-5gram-v1` 的 SafeTensors。元数据 `vocab` 按 ID 顺序存储词表，前四项固定为 `<s>`、`<unk>`、`<en>`、`<num>`。元数据 `logz` 保存自归一化常量，`quantization` 为 `symmetric-int8-per-row`。
+
+设词表长度为 V，向量维度为 D。`context.weight` 是形状为 [4V, D] 的 INT8 矩阵，按上文位置从远到近排列。`output.weight` 的形状为 [V, D]。对应的 `context.scale` 和 `output.scale` 各行有一个 FP32 缩放系数，`output.bias` 为 V 个 FP32 偏置。启动时将量化值乘以每行的缩放系数，恢复为 FP32 参与运算，实际内存占用高于文件大小。
+
+命令行和[测试台](WORKBENCH.md)共用 Rust 模型库和解码库。完整导出后执行 `cargo xhim check --strict` 对照固定基线，在测试台底栏刷新模型即可复测本机错例。测试台和命令行工具均为独立开发工具。
+
+## 单独更新词典
+
+如果已有本版 `prepare.py` 生成的 `data/processed/` 和 `data/raw/mdn.zip`，在项目根目录执行以下两步即可更新词典并检查数据划分。旧版 `counts.json` 只记录一种写法，需先用 `prepare.py` 从相同原始材料重新生成。若更换了语料或神经词表，按完整流程重训。
+
+```powershell
+.\.venv\Scripts\python.exe training/lexicon.py
+.\.venv\Scripts\python.exe tests/check_data.py
+```
+
+这一步同时刷新开发集和测试集的按键文件。它不会更新语言模型或排序器。已有部署权重时，可按[评测说明](BENCHMARKS.md)对照，然后重新打包。
+
+英文索引包含 30,735 个词条，其中 4,229 个保留了大小写备选。词频统计使用训练集。额外从 MDN 训练文档原文补入重复出现的 5–24 字母标识符，允许整词命中，限制它们参与短前缀补全。代码块不进入语言模型训练。文档的训练、开发和测试划分与正文清洗共用同一个函数。
+
+用例句、MDN 和百科训练正文统计英文词左侧或右侧的两个汉字。某写法在该上下文至少出现 3 次，且占比达到 75% 时，可覆盖默认写法，例如 `map方法` 和 `Map对象`。对全小写按键的完整候选，先做词级排序，再生成大小写备选。同一候选中重复的英文词可以一起切换写法。手打大写的分段跳过自动恢复。
+
+## 模型与解码
+
+1. [prepare.py](../training/prepare.py) 按 Tatoeba 句子 ID、MDN 文档路径或维基条目 ID 划分数据，繁转简，切片、去重及生成短语样本。训练文本来自 859,137 个例句字符、3,858,294 个技术文档字符、42,001,095 个百科字符和 1,524,034 个模板字符，共 48,242,560 个字符，包括保留的空格。额外模板只进入训练集。验证仅采样了一部分。
+2. [flypy.py](../training/flypy.py) 校验拼音音节并映射小鹤键位。[lexicon.py](../training/lexicon.py) 汇总 149,186 条中文词条读音并生成英文索引。中文完整音节、英文、数字等都可以从不同位置开始，无需把整串按固定奇偶切分。未完成的末码、部分简拼和英文前缀可产生额外候选。邻键纠错只覆盖 4–14 键的单个中文词条一次替换。
+3. [train.py](../training/train.py) 在 RTX 4060 上随机初始化 15,736,832 参数的前馈神经五元语言模型。前四个文本单元分别查表，求和后经过 ReLU，预测下一单元。词表 8,192，维度 384。以交叉熵加自归一化损失训练 10,000 步，每步 6,144 个目标。术语补训前的抽样验证负对数似然为 4.39475。模板、例句和 MDN 训练时加权采样。没有使用预训练大模型。
+4. [xhim-core](../crates/xhim-core/src/lib.rs) 在每个按键位置保留 8 条常规路径。后续按键完整匹配两个字及以上中文词条时，允许一条被淘汰的英文术语路径继续竞争。例如 `ai` 和“大模型”共同打分，避免只根据左侧文字过早放弃 `AI`。自归一化让解码时只需计算命中词条对应的输出向量。候选共享本次查询内已算出的状态。输入时仅对变化的分句及上文受影响的分句重新搜索。
+5. [rank.py](../training/rank.py) 写入 `data/processed/pairs.json`，调用 [`cargo xhim features`](../crates/xhim-tools/src/features.rs) 读取词典和量化语言模型。此时无需 `rank.json`，已有的排序权重也不会参与采样。从前 32 条路径中取完整候选，在恢复大小写前按忽略英文大小写的文本去重。每组首项为正确答案，随后最多 15 个负例。找不到正确答案或没有竞争项时跳过该组。特征写入 `data/processed/features.json`，由 Python 读取并训练排序器。排序器用 10 项特征校准词典代价、神经分数、分段数、英文词长及术语等。大小写显式指定或带数字的串保留原始路径排序。
+6. [adapt_terms.py](../training/adapt_terms.py) 使用 11,520 条合成及回放样本继续训练 240 步，只更新 AI、GPT、ChatGPT、OpenAI、DeepSeek、Qwen 六个英文词在四个位置的 24 行上下文权重。中文词的参数保持不变。示例中的“AI大模型”属于针对性测试，不计入独立评测集。
+
+随仓库保存的[语料统计](baseline/corpus.json)、[训练记录](baseline/train.json)和[评测结果](BENCHMARKS.md)对应当前基线。重训或评测不会自动更新这组记录。排序器训练详情和系数保存在本机 `data/reports/rank.json`。更新分发模型时请一并核对下载清单、基线和[材料来源](SOURCES.md)。

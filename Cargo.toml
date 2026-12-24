@@ -1,0 +1,8 @@
+[workspace]
+members = ["crates/xhim-model", "crates/xhim-core", "crates/xhim-workbench", "crates/xhim-tools"]
+default-members = ["crates/xhim-model", "crates/xhim-core"]
+resolver = "3"
+
+[profile.workbench]
+inherits = "release"
+strip = true

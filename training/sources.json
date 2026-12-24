@@ -1,0 +1,16 @@
+{
+  "cmn_sentences.tsv.bz2": {
+    "snapshot": "2026-12-19",
+    "url": "https://downloads.tatoeba.org/exports/per_language/cmn/cmn_sentences.tsv.bz2",
+    "sha256": "15b0a9cd4ca288c87954b2fa1e0e16fb04cf46cb58964203384140e6307bcf3a"
+  },
+  "mdn.zip": {
+    "url": "https://codeload.github.com/mdn/translated-content/zip/58184de02739b4908bb027ec8abab48a45b17dbf",
+    "sha256": "4fef516c4967d22a691a605ebc6e80b1c2a69451b8a5528f4e8ab6eb5fa3a593",
+    "baseline_sha256": "35878ceb06d53511cc0137aa7fb6e8c3e31abafa8bdc1fe24ca43800a64d59c3"
+  },
+  "wiki.parquet": {
+    "url": "https://huggingface.co/datasets/wikimedia/wikipedia/resolve/b04c8d1ceb2f5cd4588862100d08de323dccfbaa/20231101.zh/train-00001-of-00006.parquet",
+    "sha256": "038b08e5aae38b5a1671794cee3fa0d4952c0d00fa0890a903d2de3f3fe5f703"
+  }
+}

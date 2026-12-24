@@ -1,0 +1,10 @@
+[package]
+name = "xhim-model"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+safetensors = "0.6"
+serde_json = { version = "1", features = ["float_roundtrip"] }

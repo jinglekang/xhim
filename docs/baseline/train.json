@@ -1,0 +1,164 @@
+{
+  "device": "NVIDIA GeForce RTX 4060",
+  "torch": "2.8.0+cu128",
+  "parameters": 15736832,
+  "train_pool": 57369722,
+  "batch": 6144,
+  "seed": 942,
+  "history": [
+    {
+      "step": 0,
+      "dev_nll": 9.01171,
+      "dev_logz_rmse": 0.01374,
+      "seconds": 0.16
+    },
+    {
+      "step": 50,
+      "dev_nll": 7.15746,
+      "dev_logz_rmse": 0.48217,
+      "seconds": 1.3
+    },
+    {
+      "step": 250,
+      "dev_nll": 5.12761,
+      "dev_logz_rmse": 0.48672,
+      "seconds": 5.15
+    },
+    {
+      "step": 500,
+      "dev_nll": 4.86142,
+      "dev_logz_rmse": 0.45454,
+      "seconds": 9.96
+    },
+    {
+      "step": 1000,
+      "dev_nll": 4.71749,
+      "dev_logz_rmse": 0.45679,
+      "seconds": 19.74
+    },
+    {
+      "step": 1500,
+      "dev_nll": 4.6533,
+      "dev_logz_rmse": 0.46332,
+      "seconds": 29.41
+    },
+    {
+      "step": 2000,
+      "dev_nll": 4.6157,
+      "dev_logz_rmse": 0.45741,
+      "seconds": 39.38
+    },
+    {
+      "step": 2500,
+      "dev_nll": 4.59061,
+      "dev_logz_rmse": 0.45899,
+      "seconds": 49.06
+    },
+    {
+      "step": 3000,
+      "dev_nll": 4.56424,
+      "dev_logz_rmse": 0.46236,
+      "seconds": 58.69
+    },
+    {
+      "step": 3500,
+      "dev_nll": 4.54433,
+      "dev_logz_rmse": 0.45581,
+      "seconds": 68.76
+    },
+    {
+      "step": 4000,
+      "dev_nll": 4.52252,
+      "dev_logz_rmse": 0.45815,
+      "seconds": 78.42
+    },
+    {
+      "step": 4500,
+      "dev_nll": 4.5011,
+      "dev_logz_rmse": 0.45307,
+      "seconds": 88.1
+    },
+    {
+      "step": 5000,
+      "dev_nll": 4.48631,
+      "dev_logz_rmse": 0.447,
+      "seconds": 97.8
+    },
+    {
+      "step": 5500,
+      "dev_nll": 4.47044,
+      "dev_logz_rmse": 0.44471,
+      "seconds": 107.47
+    },
+    {
+      "step": 6000,
+      "dev_nll": 4.4584,
+      "dev_logz_rmse": 0.43793,
+      "seconds": 117.36
+    },
+    {
+      "step": 6500,
+      "dev_nll": 4.44685,
+      "dev_logz_rmse": 0.43727,
+      "seconds": 127.56
+    },
+    {
+      "step": 7000,
+      "dev_nll": 4.4361,
+      "dev_logz_rmse": 0.43621,
+      "seconds": 137.23
+    },
+    {
+      "step": 7500,
+      "dev_nll": 4.42557,
+      "dev_logz_rmse": 0.43348,
+      "seconds": 147.0
+    },
+    {
+      "step": 8000,
+      "dev_nll": 4.41431,
+      "dev_logz_rmse": 0.42864,
+      "seconds": 156.79
+    },
+    {
+      "step": 8500,
+      "dev_nll": 4.40403,
+      "dev_logz_rmse": 0.42499,
+      "seconds": 166.48
+    },
+    {
+      "step": 9000,
+      "dev_nll": 4.39863,
+      "dev_logz_rmse": 0.42141,
+      "seconds": 176.15
+    },
+    {
+      "step": 9500,
+      "dev_nll": 4.39476,
+      "dev_logz_rmse": 0.42343,
+      "seconds": 186.27
+    },
+    {
+      "step": 10000,
+      "dev_nll": 4.39475,
+      "dev_logz_rmse": 0.42276,
+      "seconds": 196.07
+    }
+  ],
+  "term_adaptation": {
+    "terms": [
+      "AI",
+      "GPT",
+      "ChatGPT",
+      "OpenAI",
+      "DeepSeek",
+      "Qwen"
+    ],
+    "seed": 615,
+    "steps": 240,
+    "batch": 768,
+    "samples": 11520,
+    "targets": 29622,
+    "rows": 24
+  }
+}

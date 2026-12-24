@@ -1,0 +1,19 @@
+# 行鹤输入法 XHIM 训练材料与致谢
+
+本机训练使用公开文本、词典及自行编写的短语模板。没有下载预训练权重，也没有收集个人输入记录。将原文转简体、去除标记、按标点切分，统计词频、合成按键后训练。测试台保存的错例不参与训练。
+
+|材料|版本与范围|来源及许可标注|
+|---|---|---|
+|普通话例句|cmn_sentences，按句子 ID 切分样本，基线快照为 2026-12-19|[Tatoeba 贡献者](https://tatoeba.org/en/downloads) · [CC BY 2.0 FR](https://creativecommons.org/licenses/by/2.0/fr/)|
+|MDN 文档|translated-content 的 files/zh-cn 目录下的 index.md。正文清洗后用于训练，另从训练集原文（含代码和标记）统计英文标识符|[MDN 贡献者及修订记录](https://github.com/mdn/translated-content/tree/58184de02739b4908bb027ec8abab48a45b17dbf/files/zh-cn) · [正文 CC BY-SA 2.5](https://github.com/mdn/translated-content/blob/58184de02739b4908bb027ec8abab48a45b17dbf/LICENSE.md)|
+|中文维基百科|20231101.zh 的 train-00001-of-00006，取每篇开头至多 1,600 字，训练部分约 4,200 万字符|[维基百科贡献者](https://zh.wikipedia.org/) · [Wikimedia 数据卡与许可说明](https://huggingface.co/datasets/wikimedia/wikipedia) · [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) / GFDL|
+|词频和词条|jieba 0.42.1 的 dict.txt 中的中文词条，筛选长度和频率，转为双拼索引|[fxsjy/jieba](https://github.com/fxsjy/jieba) · MIT，许可文本见 model/jieba-LICENSE.txt|
+|词组读音与多音字|pypinyin 0.56.0，辅以人工常见读音表|[python-pinyin](https://github.com/mozillazg/python-pinyin) · MIT，许可文本见 model/pypinyin-LICENSE.txt|
+|繁简转换|OpenCC 1.4.2 的 t2s|[OpenCC](https://github.com/BYVoid/OpenCC) · Apache-2.0|
+|双拼键位依据|小鹤双拼，独立实现音节转换|[小鹤官网](https://flypy.cc/) · [Rime 小鹤规则](https://github.com/rime/rime-double-pinyin/blob/master/double_pinyin_flypy.schema.yaml)|
+
+Tatoeba 按周更新，可从句子 ID 访问对应条目和作者，格式为 https://tatoeba.org/en/sentences/show/1 。维基百科可用数据集的 url 和 id 追溯修订历史。MDN 可按相对路径查看 Git 历史。
+
+下载地址和校验值保存在源码仓库的 `training/sources.json`。在仓库根目录运行 `python training/fetch.py`，可将归档和本次校验记录下载或保存到 `data/raw/`。MDN 初次使用的主分支归档与固定提交归档根目录名不同，已核对用于训练的简体中文文档。源材料保留各自许可，重新分发前应核对所选版本的署名及相同方式共享等条件。
+
+行鹤使用小鹤双拼键位，是独立训练和实现的实验项目。

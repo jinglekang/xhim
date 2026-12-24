@@ -1,0 +1,389 @@
+use std::{
+    collections::HashSet,
+    path::Path,
+    sync::{Arc, LazyLock},
+};
+use xhim_core::{Candidate, Engine, Mode, QueryOptions, Session};
+
+const MODEL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../model");
+static ENGINE: LazyLock<Engine> = LazyLock::new(|| Engine::load(MODEL).unwrap());
+
+fn query(keys: &str) -> Vec<Candidate> {
+    ENGINE.query(keys, "", QueryOptions::default())
+}
+
+fn check_first(keys: &str, goal: &str) {
+    let rows = query(keys);
+    assert_eq!(rows[0].text, goal, "{keys}");
+    let mut seen = HashSet::new();
+    for row in &rows {
+        assert!(row.cost.is_finite() && seen.insert(&row.text), "{keys}");
+        assert_eq!(row.parts.concat(), keys);
+    }
+    assert!(
+        rows.iter().any(|r| r.text == keys),
+        "{keys} missing literal fallback"
+    );
+}
+
+#[test]
+fn common_words_zero_initials_and_identifiers() {
+    for (keys, goal) in [
+        ("xnheulpb", "小鹤双拼"),
+        ("nihc", "你好"),
+        ("nihcuijp", "你好世界"),
+        ("woaini", "我爱你"),
+        ("uurufa", "输入法"),
+        ("isqk", "重庆"),
+        ("ybhh", "银行"),
+        ("ah", "昂"),
+        ("an", "安"),
+        ("nh", "你好"),
+        ("czde", "凑的"),
+        ("ysgittijn", "用Git提交"),
+        ("woysaixpddma", "我用AI写代码"),
+        ("woysgpt4xpddma", "我用GPT4写代码"),
+        ("woxlxtxipythonbmig", "我想学习Python编程"),
+        ("github", "GitHub"),
+        ("fooBar", "fooBar"),
+        ("APIv2", "APIv2"),
+    ] {
+        check_first(keys, goal);
+    }
+}
+
+#[test]
+fn acronym_survives_pruning_without_forcing_homophones() {
+    for ctx in ["", "你好", "双拼", "我用AI写代码", "使用"] {
+        let c = Session::default().compose(&ENGINE, "aidamoxk", ctx, false);
+        assert_eq!(c.text(0), "AI大模型", "{ctx}");
+        assert_eq!(c.items[0].kind, "exact");
+        assert_eq!(c.parts(0), ["ai", "damoxk"]);
+    }
+    for (keys, goal) in [
+        ("AIdamoxk", "AI大模型"),
+        ("aidamoxkxylm", "AI大模型训练"),
+        ("aidayuyjmoxk", "AI大语言模型"),
+        ("woysaidamoxk", "我用AI大模型"),
+        ("uiysaidamoxk", "使用AI大模型"),
+        ("aimoxk", "AI模型"),
+        ("aidayzxi", "爱打游戏"),
+        ("woaidahd", "我爱大海"),
+        ("woaidazirj", "我爱大自然"),
+    ] {
+        check_first(keys, goal);
+    }
+}
+
+#[test]
+fn context_and_complete_paths() {
+    let mut s = Session::default();
+    for (ctx, word) in [("我", "爱"), ("生成式", "AI"), ("我，生成式", "AI")] {
+        assert_eq!(s.compose(&ENGINE, "ai", ctx, false).text(0), word);
+        assert_eq!(
+            ENGINE.query("ai", ctx, QueryOptions::default())[0].text,
+            word
+        );
+    }
+    for word in ["错的", "code"] {
+        assert!(query("code").iter().any(|r| r.text == word));
+    }
+    assert_eq!(query("ysgittijn")[0].parts, ["ys", "git", "tijn"]);
+    for keys in [
+        "xnheulpb",
+        "ysgittijn",
+        "woaini",
+        "nihc",
+        "github",
+        "hh",
+        "woysaixpddma",
+        "uuruf",
+    ] {
+        for r in ENGINE.query(
+            keys,
+            "",
+            QueryOptions {
+                partial: false,
+                ..Default::default()
+            },
+        ) {
+            assert_eq!(r.parts.concat(), keys);
+            assert!(matches!(r.kind, "exact" | "raw"));
+        }
+    }
+    assert!(ENGINE.reachable("aidamoxk", "ai大模型"));
+    assert!(!ENGINE.reachable("nihc", "重庆"));
+}
+
+#[test]
+fn complete_identifier_boundaries() {
+    for (keys, text, parts) in [
+        (
+            "filterunitsuuxk",
+            "filterUnits属性",
+            vec!["filterunits", "uuxk"],
+        ),
+        (
+            "timeremainingfhfa",
+            "timeRemaining方法",
+            vec!["timeremaining", "fhfa"],
+        ),
+        ("scrollwidth", "scrollWidth", vec!["scrollwidth"]),
+    ] {
+        let first = &query(keys)[0];
+        assert_eq!(first.text, text, "{keys}");
+        assert_eq!(first.parts, parts);
+        assert_eq!(first.kind, "exact");
+    }
+}
+
+#[test]
+fn case_hints_explicit_case_and_session_preference() {
+    for (keys, text) in [
+        ("originbntz", "Origin标头"),
+        ("originuuxk", "origin属性"),
+        ("mapfhfa", "map方法"),
+        ("mapdvxl", "Map对象"),
+        ("Mapfhfa", "Map方法"),
+        ("iduuxk", "id属性"),
+        ("IDuuxk", "ID属性"),
+    ] {
+        check_first(keys, text);
+    }
+    let mut s = Session::default();
+    assert_eq!(
+        s.compose(&ENGINE, "origin", "发送", false).text(0),
+        "Origin"
+    );
+    assert_eq!(s.compose(&ENGINE, "origin", "", false).text(0), "origin");
+    assert_eq!(s.compose(&ENGINE, "fetch", "", false).text(0), "fetch");
+    s.remember("fetch", "Fetch");
+    assert_eq!(s.compose(&ENGINE, "fetch", "", false).text(0), "Fetch");
+    assert_eq!(query("fetch")[0].text, "fetch");
+}
+
+#[test]
+fn repeated_identifiers_change_case_together() {
+    check_first("webheweb", "Web和Web");
+    let rows = query("webheweb");
+    assert!(rows.iter().any(|r| r.text == "web和web"));
+    assert!(
+        !rows
+            .iter()
+            .any(|r| matches!(r.text.as_str(), "web和Web" | "Web和web"))
+    );
+}
+
+#[test]
+fn training_path_precedes_case_restoration_and_reranking() {
+    let rows = ENGINE.training_candidates("fetch").unwrap();
+    assert_eq!(
+        rows.iter()
+            .filter(|(w, _)| w.eq_ignore_ascii_case("fetch"))
+            .count(),
+        1
+    );
+    assert!(
+        rows.iter()
+            .all(|(_, f)| f.len() == 10 && f.iter().all(|v| v.is_finite()))
+    );
+    assert!(ENGINE.training_candidates("非法").is_err());
+    let neural = Engine::load_for(Path::new(MODEL), Mode::Neural).unwrap();
+    assert_eq!(rows, neural.training_candidates("fetch").unwrap());
+    let dictionary = Engine::load_for(MODEL, Mode::Dictionary).unwrap();
+    assert!(dictionary.training_candidates("fetch").is_err());
+    assert_eq!(
+        dictionary.query("nihc", "", Default::default())[0].text,
+        "你好"
+    );
+}
+
+#[test]
+fn partial_completion_and_optional_correction() {
+    for (code, word, kind) in [
+        ("uuruf", "输入法", "partial"),
+        ("pyth", "Python", "predict"),
+    ] {
+        assert!(query(code).iter().any(|p| p.text == word && p.kind == kind));
+    }
+    let mut s = Session::default();
+    assert!(
+        s.compose(&ENGINE, "nihv", "", true)
+            .items
+            .iter()
+            .any(|p| p.text == "你好" && p.kind == "correct")
+    );
+    assert!(s.compose(&ENGINE, "nihv", "", false).rank("你好").is_none());
+}
+
+#[test]
+fn literal_fallback_paging_and_session_isolation() {
+    assert!(query("").is_empty());
+    for k in [
+        "newName_2.0",
+        &"x".repeat(90),
+        "aaa",
+        "<div>",
+        "aB",
+        "ai",
+        "键盘",
+    ] {
+        assert!(query(k).iter().any(|r| r.text == k));
+    }
+    let mut s = Session::default();
+    let yi = s.compose(&ENGINE, "yi", "", false);
+    assert!(yi.items.len() > 100);
+    let last = &yi.items.last().unwrap().text;
+    s.remember("yi", last);
+    assert_eq!(s.compose(&ENGINE, "yi", "", false).text(0), *last);
+    s.set_dictionary([("XH".into(), "行鹤".into())]);
+    assert_eq!(
+        s.compose(&ENGINE, "xh,yi!", "", false).text(0),
+        format!("行鹤，{last}！")
+    );
+    assert_ne!(
+        Session::default().compose(&ENGINE, "yi", "", false).text(0),
+        *last
+    );
+}
+
+#[test]
+fn whole_paragraphs_and_punctuation() {
+    for (keys, text) in [
+        ("nihc,aidamoxk!", "你好，AI大模型！"),
+        (
+            "nihc，woysaixpddma。jbtmtmqizfmeyh?",
+            "你好，我用AI写代码。今天天气怎么样？",
+        ),
+        ("nihc.uijp;woaini!", "你好。世界；我爱你！"),
+        (
+            r#"nihc:"aidamoxk"(aivingti)..."#,
+            "你好：“AI大模型”（AI智能体）……",
+        ),
+        ("『nihc』、[uijp]?!", "『你好』、【世界】？！"),
+        ("...?!", "……？！"),
+        (
+            "你好，uijp。🙂\r\nysgittijn!",
+            "你好，世界。🙂\r\n用Git提交！",
+        ),
+        ("nihc,🙂\r\nuijp.", "你好，🙂\r\n世界。"),
+    ] {
+        check_first(keys, text);
+    }
+    check_first(
+        &("nihc, ".repeat(20) + "woaini."),
+        &("你好， ".repeat(20) + "我爱你。"),
+    );
+    check_first(&"nihcuijp".repeat(12), &"你好世界".repeat(12));
+}
+
+#[test]
+fn numbers_times_versions_and_links() {
+    for (keys, goal) in [
+        ("nihc:3.14,12:30.", "你好：3.14，12:30。"),
+        ("woysgpt4.5xpddma!", "我用GPT4.5写代码！"),
+        ("nihc(newName_2.0);uijp!", "你好（newName_2.0）；世界！"),
+        (
+            "nihc,https://example.com/a?q=0.5。a@b.cn!",
+            "你好，https://example.com/a?q=0.5。a@b.cn！",
+        ),
+    ] {
+        check_first(keys, goal);
+    }
+}
+
+#[test]
+fn final_alternatives_preserve_surrounding_text() {
+    let mut s = Session::default();
+    s.set_dictionary([("xh".into(), "行鹤".into())]);
+    s.remember("ai", "AI");
+    let c = s.compose(&ENGINE, "xh,nihc;ai!", "", false);
+    assert_eq!(c.prefix, "行鹤，你好；");
+    assert_eq!(c.code, "ai");
+    assert_eq!(c.items[0].text, "AI");
+    assert_eq!(c.suffix, "！");
+    assert!(
+        s.compose(&ENGINE, "xh,code!", "", false)
+            .rank("行鹤，code！")
+            .is_some()
+    );
+    assert_eq!(
+        s.compose(&ENGINE, "xh,ai!", "", false).text(0),
+        "行鹤，AI！"
+    );
+}
+
+#[test]
+fn completed_clauses_are_reused_and_edits_invalidate_cache() {
+    let mut s = Session::default();
+    let first = s.compose(&ENGINE, "nihc,", "", false);
+    let next = s.compose(&ENGINE, "nihc,ai", "", false);
+    assert_eq!(next.prefix, "你好，");
+    assert!(Arc::strong_count(&first.items) > 1);
+    assert_eq!(s.compose(&ENGINE, "uijp,ai", "", false).prefix, "世界，");
+    assert_eq!(Arc::strong_count(&first.items), 1);
+    assert!(
+        s.compose(&ENGINE, "uijp,nihv!", "", false)
+            .rank("世界，你好！")
+            .is_none()
+    );
+    let fixed = s.compose(&ENGINE, "uijp,nihv!", "", true);
+    assert!(fixed.rank("世界，你好！").is_some());
+    assert!(s.compose(&ENGINE, "", "", false).items.is_empty());
+    assert_eq!(Arc::strong_count(&fixed.items), 1);
+}
+
+#[test]
+fn typing_and_backspacing_match_fresh_decode() {
+    let mut session = Session::default();
+    for text in [
+        "nihc,aidamoxk!",
+        "mapfhfa;webheweb?",
+        "woaini,3.14!",
+        "APIv2",
+        "newName_2.0",
+        "jbtmtmqizfmeyh",
+        "scrollwidth",
+    ] {
+        for i in (0..=text.len()).chain((0..text.len()).rev()) {
+            let keys = &text[..i];
+            let cached = session.compose(&ENGINE, keys, "", false);
+            assert_eq!(
+                cached,
+                Session::default().compose(&ENGINE, keys, "", false),
+                "{keys}"
+            );
+            for i in 0..cached.items.len() {
+                assert_eq!(cached.parts(i).concat(), keys);
+                assert_eq!(cached.rank(&cached.text(i)), Some(i + 1));
+            }
+        }
+    }
+}
+
+#[test]
+fn assessment_and_desktop_share_top_ten() {
+    for keys in [
+        "ai",
+        "code",
+        "woaini",
+        "aidamoxk",
+        "webheweb",
+        "filterunitsuuxk",
+        "mapfhfa",
+        "xnheulpb",
+    ] {
+        let normal = query(keys);
+        let expanded = ENGINE.query(
+            keys,
+            "",
+            QueryOptions {
+                limit: 32,
+                ..Default::default()
+            },
+        );
+        let desktop = Session::default().compose(&ENGINE, keys, "", false);
+        assert_eq!(normal[..10], expanded[..10], "{keys}");
+        assert_eq!(normal[..10], desktop.items[..10], "{keys}");
+    }
+}

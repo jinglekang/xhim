@@ -1,0 +1,65 @@
+use safetensors::tensor::{Dtype, TensorView, serialize};
+use std::collections::HashMap;
+use xhim_model::{Model, Scorer};
+
+// One hidden unit and five words keep the expected scores hand-checkable.
+fn weights(scale: f32) -> Vec<u8> {
+    let meta = HashMap::from([
+        ("format".into(), "xhim-neural-5gram-v1".into()),
+        ("quantization".into(), "symmetric-int8-per-row".into()),
+        (
+            "vocab".into(),
+            r#"["<s>","<unk>","<en>","<num>","ai"]"#.into(),
+        ),
+        ("logz".into(), "10".into()),
+    ]);
+    let scales = scale.to_le_bytes().repeat(20);
+    let bias = 0.5f32.to_le_bytes().repeat(5);
+    let tensors = [
+        (
+            "context.weight",
+            TensorView::new(Dtype::I8, vec![20, 1], &[1; 20]).unwrap(),
+        ),
+        (
+            "context.scale",
+            TensorView::new(Dtype::F32, vec![20], &scales).unwrap(),
+        ),
+        (
+            "output.weight",
+            TensorView::new(Dtype::I8, vec![5, 1], &[254; 5]).unwrap(),
+        ),
+        (
+            "output.scale",
+            TensorView::new(Dtype::F32, vec![5], &scales[..20]).unwrap(),
+        ),
+        (
+            "output.bias",
+            TensorView::new(Dtype::F32, vec![5], &bias).unwrap(),
+        ),
+    ];
+    serialize(tensors, Some(meta)).unwrap()
+}
+
+#[test]
+fn scores_signed_weights_and_advances_four_token_context() {
+    let model = Model::read(&weights(0.5)).unwrap();
+    let state = model.start("我 GPT4 42");
+    assert_eq!(state, [0, 1, 2, 3]);
+    let mut scorer = Scorer::default();
+    // Four activations of 0.5, signed weight -2 * 0.5, and bias 0.5.
+    let expected = ([1, 2, 3, 4], 11.5);
+    assert_eq!(scorer.advance(&model, state, "AI"), expected);
+    assert_eq!(scorer.advance(&model, state, "ai"), expected);
+    assert_eq!(scorer.advance(&model, state, "Rust"), ([1, 2, 3, 2], 14.5));
+    assert_eq!(scorer.advance(&model, state, "你好"), ([2, 3, 1, 1], 33.0));
+}
+
+#[test]
+fn rejects_truncation_and_invalid_row_scales() {
+    let mut data = weights(0.5);
+    data.pop();
+    assert!(Model::read(&data).is_err());
+    for scale in [0., -1., f32::NAN, f32::INFINITY] {
+        assert!(Model::read(&weights(scale)).is_err());
+    }
+}

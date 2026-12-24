@@ -1,0 +1,35 @@
+use super::*;
+use std::sync::LazyLock;
+
+static LEX: LazyLock<Lexicon> =
+    LazyLock::new(|| Lexicon::read(&std::fs::read("../../model/lexicon.json").unwrap()).unwrap());
+
+#[test]
+fn spelling_variants_and_hints_preserve_keys() {
+    for (key, forms) in &LEX.variants {
+        let mut seen = HashSet::from([&LEX.en[key].0]);
+        for (word, count) in forms {
+            assert_eq!(&word.to_ascii_lowercase(), key);
+            assert!(seen.insert(word) && *count > 0.);
+        }
+    }
+    for (key, hints) in &LEX.hints {
+        for (cue, word) in hints {
+            let chars = cue
+                .strip_prefix('_')
+                .or_else(|| cue.strip_suffix('_'))
+                .unwrap();
+            assert!(
+                chars.chars().count() == 2 && chars.chars().all(|c| ('一'..='鿿').contains(&c))
+            );
+            assert!(LEX.variants[key].iter().any(|(w, _)| w == word));
+        }
+    }
+}
+
+#[test]
+fn chinese_words_consume_two_keys_per_character() {
+    assert!(!LEX.cn.is_empty());
+    let broken = r#"{"cn":{"ni":[["你好",1]]},"en":{},"variants":{},"pinned":[],"caseHints":{}}"#;
+    assert!(Lexicon::read(broken.as_bytes()).is_err());
+}

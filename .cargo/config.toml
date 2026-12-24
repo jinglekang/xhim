@@ -1,0 +1,2 @@
+[alias]
+xhim = "run --locked --profile workbench -p xhim-tools --"

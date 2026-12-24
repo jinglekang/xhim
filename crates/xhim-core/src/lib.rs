@@ -1,0 +1,402 @@
+//! Offline decoding for XHIM. Share an Engine, keep one Session per input context.
+mod compose;
+mod lexicon;
+use anyhow::{Context, Result, ensure};
+pub use compose::{Composition, Session};
+use indexmap::IndexMap;
+use lexicon::Lexicon;
+use regex::Regex;
+use sha2::{Digest, Sha256};
+use std::{collections::HashSet, fs, path::Path, sync::LazyLock};
+use xhim_model::{Model, Scorer, State};
+
+pub struct Engine {
+    lex: Lexicon,
+    lm: Option<Model>,
+    rank: Option<Features>,
+    pub fingerprint: String,
+}
+
+/// Load only the files used by this stage. Ranker training starts with Neural.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Dictionary,
+    Neural,
+    Ranked,
+}
+
+pub type Features = [f64; 10];
+
+#[derive(Clone, Copy)]
+pub struct QueryOptions {
+    pub limit: usize,
+    pub all_singles: bool,
+    pub partial: bool,
+    pub correct: bool,
+    pub blend: f64,
+}
+
+impl Default for QueryOptions {
+    fn default() -> Self {
+        Self {
+            limit: 10,
+            all_singles: false,
+            partial: true,
+            correct: false,
+            blend: 0.72,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Candidate {
+    pub text: String,
+    pub parts: Vec<String>,
+    pub kind: &'static str,
+    pub cost: f64,
+}
+
+#[derive(Clone)]
+struct Route {
+    row: Candidate,
+    state: State,
+    lm: f64,
+    lex: f64,
+}
+
+fn best<T>(mut rows: Vec<T>, limit: usize, view: impl Fn(&T) -> &Candidate) -> Vec<T> {
+    rows.sort_by(|a, b| view(a).cost.total_cmp(&view(b).cost));
+    let mut seen = HashSet::new();
+    rows.into_iter()
+        .filter(|p| seen.insert(view(p).text.clone()))
+        .take(limit)
+        .collect()
+}
+
+static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new("[A-Za-z][A-Za-z0-9]*").unwrap());
+
+impl Engine {
+    pub fn load(dir: impl AsRef<Path>) -> Result<Self> {
+        Self::load_for(dir, Mode::Ranked)
+    }
+
+    pub fn load_for(dir: impl AsRef<Path>, mode: Mode) -> Result<Self> {
+        let mut hash = Sha256::new();
+        let mut read = |name: &str| -> Result<Vec<u8>> {
+            let path = dir.as_ref().join(name);
+            let data = fs::read(&path).with_context(|| format!("无法读取 {}", path.display()))?;
+            hash.update(name);
+            hash.update(&data);
+            Ok(data)
+        };
+        let lm = if mode == Mode::Dictionary {
+            None
+        } else {
+            Some(Model::read(&read("lm.int8.safetensors")?)?)
+        };
+        let lex = Lexicon::read(&read("lexicon.json")?)?;
+        let rank = if mode == Mode::Ranked {
+            Some(serde_json::from_slice(&read("rank.json")?)?)
+        } else {
+            None
+        };
+        let fingerprint = format!("{:x}", hash.finalize())[..12].to_owned();
+        Ok(Self {
+            lm,
+            lex,
+            rank,
+            fingerprint,
+        })
+    }
+    // The column order is shared with training/rank.py. Extract before case restoration.
+    fn features(&self, r: &Route, lm: &Model) -> Features {
+        let mut f = [
+            r.lm,
+            r.lex,
+            r.row.parts.len() as f64,
+            0.,
+            0.,
+            0.,
+            0.,
+            0.,
+            0.,
+            0.,
+        ];
+        for m in WORD.find_iter(&r.row.text) {
+            let key = m.as_str().to_ascii_lowercase();
+            f[3] += 1.;
+            if key.len() == 1 {
+                f[4] += 1.;
+            }
+            if key.len() == 2 {
+                f[5] += 1.;
+            }
+            if self.lex.pinned.contains(&key) {
+                f[6] += 1.;
+            }
+            f[7] += key.len() as f64;
+            if lm.id(&key) == 2 {
+                f[8] += 1.;
+            }
+            if !self.lex.en.contains_key(&key) {
+                f[9] += 1.;
+            }
+        }
+        f
+    }
+
+    /// Exact paths before re-ranking, spelling variants, personalization and raw fallback.
+    pub fn training_candidates(&self, keys: &str) -> Result<Vec<(String, Features)>> {
+        let lm = self.lm.as_ref().context("训练排序器需要语言模型")?;
+        ensure!(is_code(keys), "排序器样本必须为 1–64 个字母或数字");
+        let routes = self.search(keys, "", QueryOptions::default());
+        Ok(routes
+            .into_iter()
+            .filter(|p| p.row.kind == "exact")
+            .map(|p| {
+                let features = self.features(&p, lm);
+                (p.row.text, features)
+            })
+            .collect())
+    }
+
+    /// Trace a target through the same lattice without beam pruning or case restoration.
+    pub fn reachable(&self, keys: &str, goal: &str) -> bool {
+        if keys.eq_ignore_ascii_case(goal) {
+            return true;
+        }
+        if !is_code(keys) {
+            return false;
+        }
+        let k = keys.to_ascii_lowercase();
+        let target = goal.to_ascii_lowercase();
+        let mut positions = vec![HashSet::new(); k.len() + 1];
+        positions[0].insert(0);
+        for i in 0..k.len() {
+            let current = std::mem::take(&mut positions[i]);
+            if current.is_empty() {
+                continue;
+            }
+            for edge in self.lex.edges(keys, &k, i, true, false) {
+                let word = edge.word.to_ascii_lowercase();
+                for &pos in &current {
+                    if target[pos..].starts_with(&word) {
+                        positions[edge.to].insert(pos + word.len());
+                    }
+                }
+            }
+        }
+        positions[k.len()].contains(&target.len())
+    }
+
+    // Apply spelling hints after pruning so case variants do not crowd out homophones.
+    fn restore_case(&self, rows: &mut Vec<Candidate>, context: &str) {
+        let mut extra = Vec::new();
+        for row in rows.iter_mut().filter(|r| r.kind == "exact") {
+            let mut words = Vec::new();
+            let mut end = 0;
+            for m in WORD.find_iter(&row.text) {
+                words.push(&row.text[end..m.start()]);
+                words.push(m.as_str());
+                end = m.end();
+            }
+            if end == 0 {
+                continue;
+            }
+            words.push(&row.text[end..]);
+            let mut changes: IndexMap<String, Vec<usize>> = IndexMap::new();
+            for i in (1..words.len()).step_by(2) {
+                let key = words[i].to_ascii_lowercase();
+                let Some(entry) = self.lex.en.get(&key) else {
+                    continue;
+                };
+                words[i] = &entry.0;
+                if !self.lex.variants.contains_key(&key) {
+                    continue;
+                }
+                if let Some(hints) = self.lex.hints.get(&key) {
+                    let before = if i == 1 { context } else { "" };
+                    let left: String = words[i - 1]
+                        .chars()
+                        .rev()
+                        .chain(before.chars().rev())
+                        .take(2)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect();
+                    let right: String = words[i + 1].chars().take(2).collect();
+                    if let Some(form) = hints
+                        .get(&format!("_{right}"))
+                        .or_else(|| hints.get(&format!("{left}_")))
+                    {
+                        words[i] = form;
+                    }
+                }
+                changes.entry(key).or_default().push(i);
+            }
+            let restored = words.concat();
+            for (key, positions) in changes {
+                let entry = &self.lex.en[&key];
+                for (text, count) in std::iter::once(entry).chain(&self.lex.variants[&key]) {
+                    if positions.iter().all(|&i| words[i] == text) {
+                        continue;
+                    }
+                    let mut alt = words.clone();
+                    for &i in &positions {
+                        alt[i] = text;
+                    }
+                    extra.push(Candidate {
+                        text: alt.concat(),
+                        cost: row.cost + 2. + (10. / count).ln_1p(),
+                        ..row.clone()
+                    });
+                }
+            }
+            row.text = restored;
+        }
+        rows.extend(extra);
+    }
+
+    fn search(&self, raw: &str, context: &str, options: QueryOptions) -> Vec<Route> {
+        let blend = if self.lm.is_some() { options.blend } else { 0. };
+        let k = raw.to_ascii_lowercase();
+        let n = raw.len();
+        let mut grid = vec![vec![]; n + 1];
+        let mut terms: Vec<Option<Route>> = vec![None; n + 1];
+        let mut scorer = Scorer::default();
+        grid[0].push(Route {
+            state: self.lm.as_ref().map_or([0; 4], |lm| lm.start(context)),
+            lm: 0.,
+            lex: 0.,
+            row: Candidate {
+                text: String::new(),
+                parts: vec![],
+                cost: 0.,
+                kind: "exact",
+            },
+        });
+        for i in 0..n {
+            if grid[i].is_empty() {
+                continue;
+            }
+            let prev = best(std::mem::take(&mut grid[i]), 8, |p| &p.row);
+            let saved = terms[i]
+                .take()
+                .filter(|t| !prev.iter().any(|p| p.row.text == t.row.text));
+            for e in self.lex.edges(raw, &k, i, options.partial, options.correct) {
+                let word = e.base.as_deref().unwrap_or(&e.word);
+                let keep = self.lm.is_some()
+                    && e.kind == "en"
+                    && e.to < n
+                    && self.lex.pinned.contains(&word.to_ascii_lowercase());
+                let rescue = e.kind == "zh" && e.word.chars().count() >= 2;
+                for p in prev.iter().chain(saved.iter().filter(|_| rescue)) {
+                    let (state, lm) = self
+                        .lm
+                        .as_ref()
+                        .map_or((p.state, 0.), |model| scorer.advance(model, p.state, word));
+                    let kind = match e.kind {
+                        "short" | "predict" | "correct" | "partial" => e.kind,
+                        _ => p.row.kind,
+                    };
+                    let cost = p.row.cost + blend * lm + (1. - blend) * e.lex + e.penalty;
+                    let mut parts = p.row.parts.clone();
+                    parts.push(raw[i..e.to].into());
+                    let path = Route {
+                        row: Candidate {
+                            text: format!("{}{}", p.row.text, e.word),
+                            kind,
+                            parts,
+                            cost,
+                        },
+                        state,
+                        lm: p.lm + lm,
+                        lex: p.lex + e.lex,
+                    };
+                    if keep && terms[e.to].as_ref().is_none_or(|t| cost < t.row.cost) {
+                        terms[e.to] = Some(path.clone());
+                    }
+                    grid[e.to].push(path);
+                }
+            }
+        }
+        best(grid.pop().unwrap(), options.limit.max(32), |p| &p.row)
+    }
+
+    fn decode(
+        &self,
+        raw: &str,
+        context: &str,
+        options: QueryOptions,
+        preferred: Option<&String>,
+    ) -> Vec<Candidate> {
+        let pool = self.search(raw, context, options);
+        let k = raw.to_ascii_lowercase();
+        let rank = self
+            .rank
+            .as_ref()
+            .zip(self.lm.as_ref())
+            .filter(|_| raw == k && !k.bytes().any(|b| b.is_ascii_digit()));
+        let mut offset = None;
+        let mut rows = Vec::new();
+        for mut r in pool {
+            if r.row.kind == "exact"
+                && let Some((weights, lm)) = rank
+            {
+                let pred: f64 = self
+                    .features(&r, lm)
+                    .iter()
+                    .zip(weights)
+                    .map(|(x, w)| x * w)
+                    .sum();
+                r.row.cost = pred + *offset.get_or_insert(r.row.cost - pred);
+            }
+            rows.push(r.row);
+        }
+        if raw == k {
+            self.restore_case(&mut rows, context);
+        }
+        for r in &mut rows {
+            if Some(&r.text) == preferred && r.kind == "exact" {
+                r.cost -= 10.;
+            }
+        }
+        let mut rows = best(rows, options.limit, |p| p);
+        add_raw(&mut rows, raw);
+        if options.all_singles && raw.len() == 2 {
+            if let Some(entries) = self.lex.cn.get(&k) {
+                let mut seen: HashSet<_> = rows.iter().map(|r| r.text.clone()).collect();
+                for (text, _) in entries {
+                    if seen.insert(text.clone()) {
+                        rows.push(Candidate {
+                            text: text.clone(),
+                            parts: vec![raw.into()],
+                            kind: "exact",
+                            cost: 1000.,
+                        });
+                    }
+                }
+            }
+            if let Some(i) = rows.iter().position(|r| Some(&r.text) == preferred) {
+                rows[..=i].rotate_right(1);
+            }
+        }
+        rows
+    }
+}
+
+fn is_code(raw: &str) -> bool {
+    (1..=64).contains(&raw.len()) && raw.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+fn add_raw(rows: &mut Vec<Candidate>, raw: &str) {
+    if !raw.is_empty() && !rows.iter().any(|r| r.text == raw) {
+        rows.push(Candidate {
+            text: raw.into(),
+            parts: vec![raw.into()],
+            kind: "raw",
+            cost: 999.,
+        });
+    }
+}

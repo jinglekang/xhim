@@ -1,0 +1,32 @@
+# Local datasets, checkpoints, measurements and packaged applications
+/data/
+/release/
+/target/
+/model/*
+!/model/*-LICENSE.txt
+*.safetensors
+*.pt
+*.pth
+*.onnx
+*.exe
+*.log
+user.tsv
+user.tsv.tmp
+
+# Python training environment
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Local configuration and OS metadata
+.env
+.env.*
+!.env.example
+.idea/
+.vs/
+.vscode/
+.DS_Store
+Thumbs.db
+Desktop.ini
