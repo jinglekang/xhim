@@ -1,0 +1,48 @@
+[
+  {
+    "name": "回到中间分句改选",
+    "steps": [{"keys":"nihc,code,aidamoxk!"},{"select":[7,7]},{"pick":"code"}],
+    "expected": "你好，code，AI大模型！"
+  },
+  {
+    "name": "锁定后回删和续写",
+    "steps": [{"keys":"code,nihc!"},{"select":[1,1]},{"pick":"Code"},"backspace",{"keys":",uijp!"}],
+    "expected": "Code，你好，世界！"
+  },
+  {
+    "name": "分句内部改词",
+    "steps": [{"keys":"woyscodexpddma"},{"select":[4,8]},{"pick":"Code"}],
+    "expected": "我用Code写代码"
+  },
+  {
+    "name": "同码异词与前方插入",
+    "steps": [{"keys":"code,code"},{"select":[0,4]},{"pick":"code"},{"select":[5,9]},{"pick":"Code"},{"select":[0,0]},{"keys":"nihc,"}],
+    "expected": "你好，code，Code"
+  },
+  {
+    "name": "替换标点并换行",
+    "steps": [{"keys":"nihc,code"},{"pick":"code"},{"select":[4,5]},{"keys":"!\n"}],
+    "expected": "你好！\ncode"
+  },
+  {
+    "name": "改动已选词后重新解码",
+    "steps": [{"keys":"code,code"},{"pick":"Code"},{"select":[1,1]},{"pick":"code"},{"select":[0,4]},{"keys":"uijp"}],
+    "expected": "世界，Code"
+  },
+  {
+    "name": "相邻锁定后删去前词",
+    "steps": [{"keys":"codecode"},{"select":[0,4]},{"pick":"Code"},{"select":[4,8]},{"pick":"code"},{"select":[0,4]},"backspace"],
+    "expected": "code"
+  },
+  {
+    "name": "数字与金额",
+    "steps": [{"keys":"wohxle100yr!"},"backspace",{"keys":"."}],
+    "expected": "我花了100元。"
+  },
+  {
+    "name": "邻键误触后修正",
+    "correct": true,
+    "steps": [{"keys":"nihv"},{"pick":"你好"},{"keys":",aidamoxk!"}],
+    "expected": "你好，AI大模型！"
+  }
+]

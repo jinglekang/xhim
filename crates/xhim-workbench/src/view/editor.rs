@@ -37,6 +37,9 @@ impl Workbench {
         let mut page_change = 0;
         let mut send = false;
         let shortcuts = self.code_focused && !open && ui.input().preedit.is_empty();
+        let toggle_lock = shortcuts && ui.take_key(Key::F2);
+        let unlock = toggle_lock && ui.input().shift;
+        let lock = toggle_lock && !unlock;
         if !open && ui.input().command && ui.take_key(Key::Enter) {
             send = true;
         }
@@ -84,7 +87,8 @@ impl Workbench {
         if std::mem::take(&mut self.focus_code) {
             ui.focus(&input);
         }
-        if std::mem::take(&mut self.move_to_end) {
+        let move_to_end = std::mem::take(&mut self.move_to_end);
+        if move_to_end {
             ui.select_text(&input, self.keys.len()..self.keys.len());
         }
         self.code_focused = input.focused();
@@ -95,6 +99,7 @@ impl Workbench {
             && !ui.input().shift
             && !ui.input().command
             && !before.is_empty()
+            && self.valid_selection()
         {
             match ui.input().text.as_str() {
                 " " => choose = Some(0),
@@ -107,9 +112,16 @@ impl Workbench {
             }
             if choose.is_some() || page_change != 0 {
                 self.keys = before;
-                self.move_to_end = true;
+                ui.select_text(&input, self.edit.selection());
                 ui.request_repaint();
             }
+        }
+        if !move_to_end
+            && choose.is_none()
+            && page_change == 0
+            && let Some(selection) = ui.text_selection(&input)
+        {
+            self.update_selection(selection.range());
         }
         self.refresh(force);
         if page_change != 0 {
@@ -122,15 +134,51 @@ impl Workbench {
             self.insert(None);
         }
         if let Some(i) = choose {
-            self.insert(Some(self.page * PAGE + i));
+            self.pick(self.page * PAGE + i);
         }
         let preview = self.result.text(self.page * PAGE);
+        let locks = self.edit.locked().len();
         ui.row().w_fill().items_center().gap(8).children(|ui| {
             ui.text("整段预览").text_size(16).font_semibold();
+            if locks > 0 {
+                let words = self
+                    .edit
+                    .locked()
+                    .take(5)
+                    .map(|(_, row)| row.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("、");
+                if ui
+                    .button(format!("解锁 {locks} 处"))
+                    .small()
+                    .ghost()
+                    .tooltip(format!("已锁定 {words}\n取消全部锁定  Shift + F2"))
+                    .clicked()
+                    || unlock
+                {
+                    self.edit.unlock_all();
+                    self.resume_typing();
+                    ui.request_repaint();
+                }
+            } else if self.local_pick() {
+                ui.text("局部改选").text_color(RED).text_sm();
+            }
             ui.spacer();
             if icon(ui, Icon::Copy, "复制整段预览", !preview.is_empty()) {
                 ui.copy_text(&preview);
                 ui.toast("已复制预览").success();
+            }
+            if ui
+                .button("锁定")
+                .small()
+                .outline()
+                .disabled(self.result.code.is_empty() || !self.valid_selection())
+                .tooltip("保留当前页第一项，继续输入  F2")
+                .clicked()
+                || lock
+            {
+                self.lock_choice(self.page * PAGE);
+                ui.request_repaint();
             }
             if ui
                 .button("确认到编辑区")
@@ -138,7 +186,7 @@ impl Workbench {
                 .small()
                 .primary()
                 .disabled(preview.is_empty())
-                .tooltip("空格确认当前页第一项")
+                .tooltip("将整段预览写入编辑区")
                 .clicked()
             {
                 self.insert(Some(self.page * PAGE));
@@ -152,7 +200,7 @@ impl Workbench {
             .children(|ui| {
                 if preview.is_empty() {
                     ui.text("候选结果会随输入实时更新").muted().text_size(16);
-                    ui.text("空格确认整段，右键点击候选可填入预期结果。")
+                    ui.text("移动光标改分句，选中按键改词，末尾空格确认整段。")
                         .muted()
                         .text_sm();
                 } else {
@@ -184,13 +232,20 @@ impl Workbench {
                 ui.spacer();
                 if !self.expected.is_empty() && self.last.is_some() {
                     let rank = self.result.rank(&self.expected);
-                    ui.text(rank_label(rank)).font_semibold().text_color(
-                        if rank.is_some_and(|r| r <= 5) {
+                    let label = if locks > 0 {
+                        format!("锁定后 · {}", rank_label(rank))
+                    } else if self.local_pick() {
+                        format!("局部 · {}", rank_label(rank))
+                    } else {
+                        rank_label(rank)
+                    };
+                    ui.text(label)
+                        .font_semibold()
+                        .text_color(if rank.is_some_and(|r| r <= 5) {
                             GREEN
                         } else {
                             RED
-                        },
-                    );
+                        });
                 } else {
                     ui.text("区分大小写和标点").text_sm().muted();
                 }
@@ -219,7 +274,7 @@ impl Workbench {
                 .tooltip(if self.use_personal {
                     "请先关闭个人偏好"
                 } else {
-                    "仅在本机保存按键、有效上文、纠错开关、预期和原始结果"
+                    "保存原始按键的独立结果，复测不含局部改选及锁定"
                 })
                 .clicked()
             {

@@ -2,6 +2,7 @@ use super::*;
 use cpui::{Context, Key, Offscreen, Shortcut};
 use std::sync::LazyLock;
 
+mod editing;
 mod words;
 
 static ENGINE: LazyLock<Arc<Engine>> = LazyLock::new(|| {
@@ -76,6 +77,8 @@ fn render_scenarios() {
         (1040, 700, "empty"),
         (1040, 700, "preview"),
         (852, 590, "small"),
+        (1040, 700, "reselect"),
+        (852, 590, "locked"),
         (1040, 700, "cases"),
         (1040, 700, "long"),
         (852, 590, "words-empty"),
@@ -96,6 +99,24 @@ fn render_scenarios() {
                 },
                 "你好，AI大模型！".into(),
             );
+        }
+        if matches!(name, "reselect" | "locked") {
+            app.load_probe(
+                Probe {
+                    keys: concat!("nihc,", "code,", "aidamoxk!").into(),
+                    ..Default::default()
+                },
+                "你好，code，AI大模型！".into(),
+            );
+            render(&mut ctx, &mut surface, &mut app);
+            for _ in 0..12 {
+                ctx.input.push_key(Key::Left);
+            }
+            render(&mut ctx, &mut surface, &mut app);
+            assert_eq!(app.result.code, "code");
+            if name == "locked" {
+                ctx.input.text.push('2');
+            }
         }
         if name == "cases" {
             for (k, goal) in [("code", "code"), ("aidamoxk", "AI大模型"), ("nihv", "你好")] {

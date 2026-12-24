@@ -29,6 +29,7 @@ fn fingerprint() -> Result<String> {
         include_str!("../../xhim-core/src/lib.rs"),
         include_str!("../../xhim-core/src/lexicon.rs"),
         include_str!("../../xhim-core/src/compose.rs"),
+        include_str!("../../xhim-core/src/compose/preedit.rs"),
     ] {
         hash.update(source.replace("\r\n", "\n"));
     }

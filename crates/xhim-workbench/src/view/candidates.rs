@@ -93,7 +93,19 @@ impl Workbench {
             .items_center()
             .children(|ui| {
                 ui.text("名次").muted().text_sm().w(36);
-                ui.text("末段候选 / 切分").text_sm().muted().w_fill();
+                let label = if !self.valid_selection() {
+                    "请在同一分句内选词".to_owned()
+                } else if self.local_pick() {
+                    format!("改选  {}", self.result.code)
+                } else {
+                    "候选 / 切分".to_owned()
+                };
+                ui.text(&label)
+                    .text_sm()
+                    .w_fill()
+                    .truncate()
+                    .tooltip(&label)
+                    .text_color(if self.local_pick() { RED } else { MUTED });
                 ui.text("匹配").muted().text_sm().w(48);
                 ui.text("代价")
                     .muted()
@@ -156,11 +168,20 @@ impl Workbench {
                 self.expected = self.result.text(n);
                 ui.request_repaint();
             }
-            ui.tooltip(&r, format!("{}\n左键确认，右键填入整段预期", item.text));
+            let action = if self.local_pick() {
+                "锁定此处"
+            } else {
+                "确认整段"
+            };
+            ui.tooltip(&r, format!("{}\n左键{action}，右键填入整段预期", item.text));
         }
         ui.row().w_fill().h(1).bg(LINE).children(|_| {});
         ui.row().w_fill().items_center().gap(8).children(|ui| {
-            ui.text(if self.literal_digits {
+            ui.text(if self.local_pick() && self.literal_digits {
+                "点击锁定    - / = 翻页"
+            } else if self.local_pick() {
+                "1–5 锁定    - / = 翻页"
+            } else if self.literal_digits {
                 "点击选词    - / = 翻页"
             } else {
                 "1–5 选词    - / = 翻页"
@@ -187,7 +208,7 @@ impl Workbench {
             }
         });
         if let Some(i) = choice {
-            self.insert(Some(i));
+            self.pick(i);
             ui.request_repaint();
         }
     }

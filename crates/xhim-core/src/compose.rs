@@ -1,3 +1,6 @@
+mod preedit;
+pub use preedit::Preedit;
+
 use super::{Candidate, Engine, QueryOptions, add_raw, is_code};
 use regex::Regex;
 use std::{
@@ -60,33 +63,29 @@ fn number_tail(input: &str) -> usize {
     pos
 }
 
-fn split(input: &str) -> Vec<(&str, bool)> {
+fn split(input: &str) -> Vec<(usize, bool)> {
     let mut out = Vec::new();
     let mut pos = 0;
     while pos < input.len() {
         if pos > 0 && input.as_bytes()[pos - 1].is_ascii_digit() {
             let tail = number_tail(&input[pos..]);
             if tail > 0 {
-                out.push((&input[pos..pos + tail], false));
+                out.push((pos + tail, false));
                 pos += tail;
                 continue;
             }
         }
         let m = TOKEN.find_at(input, pos).unwrap();
         let s = m.as_str();
-        if s.bytes().all(|b| b.is_ascii_alphanumeric()) {
-            for j in (0..s.len()).step_by(64) {
-                out.push((&s[j..s.len().min(j + 64)], true));
-            }
-        } else {
-            out.push((s, false));
-        }
+        out.push((m.end(), s.bytes().all(|b| b.is_ascii_alphanumeric())));
         pos = m.end();
     }
     out
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Composition {
+    /// Raw key range whose alternatives appear in `items`.
+    pub active: std::ops::Range<usize>,
     pub prefix: String,
     pub suffix: String,
     pub code: String,
@@ -116,7 +115,7 @@ impl Engine {
         if is_code(raw) {
             return self.decode(raw, &context_tail("", context), options, None);
         }
-        let c = Session::default().compose_with(self, raw, context, options);
+        let c = Session::default().compose_with(self, raw, context, options, None);
         let mut rows = c
             .items
             .iter()
@@ -133,6 +132,17 @@ impl Engine {
     }
 }
 impl Composition {
+    fn append(&mut self, row: &Candidate, before: bool) {
+        if before {
+            self.prefix.push_str(&row.text);
+            self.prefix_cost += row.cost;
+            self.prefix_parts.extend_from_slice(&row.parts);
+        } else {
+            self.suffix.push_str(&row.text);
+            self.suffix_parts.extend_from_slice(&row.parts);
+        }
+    }
+
     pub fn text(&self, index: usize) -> String {
         self.items
             .get(index)
@@ -190,17 +200,32 @@ impl Session {
         context: &str,
         correct: bool,
     ) -> Composition {
+        self.compose_with(engine, raw, context, Self::interactive(correct), None)
+    }
+
+    pub fn compose_edit(
+        &mut self,
+        engine: &Engine,
+        edit: &Preedit,
+        context: &str,
+        correct: bool,
+    ) -> Composition {
         self.compose_with(
             engine,
-            raw,
+            edit.keys(),
             context,
-            QueryOptions {
-                limit: 19,
-                all_singles: true,
-                correct,
-                ..Default::default()
-            },
+            Self::interactive(correct),
+            Some(edit),
         )
+    }
+
+    fn interactive(correct: bool) -> QueryOptions {
+        QueryOptions {
+            limit: 19,
+            all_singles: true,
+            correct,
+            ..Default::default()
+        }
     }
 
     fn compose_with(
@@ -209,20 +234,23 @@ impl Session {
         raw: &str,
         context: &str,
         options: QueryOptions,
+        edit: Option<&Preedit>,
     ) -> Composition {
         if self.version != engine.fingerprint {
             self.version.clone_from(&engine.fingerprint);
             self.cache.clear();
         }
         let prev = std::mem::take(&mut self.cache);
-        let chunks = split(raw);
-        let active = chunks.iter().rposition(|(_, code)| *code);
+        let (chunks, active) = preedit::chunks(raw, edit);
         let mut result = Composition::default();
         let mut quotes = [false; 2];
-        for (i, (s, code)) in chunks.into_iter().enumerate() {
-            if !code {
+        let mut before = true;
+        let mut right_context = String::new();
+        for (i, chunk) in chunks.into_iter().enumerate() {
+            let s = &raw[chunk.range.clone()];
+            if !chunk.code {
                 let text = mark(s, &mut quotes);
-                if active.is_some_and(|a| i < a) {
+                if before && active.is_some() {
                     result.prefix.push_str(text);
                     result.prefix_parts.push(s.into());
                 } else {
@@ -231,9 +259,19 @@ impl Session {
                 }
                 continue;
             }
+            if let Some(row) = chunk.locked
+                && Some(i) != active
+            {
+                result.append(row, before);
+                continue;
+            }
             let key = (
                 s.to_owned(),
-                context_tail(&result.prefix, context),
+                if before {
+                    context_tail(&result.prefix, context)
+                } else {
+                    context_tail(&result.suffix, &right_context)
+                },
                 options.correct,
             );
             let rows = self
@@ -260,12 +298,22 @@ impl Session {
                 });
             self.cache.insert(key, rows.clone());
             if Some(i) == active {
+                before = false;
+                result.active = chunk.range;
                 result.code = s.into();
-                result.items = rows;
+                result.items = if let Some(chosen) = chunk.locked {
+                    std::iter::once(chosen.clone())
+                        .chain(rows.iter().filter(|row| row.text != chosen.text).cloned())
+                        .collect()
+                } else {
+                    rows
+                };
+                if result.active.end < raw.len() {
+                    right_context = context_tail(&result.prefix, context);
+                    right_context.push_str(&result.items[0].text);
+                }
             } else {
-                result.prefix.push_str(&rows[0].text);
-                result.prefix_cost += rows[0].cost;
-                result.prefix_parts.extend(rows[0].parts.iter().cloned());
+                result.append(&rows[0], before);
             }
         }
         if active.is_none() && !raw.is_empty() {

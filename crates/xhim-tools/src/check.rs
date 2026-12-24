@@ -71,7 +71,7 @@ pub fn run(dev_only: bool, strict: bool) -> Result<()> {
     if !output.status.success() {
         eprint!("{stdout}{}", String::from_utf8_lossy(&output.stderr));
     }
-    let checks = counts(&stdout)?;
+    let mut checks = counts(&stdout)?;
     let success = output.status.success() && checks["passed"] == checks["tests"];
     ensure!(
         output.status.success() || checks["failed"] != 0,
@@ -81,6 +81,7 @@ pub fn run(dev_only: bool, strict: bool) -> Result<()> {
         "自动化测试 {}/{}  {}%",
         checks["passed"], checks["tests"], checks["passRate"]
     );
+    checks["editing"] = crate::replay::run()?;
     let mut passed_baseline = evaluate("dev", false, Some(&checks))?;
     if !dev_only {
         passed_baseline &= evaluate("test", false, Some(&checks))?;

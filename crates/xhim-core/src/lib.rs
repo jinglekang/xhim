@@ -2,7 +2,7 @@
 mod compose;
 mod lexicon;
 use anyhow::{Context, Result, ensure};
-pub use compose::{Composition, Session};
+pub use compose::{Composition, Preedit, Session};
 use indexmap::IndexMap;
 use lexicon::Lexicon;
 use regex::Regex;

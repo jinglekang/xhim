@@ -18,7 +18,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use xhim_core::{Composition, Engine, Session};
+use xhim_core::{Composition, Engine, Preedit, Session};
 
 const PAGE: usize = 5;
 
@@ -50,6 +50,7 @@ struct Workbench {
     correct: bool,
     literal_digits: bool,
     keys: String,
+    edit: Preedit,
     draft: String,
     selection: Range<usize>,
     expected: String,
@@ -88,6 +89,7 @@ impl Workbench {
             correct: false,
             literal_digits: false,
             keys: String::new(),
+            edit: Preedit::default(),
             draft: String::new(),
             selection: 0..0,
             expected: String::new(),
@@ -114,7 +116,17 @@ impl Workbench {
             send_since: None,
         }
     }
+    fn update_selection(&mut self, selection: Range<usize>) {
+        if (self.edit.keys() != self.keys || self.edit.selection() != selection)
+            && self.edit.sync(&self.keys, selection)
+        {
+            self.last = None;
+        }
+    }
     fn refresh(&mut self, force: bool) {
+        if self.edit.keys() != self.keys {
+            self.update_selection(self.keys.len()..self.keys.len());
+        }
         if self.keys.is_empty() {
             self.result = Composition::default();
             self.last = None;
@@ -140,7 +152,7 @@ impl Workbench {
             session.clear_cache();
         }
         let timer = Instant::now();
-        self.result = session.compose(&self.engine, &self.keys, context, self.correct);
+        self.result = session.compose_edit(&self.engine, &self.edit, context, self.correct);
         self.elapsed = timer.elapsed();
         self.page = 0;
         self.last = Some(Probe {
@@ -148,6 +160,40 @@ impl Workbench {
             context: context.into(),
             correct: self.correct,
         });
+    }
+    fn local_pick(&self) -> bool {
+        self.edit.is_local() && !self.result.code.is_empty()
+    }
+    fn valid_selection(&self) -> bool {
+        self.edit.can_target(&self.result)
+    }
+    fn pick(&mut self, index: usize) {
+        if !self.valid_selection() {
+            self.notice = "请在同一分句内选词，避免跨过已锁定的词".into();
+            return;
+        }
+        if self.local_pick() {
+            self.lock_choice(index);
+        } else {
+            self.insert(Some(index));
+        }
+    }
+    fn lock_choice(&mut self, index: usize) {
+        if !self.edit.lock(&self.result, index) {
+            return;
+        }
+        self.last_word = (
+            self.result.code.clone(),
+            self.result.items[index].text.clone(),
+        );
+        self.resume_typing();
+    }
+    fn resume_typing(&mut self) {
+        self.focus_code = true;
+        self.move_to_end = true;
+        self.last = None;
+        self.update_selection(self.keys.len()..self.keys.len());
+        self.refresh(false);
     }
     fn insert(&mut self, index: Option<usize>) {
         let text = if let Some(i) = index {
@@ -189,6 +235,7 @@ impl Workbench {
         self.refresh(false);
     }
     fn load_probe(&mut self, input: Probe, expected: String) {
+        self.edit = Preedit::default();
         self.keys = input.keys;
         self.draft = input.context;
         self.selection = self.draft.len()..self.draft.len();
@@ -206,7 +253,18 @@ impl Workbench {
         ensure!(!self.use_personal, "请先关闭个人偏好，以便独立复测");
         ensure!(self.batch.is_none(), "请等待复测完成");
         let input = self.last.clone().context("请先输入按键")?;
-        let original = Outcome::read(&self.engine, &self.result, &self.expected);
+        // Saved cases replay raw input, independently of transient selections and locks.
+        let original = if self.local_pick() || self.edit.locked().len() > 0 {
+            let plain = Session::default().compose(
+                &self.engine,
+                &input.keys,
+                &input.context,
+                input.correct,
+            );
+            Outcome::read(&self.engine, &plain, &self.expected)
+        } else {
+            Outcome::read(&self.engine, &self.result, &self.expected)
+        };
         self.store.save(Case {
             input,
             expected: self.expected.clone(),

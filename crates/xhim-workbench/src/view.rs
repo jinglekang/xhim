@@ -226,8 +226,8 @@ impl Workbench {
         ui.dialog("keys").title("键盘操作").children(|ui| {
             ui.column().w(390).gap(14).children(|ui| {
                 for (key, label) in [
-                    ("空格", "确认当前页第一项"),
-                    ("1–5", "选末段候选并确认整段"),
+                    ("空格 / 1–5", "末尾确认整段，改选时锁定"),
+                    ("F2 / Shift + F2", "锁定当前项 / 全部解锁"),
                     ("- / = 或 PageUp / PageDown", "切换候选页"),
                     ("Enter", "按原文写入编辑区"),
                     ("Shift + 空格 / Enter", "输入空格 / 换行"),
