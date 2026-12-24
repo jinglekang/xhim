@@ -8,8 +8,53 @@ use xhim_core::{Candidate, Engine, Mode, QueryOptions, Session};
 const MODEL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../model");
 static ENGINE: LazyLock<Engine> = LazyLock::new(|| Engine::load(MODEL).unwrap());
 
+#[test]
+fn chinese_punctuation_and_quotes_follow_the_current_document() {
+    use xhim_core::ChinesePunctuation;
+    let mut marks = ChinesePunctuation::default();
+    let typed: String = ",.:;!?()[]<>\\^_$\"''\""
+        .chars()
+        .map(|ch| marks.convert(ch).unwrap())
+        .collect();
+    assert_eq!(typed, "，。：；！？（）【】《》、……——￥“‘’”");
+    assert_eq!(marks.convert('@'), None);
+    let mut s = Session::default();
+    for (ctx, raw, expected) in [
+        ("她说：“", "nihc!\"", "你好！”"),
+        ("她说：“你好！”", "\"uijp\"", "“世界”"),
+        ("上一行“\n", "\"nihc\"", "“你好”"),
+        ("", "3.14,12:30,1,000!", "3.14，12:30，1,000！"),
+        ("", "user_name,a@b.cn!", "user_name，a@b.cn！"),
+    ] {
+        assert_eq!(s.compose(&ENGINE, raw, ctx, false).text(0), expected);
+    }
+}
+
 fn query(keys: &str) -> Vec<Candidate> {
     ENGINE.query(keys, "", QueryOptions::default())
+}
+
+#[test]
+fn syllables_follow_the_candidate_path_independently_of_word_parts() {
+    let rows = query("uurufa");
+    assert_eq!(rows[0].parts, ["uurufa"]);
+    assert_eq!(rows[0].syllables, [0..2, 2..4, 4..6]);
+    assert_eq!(query("uuruf")[0].syllables, [0..2, 2..4, 4..5]);
+    assert_eq!(query("urf")[0].syllables, [0..1, 1..2, 2..3]);
+    assert_eq!(query("ysgittijn")[0].syllables, [0..2, 5..7, 7..9]);
+    assert_eq!(query("aidamoxk")[0].syllables, [2..4, 4..6, 6..8]);
+    assert_eq!(query("code")[0].syllables, [0..2, 2..4]);
+    let code = query("code");
+    assert!(
+        code.iter()
+            .find(|r| r.text == "code")
+            .unwrap()
+            .syllables
+            .is_empty()
+    );
+    let mixed = query("nihc,https://example.com,uurufa");
+    assert_eq!(mixed[0].syllables, [0..2, 2..4, 25..27, 27..29, 29..31]);
+    assert!(mixed.last().unwrap().syllables.is_empty());
 }
 
 fn check_first(keys: &str, goal: &str) {

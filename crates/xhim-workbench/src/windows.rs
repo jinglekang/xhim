@@ -1,4 +1,7 @@
-//! Optional cross-window test. No hook: only the registered hotkey is received.
+//! Workbench integration on Windows. Only the registered hotkey is global.
+pub mod icon;
+pub mod trial;
+
 use cpui::Waker;
 use std::{
     ptr::null_mut,

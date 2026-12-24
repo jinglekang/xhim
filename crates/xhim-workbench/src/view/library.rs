@@ -29,10 +29,10 @@ impl Workbench {
                 ui.column().fill().center().gap(14).children(|ui| {
                     ui.icon(Icon::Bookmark).size(32).text_color(MUTED);
                     ui.text("还没有保存错例").font_semibold().text_size(17);
-                    ui.text("实时测试时填入预期结果，点击“保存错例”即可在这里复测。")
+                    ui.text("候选分析时填入预期结果，点击“保存错例”即可在这里复测。")
                         .muted();
-                    if ui.button("返回实时测试").outline().clicked() {
-                        self.tab = 0;
+                    if ui.button("返回候选分析").outline().clicked() {
+                        self.tab = Tab::Analysis;
                         self.focus_code = true;
                         ui.request_repaint();
                     }

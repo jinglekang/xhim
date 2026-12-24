@@ -2,7 +2,7 @@
 mod compose;
 mod lexicon;
 use anyhow::{Context, Result, ensure};
-pub use compose::{Composition, Preedit, Session};
+pub use compose::{ChinesePunctuation, Composition, Preedit, Session};
 use indexmap::IndexMap;
 use lexicon::Lexicon;
 use regex::Regex;
@@ -52,6 +52,8 @@ impl Default for QueryOptions {
 pub struct Candidate {
     pub text: String,
     pub parts: Vec<String>,
+    /// Chinese syllables in raw key byte offsets. English and literals have no spans.
+    pub syllables: Vec<std::ops::Range<usize>>,
     pub kind: &'static str,
     pub cost: f64,
 }
@@ -59,6 +61,9 @@ pub struct Candidate {
 #[derive(Clone)]
 struct Route {
     row: Candidate,
+    // A search covers at most 64 keys, so one bit per edge fits without
+    // allocating another vector for every discarded beam expansion.
+    chinese_parts: u64,
     state: State,
     lm: f64,
     lex: f64,
@@ -266,12 +271,14 @@ impl Engine {
         let mut terms: Vec<Option<Route>> = vec![None; n + 1];
         let mut scorer = Scorer::default();
         grid[0].push(Route {
+            chinese_parts: 0,
             state: self.lm.as_ref().map_or([0; 4], |lm| lm.start(context)),
             lm: 0.,
             lex: 0.,
             row: Candidate {
                 text: String::new(),
                 parts: vec![],
+                syllables: vec![],
                 cost: 0.,
                 kind: "exact",
             },
@@ -291,6 +298,7 @@ impl Engine {
                     && e.to < n
                     && self.lex.pinned.contains(&word.to_ascii_lowercase());
                 let rescue = e.kind == "zh" && e.word.chars().count() >= 2;
+                let chinese = matches!(e.kind, "zh" | "short" | "partial" | "correct");
                 for p in prev.iter().chain(saved.iter().filter(|_| rescue)) {
                     let (state, lm) = self
                         .lm
@@ -304,10 +312,12 @@ impl Engine {
                     let mut parts = p.row.parts.clone();
                     parts.push(raw[i..e.to].into());
                     let path = Route {
+                        chinese_parts: p.chinese_parts | (u64::from(chinese) << p.row.parts.len()),
                         row: Candidate {
                             text: format!("{}{}", p.row.text, e.word),
                             kind,
                             parts,
+                            syllables: vec![],
                             cost,
                         },
                         state,
@@ -352,6 +362,21 @@ impl Engine {
                     .sum();
                 r.row.cost = pred + *offset.get_or_insert(r.row.cost - pred);
             }
+            // A short-code edge spans the entire query. In a partial edge only
+            // the final syllable can be missing its second key.
+            let width = if r.row.kind == "short" { 1 } else { 2 };
+            let mut start = 0;
+            for (i, part) in r.row.parts.iter().enumerate() {
+                let end = start + part.len();
+                if r.chinese_parts & (1 << i) != 0 {
+                    r.row.syllables.extend(
+                        (start..end)
+                            .step_by(width)
+                            .map(|at| at..(at + width).min(end)),
+                    );
+                }
+                start = end;
+            }
             rows.push(r.row);
         }
         if raw == k {
@@ -372,6 +397,7 @@ impl Engine {
                         rows.push(Candidate {
                             text: text.clone(),
                             parts: vec![raw.into()],
+                            syllables: std::iter::once(0..raw.len()).collect(),
                             kind: "exact",
                             cost: 1000.,
                         });
@@ -395,6 +421,7 @@ fn add_raw(rows: &mut Vec<Candidate>, raw: &str) {
         rows.push(Candidate {
             text: raw.into(),
             parts: vec![raw.into()],
+            syllables: vec![],
             kind: "raw",
             cost: 999.,
         });

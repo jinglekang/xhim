@@ -108,7 +108,7 @@ impl Workbench {
                 ui.text(if self.use_personal {
                     "个人偏好已开启，完整输入按键时首选词会置顶。"
                 } else {
-                    "在实时测试中开启“个人偏好”后，首选词会置顶。"
+                    "在候选分析中开启“个人偏好”后，首选词会置顶。"
                 })
                 .muted();
                 ui.spacer();
@@ -125,7 +125,7 @@ impl Workbench {
                     if total == 0 {
                         ui.icon(Icon::KeyValue).size(32).text_color(MUTED);
                         ui.text("还没有自定义词").font_semibold().text_size(17);
-                        ui.text("点击“新增词条”，或在实时测试中选词后点击“添加词条”。")
+                        ui.text("点击“新增词条”，或在候选分析中选词后点击“添加词条”。")
                             .muted();
                     } else {
                         ui.icon(Icon::Search).size(32).text_color(MUTED);
@@ -195,7 +195,7 @@ impl Workbench {
         self.words.reveal = Some(key);
         self.use_personal = true;
         self.sync_words();
-        self.focus_code = self.tab == 0;
+        self.focus_code = self.tab == Tab::Analysis;
         Ok(())
     }
 

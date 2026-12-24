@@ -84,7 +84,7 @@ fn manage_words_without_losing_active_input() {
     let initial = app.result.text(0);
     render(&mut ctx, &mut surface, &mut app);
     click(&mut ctx, &mut surface, &mut app, "自定义词");
-    assert_eq!(app.tab, 2);
+    assert_eq!(app.tab, Tab::Words);
     assert!(!app.use_personal);
     click(&mut ctx, &mut surface, &mut app, "新增词条");
     ctx.input.text.push_str("xh");
@@ -115,7 +115,7 @@ fn manage_words_without_losing_active_input() {
     click(&mut ctx, &mut surface, &mut app, "删除词条");
     click(&mut ctx, &mut surface, &mut app, "删除");
     assert!(Store::load(dir.path().into()).unwrap().words.is_empty());
-    click(&mut ctx, &mut surface, &mut app, "实时测试");
+    click(&mut ctx, &mut surface, &mut app, "候选分析");
     assert_eq!(app.keys, "xh");
     assert_eq!(app.expected, "行鹤");
     assert_eq!(app.result.text(0), initial);

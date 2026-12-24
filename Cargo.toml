@@ -1,5 +1,11 @@
 [workspace]
-members = ["crates/xhim-model", "crates/xhim-core", "crates/xhim-workbench", "crates/xhim-tools"]
+members = [
+    "crates/xhim-model",
+    "crates/xhim-core",
+    "crates/xhim-tools",
+    "crates/xhim-workbench",
+    "crates/xhim-tsf",
+]
 default-members = ["crates/xhim-model", "crates/xhim-core"]
 resolver = "3"
 

@@ -138,6 +138,7 @@ fn malformed_candidates_are_rejected() {
     let p = Candidate {
         text: "你好".into(),
         parts: vec!["ni".into(), "hc".into()],
+        syllables: vec![0..2, 2..4],
         kind: "exact",
         cost: 1.,
     };
@@ -151,6 +152,14 @@ fn malformed_candidates_are_rejected() {
         }],
         vec![Candidate {
             cost: f64::NAN,
+            ..p.clone()
+        }],
+        vec![Candidate {
+            syllables: vec![0..2, 1..3],
+            ..p.clone()
+        }],
+        vec![Candidate {
+            syllables: vec![0..2, 3..5],
             ..p.clone()
         }],
         vec![Candidate {

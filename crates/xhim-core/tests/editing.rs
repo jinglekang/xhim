@@ -63,6 +63,11 @@ fn choosing_inside_a_clause_and_replacing_an_overlap_preserves_neighbours() {
     choose(&mut edit, 4..8, "code");
     assert_eq!(edit.locked().len(), 3);
     assert_eq!(preview(&edit).text(0), "我用code写代码");
+    let syllables = [0..2, 2..4, 8..10, 10..12, 12..14];
+    for caret in [0, 5, 14] {
+        edit.select(caret..caret);
+        assert_eq!(preview(&edit).syllables(0).collect::<Vec<_>>(), syllables);
+    }
     edit.replace(5..6, "a");
     assert_eq!(
         edit.locked().map(|(r, _)| r).collect::<Vec<_>>(),

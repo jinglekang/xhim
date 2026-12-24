@@ -21,6 +21,18 @@ pub fn validate(keys: &str, candidates: &[Candidate]) -> Result<()> {
                 && row.parts.concat() == keys,
             "候选为空、重复、代价异常或按键无法还原"
         );
+        let mut end = 0;
+        for span in &row.syllables {
+            ensure!(
+                span.start >= end
+                    && (1..=2).contains(&span.len())
+                    && keys
+                        .get(span.clone())
+                        .is_some_and(|s| s.bytes().all(|b| b.is_ascii_alphabetic())),
+                "双拼音节范围异常 {span:?}"
+            );
+            end = span.end;
+        }
     }
     Ok(())
 }

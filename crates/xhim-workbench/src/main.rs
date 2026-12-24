@@ -41,6 +41,14 @@ fn user_dir() -> Result<PathBuf> {
     .join("xhim"))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tab {
+    Analysis,
+    Typing,
+    Words,
+    Cases,
+}
+
 struct Workbench {
     engine: Arc<Engine>,
     store: Store,
@@ -62,7 +70,7 @@ struct Workbench {
     code_focused: bool,
     move_to_end: bool,
     move_draft: bool,
-    tab: usize,
+    tab: Tab,
     results: Vec<Outcome>,
     batch: Option<Receiver<Vec<Outcome>>>,
     pending_case: Option<usize>,
@@ -75,6 +83,8 @@ struct Workbench {
     target: Option<windows::Target>,
     #[cfg(windows)]
     send_since: Option<Instant>,
+    #[cfg(windows)]
+    trial: windows::trial::Trial,
 }
 impl Workbench {
     fn new(engine: Arc<Engine>, store: Store) -> Self {
@@ -101,7 +111,7 @@ impl Workbench {
             code_focused: false,
             move_to_end: false,
             move_draft: false,
-            tab: 0,
+            tab: Tab::Analysis,
             results: vec![],
             batch: None,
             pending_case: None,
@@ -114,6 +124,8 @@ impl Workbench {
             target: None,
             #[cfg(windows)]
             send_since: None,
+            #[cfg(windows)]
+            trial: Default::default(),
         }
     }
     fn update_selection(&mut self, selection: Range<usize>) {
@@ -246,7 +258,7 @@ impl Workbench {
         self.use_personal = false;
         self.focus_code = true;
         self.move_to_end = true;
-        self.tab = 0;
+        self.tab = Tab::Analysis;
         self.refresh(true);
     }
     fn save_case(&mut self) -> Result<()> {
@@ -291,6 +303,8 @@ impl Workbench {
     fn reload(&mut self) -> Result<()> {
         ensure!(self.batch.is_none(), "请等待复测完成");
         self.engine = Arc::new(Engine::load(model_dir()?)?);
+        #[cfg(windows)]
+        self.trial.reload(self.engine.clone());
         self.results.clear();
         self.clean.clear_cache();
         self.personal.clear_cache();
@@ -338,13 +352,17 @@ impl Workbench {
 impl App for Workbench {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         #[cfg(windows)]
-        self.finish_send(ui);
+        {
+            windows::icon::main_window(ui);
+            self.finish_send(ui);
+        }
         #[cfg(windows)]
-        let raw = self.code_focused && self.tab == 0;
+        let raw = self.code_focused && self.tab == Tab::Analysis;
         self.draw(ui);
         #[cfg(windows)]
         {
-            let active = self.code_focused && self.tab == 0 && !ui.is_dialog_open("word");
+            let active =
+                self.code_focused && self.tab == Tab::Analysis && !ui.is_dialog_open("word");
             if active || raw {
                 windows::raw_input(active);
             }
@@ -382,7 +400,7 @@ impl App for Workbench {
                         app.minimize_window(Window::MAIN);
                     } else {
                         self.target = Some(target);
-                        self.tab = 0;
+                        self.tab = Tab::Analysis;
                         self.focus_code = true;
                         app.show_window(Window::MAIN);
                         app.focus_window(Window::MAIN);
@@ -396,7 +414,7 @@ impl App for Workbench {
 }
 
 fn main() -> Result<()> {
-    let options = Options::new("行鹤输入测试台  ·  XHIM")
+    let options = Options::new("行鹤输入法")
         .size(1040, 700)
         .min_size(852, 590)
         .centered()
@@ -414,6 +432,8 @@ fn main() -> Result<()> {
             struct Failure(String);
             impl App for Failure {
                 fn ui(&mut self, ui: &mut Ui<'_>) {
+                    #[cfg(windows)]
+                    windows::icon::main_window(ui);
                     ui.column().fill().p(28).gap(16).children(|ui| {
                         ui.heading("无法启动测试台");
                         ui.text(&self.0).w_fill().selectable();

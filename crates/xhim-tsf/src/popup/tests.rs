@@ -1,0 +1,272 @@
+use super::*;
+use std::{cell::Cell, ptr};
+
+fn sample(dpi: i32) -> Panel {
+    Panel {
+        preview: String::new(),
+        page: "1 / 4".into(),
+        rows: ["AI大模型", "爱大模型", "AI大漠行", "爱大漠行", "aidamoxk"]
+            .map(String::from)
+            .into(),
+        dpi,
+        digits: false,
+    }
+}
+
+#[test]
+fn edges_and_scaled_rows() {
+    let work = RECT {
+        left: -1920,
+        top: 0,
+        right: 0,
+        bottom: 1040,
+    };
+    let caret = RECT {
+        left: -80,
+        top: 1000,
+        right: -79,
+        bottom: 1024,
+    };
+    assert_eq!(position(caret, work, 282, 198, 5), (-282, 797));
+    assert_eq!(
+        position(
+            RECT {
+                left: -1930,
+                bottom: 25,
+                ..caret
+            },
+            work,
+            282,
+            198,
+            5
+        ),
+        (-1920, 30)
+    );
+    for dpi in [96, 120, 144, 192] {
+        for (digits, preview, start) in [
+            (false, "", PAD),
+            (false, "你好，世界", HEADER),
+            (true, "", HEADER),
+            (true, "我花了100元", HEADER),
+        ] {
+            let panel = Panel {
+                digits,
+                preview: preview.into(),
+                ..sample(dpi)
+            };
+            assert_eq!(panel.hit(panel.px(start) - 1), None);
+            for i in 0..PAGE {
+                let top = start + ROW * i as i32;
+                assert_eq!(panel.hit(panel.px(top)), Some(i));
+                assert_eq!(panel.hit(panel.px(top + ROW) - 1), Some(i));
+            }
+            assert_eq!(panel.hit(panel.size().1 - 1), None);
+            assert_eq!(panel.size().1, panel.px(start + PAGE as i32 * ROW + PAD));
+        }
+    }
+}
+
+#[test]
+fn rounded_window_tracks_page_height_and_dpi() -> Result<()> {
+    let popup = Popup::new(|_| {})?;
+    for dpi in [96, 120, 144, 192] {
+        for rows in [PAGE, 1, PAGE] {
+            let mut panel = sample(dpi);
+            panel.rows.truncate(rows);
+            let (w, h) = panel.size();
+            let radius = panel.px(RADIUS);
+            popup.set_panel(panel)?;
+            unsafe {
+                let region = CreateRectRgn(0, 0, 0, 0);
+                assert_eq!(GetWindowRgn(popup.hwnd, region), COMPLEXREGION);
+                let mut bounds = RECT::default();
+                GetRgnBox(region, &mut bounds);
+                assert_eq!(
+                    (bounds.left, bounds.top, bounds.right, bounds.bottom),
+                    (0, 0, w, h)
+                );
+                for x in [0, w - 1] {
+                    for y in [0, h - 1] {
+                        assert!(!PtInRegion(region, x, y).as_bool());
+                    }
+                    assert!(PtInRegion(region, x, radius).as_bool());
+                }
+                DeleteObject(region.into()).ok()?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn hover_follows_rows_without_selecting_or_surviving_a_new_panel() -> Result<()> {
+    let received = Rc::new(Cell::new(None));
+    let target = received.clone();
+    let popup = Popup::new(move |action| target.set(Some(action)))?;
+    let move_to = |y: i32| unsafe {
+        SendMessageW(
+            popup.hwnd,
+            WM_MOUSEMOVE,
+            None,
+            Some(LPARAM(((y as isize) << 16) | 60)),
+        );
+    };
+    for dpi in [96, 120, 144, 192] {
+        let mut panel = sample(dpi);
+        panel.preview = "整句预览".into();
+        let first = panel.px(HEADER);
+        let third = panel.px(HEADER + ROW * 2);
+        let bottom = panel.px(HEADER + ROW * PAGE as i32);
+        popup.set_panel(panel)?;
+        move_to(first - 1);
+        assert_eq!(popup.view.hovered.get(), None);
+        move_to(first);
+        assert_eq!(popup.view.hovered.get(), Some(0));
+        move_to(third);
+        move_to(third + 1);
+        assert_eq!(popup.view.hovered.get(), Some(2));
+        move_to(bottom);
+        assert_eq!(popup.view.hovered.get(), None);
+        move_to(third);
+        unsafe {
+            SendMessageW(popup.hwnd, WM_MOUSELEAVE, None, None);
+        }
+        assert_eq!(popup.view.hovered.get(), None);
+        move_to(third);
+        popup.set_panel(sample(dpi))?;
+        assert_eq!(popup.view.hovered.get(), None);
+        move_to(first);
+        assert!(popup.view.hovered.get().is_some());
+        popup.hide();
+        assert_eq!(popup.view.hovered.get(), None);
+        assert_eq!(received.take(), None);
+    }
+    Ok(())
+}
+
+#[test]
+fn candidate_click_does_not_activate_the_window() -> Result<()> {
+    let received = Rc::new(Cell::new(None));
+    let target = received.clone();
+    let popup = Popup::new(move |action| target.set(Some(action)))?;
+    popup.set_panel(sample(96))?;
+    unsafe {
+        let hwnd = popup.hwnd;
+        assert_eq!(
+            SendMessageW(hwnd, WM_MOUSEACTIVATE, None, None),
+            LRESULT(MA_NOACTIVATE as isize)
+        );
+        SendMessageW(hwnd, WM_LBUTTONUP, None, Some(LPARAM(10 << 16)));
+        assert_eq!(received.take(), Some(Key::Pick(0)));
+        SendMessageW(hwnd, WM_LBUTTONUP, None, Some(LPARAM(45 << 16)));
+        assert_eq!(received.take(), Some(Key::Pick(1)));
+        SendMessageW(hwnd, WM_MOUSEWHEEL, Some(WPARAM(120 << 16)), None);
+        assert_eq!(received.take(), Some(Key::Page(false)));
+        assert!(!IsWindowVisible(hwnd).as_bool());
+    }
+    Ok(())
+}
+
+#[test]
+fn header_only_adds_information_missing_from_the_edit_field() {
+    let engine = crate::service::shared_model().unwrap();
+    let mut input = Input::default();
+    for ch in "uurufa".chars() {
+        input.apply(Key::Type(ch), &engine);
+    }
+    assert_eq!(input.display.text, "uu'ru'fa");
+    let panel = Panel::from_input(&input);
+    assert!(!panel.has_header());
+    assert_eq!(panel.size(), (282, 170));
+    assert!(panel.page.starts_with("1 / "));
+    input.apply(Key::Page(true), &engine);
+    let panel = Panel::from_input(&input);
+    assert!(!panel.has_header());
+    assert!(panel.page.starts_with("2 / "));
+    input.apply(Key::Digits, &engine);
+    let panel = Panel::from_input(&input);
+    assert!(panel.has_header() && panel.preview.is_empty());
+    input.apply(Key::Digits, &engine);
+    for ch in ",nihc".chars() {
+        input.apply(Key::Type(ch), &engine);
+    }
+    let panel = Panel::from_input(&input);
+    assert_eq!(panel.preview, "输入法，你好");
+    let mut literal = Input::default();
+    for ch in "user_name".chars() {
+        literal.apply(Key::Type(ch), &engine);
+    }
+    let panel = Panel::from_input(&literal);
+    assert!(panel.page.is_empty() && !panel.has_header());
+}
+
+#[test]
+fn native_candidate_rendering() -> Result<()> {
+    let engine = crate::service::shared_model()?;
+    let mut input = Input::default();
+    for ch in "uurufa".chars() {
+        input.apply(Key::Type(ch), &engine);
+    }
+    let panel = Panel::from_input(&input);
+    assert!(panel.preview.is_empty());
+    assert_eq!(panel.rows.first().unwrap(), "输入法");
+    let (w, h) = panel.size();
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut raw = ptr::null_mut();
+    let mut pixels = unsafe {
+        let bitmap = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut raw, None, 0)?;
+        raw.write_bytes(0, (w * h * 4) as usize);
+        let dc = CreateCompatibleDC(None);
+        let prev = SelectObject(dc, bitmap.into());
+        let background = |i| {
+            let row = panel.row_rect(i);
+            GetPixel(dc, w / 2, (row.top + row.bottom) / 2)
+        };
+        panel.paint(dc, Some(0));
+        assert_eq!(background(0), color(PRIMARY_HOVER));
+        panel.paint(dc, Some(1));
+        assert_eq!(background(0), color(PRIMARY));
+        assert_eq!(background(1), color(HOVER));
+        assert_eq!(background(2), color(0xffffff));
+        panel.paint(dc, None);
+        assert_eq!(background(1), color(0xffffff));
+        GdiFlush().ok()?;
+        let bytes = std::slice::from_raw_parts(raw.cast::<u8>(), (w * h * 4) as usize).to_owned();
+        SelectObject(dc, prev);
+        DeleteObject(bitmap.into()).ok()?;
+        DeleteDC(dc).ok()?;
+        bytes
+    };
+    let (pixels, _) = pixels.as_chunks_mut::<4>();
+    assert_eq!(pixels[0], [0; 4]);
+    assert_eq!(&pixels[(PAD * w + PAD) as usize][..3], &[255; 3]);
+    assert_eq!(
+        &pixels[(PAD * w + WIDTH / 2) as usize][..3],
+        &[0xe8, 0xec, 0xfb]
+    );
+    assert!(pixels.iter().any(|p| p[..3] == [0xe8, 0xec, 0xfb]));
+    assert!(pixels.iter().any(|p| p[..3] == [0x2d, 0x37, 0xab]));
+    if let Some(dir) = std::env::var_os("XHIM_SNAPSHOTS") {
+        for p in pixels.iter_mut() {
+            if p[..3] != [0; 3] {
+                p[3] = 255;
+            }
+        }
+        std::fs::write(
+            std::path::PathBuf::from(dir).join(format!("ime-{w}-{h}.bgra")),
+            pixels.as_flattened(),
+        )
+        .unwrap();
+    }
+    Ok(())
+}

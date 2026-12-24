@@ -3,6 +3,7 @@ pub use preedit::Preedit;
 
 use super::{Candidate, Engine, QueryOptions, add_raw, is_code};
 use regex::Regex;
+use std::ops::Range;
 use std::{
     collections::HashMap,
     sync::{Arc, LazyLock},
@@ -18,31 +19,59 @@ static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-fn mark<'a>(value: &'a str, quotes: &mut [bool; 2]) -> &'a str {
-    match value {
-        "," => "，",
-        "." => "。",
-        "?" => "？",
-        "!" => "！",
-        ";" => "；",
-        ":" => "：",
-        "(" => "（",
-        ")" => "）",
-        "[" => "【",
-        "]" => "】",
-        "<" => "《",
-        ">" => "》",
-        "\\" => "、",
-        "..." => "……",
-        "\"" => {
-            quotes[0] = !quotes[0];
-            if quotes[0] { "“" } else { "”" }
+/// Chinese typography shared by converted text and direct punctuation keys.
+/// Infer quote direction from the current document, never from another session.
+#[derive(Default)]
+pub struct ChinesePunctuation {
+    double_open: bool,
+    single_open: bool,
+}
+
+impl ChinesePunctuation {
+    pub fn after(context: &str) -> Self {
+        let line = context.rsplit(['\r', '\n']).next().unwrap_or_default();
+        Self {
+            double_open: line.rmatches(['“', '”']).next() == Some("“"),
+            single_open: line.rmatches(['‘', '’']).next() == Some("‘"),
         }
-        "'" => {
-            quotes[1] = !quotes[1];
-            if quotes[1] { "‘" } else { "’" }
+    }
+
+    pub fn convert(&mut self, key: char) -> Option<&'static str> {
+        Some(match key {
+            ',' => "，",
+            '.' => "。",
+            '?' => "？",
+            '!' => "！",
+            ';' => "；",
+            ':' => "：",
+            '(' => "（",
+            ')' => "）",
+            '[' => "【",
+            ']' => "】",
+            '<' => "《",
+            '>' => "》",
+            '\\' => "、",
+            '^' => "……",
+            '_' => "——",
+            '$' => "￥",
+            '"' => {
+                self.double_open = !self.double_open;
+                if self.double_open { "“" } else { "”" }
+            }
+            '\'' => {
+                self.single_open = !self.single_open;
+                if self.single_open { "‘" } else { "’" }
+            }
+            _ => return None,
+        })
+    }
+
+    fn mark<'a>(&mut self, value: &'a str) -> &'a str {
+        match value.as_bytes() {
+            [key] => self.convert(*key as char).unwrap_or(value),
+            b"..." => "……",
+            _ => value,
         }
-        _ => value,
     }
 }
 fn number_tail(input: &str) -> usize {
@@ -92,6 +121,8 @@ pub struct Composition {
     pub items: Arc<[Candidate]>,
     pub prefix_parts: Vec<String>,
     pub suffix_parts: Vec<String>,
+    prefix_syllables: Vec<Range<usize>>,
+    suffix_syllables: Vec<Range<usize>>,
     pub prefix_cost: f64,
 }
 
@@ -123,6 +154,7 @@ impl Engine {
             .map(|(i, row)| Candidate {
                 text: c.text(i),
                 parts: c.parts(i),
+                syllables: c.syllables(i).collect(),
                 kind: row.kind,
                 cost: c.prefix_cost + row.cost,
             })
@@ -132,12 +164,18 @@ impl Engine {
     }
 }
 impl Composition {
-    fn append(&mut self, row: &Candidate, before: bool) {
+    fn append(&mut self, row: &Candidate, before: bool, offset: usize) {
+        let spans = row
+            .syllables
+            .iter()
+            .map(|s| s.start + offset..s.end + offset);
         if before {
+            self.prefix_syllables.extend(spans);
             self.prefix.push_str(&row.text);
             self.prefix_cost += row.cost;
             self.prefix_parts.extend_from_slice(&row.parts);
         } else {
+            self.suffix_syllables.extend(spans);
             self.suffix.push_str(&row.text);
             self.suffix_parts.extend_from_slice(&row.parts);
         }
@@ -156,6 +194,21 @@ impl Composition {
             .chain(&self.suffix_parts)
             .cloned()
             .collect()
+    }
+    /// Segmentation of the complete preedit, including locked choices on both sides.
+    pub fn syllables(&self, index: usize) -> impl Iterator<Item = Range<usize>> + '_ {
+        let offset = self.active.start;
+        let active = self
+            .items
+            .get(index)
+            .into_iter()
+            .flat_map(|row| &row.syllables)
+            .map(move |s| s.start + offset..s.end + offset);
+        self.prefix_syllables
+            .iter()
+            .cloned()
+            .chain(active)
+            .chain(self.suffix_syllables.iter().cloned())
     }
     pub fn rank(&self, expected: &str) -> Option<usize> {
         let goal = expected
@@ -243,13 +296,13 @@ impl Session {
         let prev = std::mem::take(&mut self.cache);
         let (chunks, active) = preedit::chunks(raw, edit);
         let mut result = Composition::default();
-        let mut quotes = [false; 2];
+        let mut punctuation = ChinesePunctuation::after(context);
         let mut before = true;
         let mut right_context = String::new();
         for (i, chunk) in chunks.into_iter().enumerate() {
             let s = &raw[chunk.range.clone()];
             if !chunk.code {
-                let text = mark(s, &mut quotes);
+                let text = punctuation.mark(s);
                 if before && active.is_some() {
                     result.prefix.push_str(text);
                     result.prefix_parts.push(s.into());
@@ -262,7 +315,7 @@ impl Session {
             if let Some(row) = chunk.locked
                 && Some(i) != active
             {
-                result.append(row, before);
+                result.append(row, before, chunk.range.start);
                 continue;
             }
             let key = (
@@ -290,6 +343,7 @@ impl Session {
                                 text: pin.clone(),
                                 kind: "custom",
                                 parts: vec![s.into()],
+                                syllables: vec![],
                                 cost: 0.,
                             },
                         );
@@ -313,7 +367,7 @@ impl Session {
                     right_context.push_str(&result.items[0].text);
                 }
             } else {
-                result.append(&rows[0], before);
+                result.append(&rows[0], before, chunk.range.start);
             }
         }
         if active.is_none() && !raw.is_empty() {
@@ -322,6 +376,7 @@ impl Session {
                 text: std::mem::take(&mut result.suffix),
                 kind,
                 parts: std::mem::take(&mut result.suffix_parts),
+                syllables: vec![],
                 cost: 0.,
             }]);
         }

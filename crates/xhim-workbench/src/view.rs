@@ -47,7 +47,7 @@ fn brand(ui: &mut Ui<'_>) {
         }
     });
     ui.text("行鹤").text_size(21).font_bold();
-    ui.text("XHIM").text_size(14).font_semibold().muted();
+    ui.text("测试台").text_size(14).font_semibold().muted();
 }
 fn button(ui: &mut Ui<'_>, icon: Icon, label: &str) -> bool {
     ui.button(label).icon(icon).ghost().small().clicked()
@@ -108,6 +108,7 @@ fn visible_parts(parts: &[String]) -> String {
 impl Workbench {
     pub fn draw(&mut self, ui: &mut Ui<'_>) {
         let compact = ui.window_size().1 < 658.;
+        let narrow = ui.window_size().0 < 940.;
         if !self.notice.is_empty() {
             ui.toast(std::mem::take(&mut self.notice)).warning();
         }
@@ -120,32 +121,37 @@ impl Workbench {
                 .gap(9)
                 .children(|ui| {
                     brand(ui);
-                    ui.column().w(20).children(|_| {});
+                    if !narrow {
+                        ui.column().w(20).children(|_| {});
+                    }
                     if ui.segmented(&mut self.tab).children(|tabs| {
-                        tabs.item(0, "实时测试").icon(Icon::Keyboard);
-                        tabs.item(2, "自定义词")
+                        tabs.item(Tab::Analysis, "候选分析").icon(Icon::Search);
+                        #[cfg(windows)]
+                        tabs.item(Tab::Typing, "输入体验").icon(Icon::Keyboard);
+                        tabs.item(Tab::Words, "自定义词")
                             .icon(Icon::KeyValue)
                             .badge(self.store.words.len());
-                        tabs.item(1, "错例库")
+                        tabs.item(Tab::Cases, "错例库")
                             .icon(Icon::Bookmark)
                             .badge(self.store.cases.len());
                     }) {
-                        self.focus_code = self.tab == 0;
+                        self.focus_code = self.tab == Tab::Analysis;
                         ui.request_repaint();
                     }
                     ui.spacer();
-                    if self.tab == 0 && button(ui, Icon::Plus, "添加词条") {
+                    if self.tab == Tab::Analysis && button(ui, Icon::Plus, "添加词条") {
                         self.quick_add_word(ui);
                     }
                     if button(ui, Icon::Keyboard, "快捷键") {
                         ui.open_dialog("keys");
                     }
-                    if icon(ui, Icon::PanelBottomCollapsed, "最小化测试台", true) {
-                        ui.minimize_window();
-                    }
                 });
             ui.row().w_fill().h(1).bg(LINE).children(|_| {});
-            if self.tab == 0 {
+            #[cfg(windows)]
+            if self.tab != Tab::Typing || ui.is_dialog_open("keys") {
+                self.trial.hide();
+            }
+            if self.tab == Tab::Analysis {
                 ui.row().fill().children(|ui| {
                     ui.column()
                         .w(Sizing::Percent(0.54))
@@ -168,10 +174,13 @@ impl Workbench {
                             }
                         });
                 });
-            } else if self.tab == 1 {
+            } else if self.tab == Tab::Cases {
                 self.library(ui);
-            } else {
+            } else if self.tab == Tab::Words {
                 self.word_list(ui);
+            } else {
+                #[cfg(windows)]
+                self.try_input(ui);
             }
             ui.row().w_fill().h(1).bg(LINE).children(|_| {});
             ui.row()
@@ -201,7 +210,7 @@ impl Workbench {
                         note(ui, self.reload(), "模型和词典已重新加载");
                     }
                     ui.spacer();
-                    if self.tab == 0 {
+                    if self.tab == Tab::Analysis {
                         ui.text("小鹤双拼  ·  中英混打").muted().text_sm();
                         ui.text(if self.use_personal {
                             "个人偏好开启"
@@ -214,6 +223,8 @@ impl Workbench {
                         } else {
                             MUTED
                         });
+                    } else if self.tab == Tab::Typing {
+                        ui.text("试打内容仅保留到关闭测试台").muted().text_sm();
                     } else {
                         ui.text("仅保存在此电脑").muted().text_sm();
                     }
@@ -222,20 +233,89 @@ impl Workbench {
         self.dialogs(ui);
     }
 
+    #[cfg(windows)]
+    fn try_input(&mut self, ui: &mut Ui<'_>) {
+        ui.column().fill().p(22).gap(14).bg(SOFT).children(|ui| {
+            ui.row().w_fill().items_center().gap(14).children(|ui| {
+                let chinese = self.trial.chinese();
+                ui.text(if chinese {
+                    "中文混输"
+                } else {
+                    "英文直通"
+                })
+                .text_size(16)
+                .font_semibold()
+                .text_color(if chinese { RED } else { INK });
+                ui.text("Shift 切换中英").text_sm().muted();
+                ui.spacer();
+                if button(ui, Icon::Trash, "清空") {
+                    self.trial.clear();
+                }
+            });
+            ui.column().fill().rounded(8).bg(LINE).p(1).children(|ui| {
+                ui.column()
+                    .fill()
+                    .rounded(7)
+                    .bg(Color::hex(0xffffff))
+                    .p(18)
+                    .children(|ui| {
+                        if let Some(error) = &self.trial.error {
+                            ui.text(error).text_color(RED);
+                            if ui.button("重试").clicked() {
+                                self.trial = Default::default();
+                            }
+                        } else if !ui.is_dialog_open("keys") {
+                            let rect = ui
+                                .canvas(Sizing::Grow(1.), Sizing::Grow(1.))
+                                .paint(|_| {})
+                                .rect();
+                            self.trial.place(ui, rect, &self.engine);
+                        }
+                    });
+            });
+            ui.row().w_fill().items_center().gap(22).children(|ui| {
+                for (key, action) in [
+                    ("空格", "选首项"),
+                    ("1–5", "选词"),
+                    ("Enter", "原样输入"),
+                    ("Esc", "取消组合"),
+                    ("F3", "数字直输"),
+                ] {
+                    ui.row().items_center().gap(6).children(|ui| {
+                        ui.text(key).text_sm().font_medium();
+                        ui.text(action).text_sm().muted();
+                    });
+                }
+            });
+        });
+    }
+
     fn dialogs(&mut self, ui: &mut Ui<'_>) {
         ui.dialog("keys").title("键盘操作").children(|ui| {
             ui.column().w(390).gap(14).children(|ui| {
-                for (key, label) in [
-                    ("空格 / 1–5", "末尾确认整段，改选时锁定"),
-                    ("F2 / Shift + F2", "锁定当前项 / 全部解锁"),
-                    ("- / = 或 PageUp / PageDown", "切换候选页"),
-                    ("Enter", "按原文写入编辑区"),
-                    ("Shift + 空格 / Enter", "输入空格 / 换行"),
-                    ("Esc", "清码，再按最小化"),
-                    ("F5", "清除分句缓存并重算"),
-                    ("Ctrl + Alt + 空格", "从目标窗口唤出测试台"),
-                    ("Ctrl + Enter", "确认并回填目标窗口"),
-                ] {
+                let keys = if self.tab == Tab::Typing {
+                    &[
+                        ("Shift / Ctrl + 空格", "切换中英"),
+                        ("空格 / 1–5", "选择候选"),
+                        ("- / = 或 PageUp / PageDown", "切换候选页"),
+                        ("Enter", "原样输入按键"),
+                        ("Esc", "取消组合"),
+                        ("F3", "切换数字直输"),
+                    ][..]
+                } else {
+                    &[
+                        ("空格 / 1–5", "末尾确认整段，改选时锁定"),
+                        ("F2 / Shift + F2", "锁定当前项 / 全部解锁"),
+                        ("- / = 或 PageUp / PageDown", "切换候选页"),
+                        ("Enter", "按原文写入编辑区"),
+                        ("Shift + 空格 / Enter", "输入空格 / 换行"),
+                        ("Esc", "清码，再按最小化"),
+                        ("F5", "清除分句缓存并重算"),
+                        ("Ctrl + Alt + 空格", "从目标窗口唤出测试台"),
+                        ("Ctrl + Enter", "确认并回填目标窗口"),
+                    ][..]
+                };
+                for &(key, label) in keys {
                     ui.row().w_fill().items_center().children(|ui| {
                         ui.text(key).font_medium();
                         ui.spacer();

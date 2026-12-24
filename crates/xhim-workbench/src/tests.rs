@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 mod editing;
 mod words;
 
-static ENGINE: LazyLock<Arc<Engine>> = LazyLock::new(|| {
+pub(crate) static ENGINE: LazyLock<Arc<Engine>> = LazyLock::new(|| {
     Arc::new(Engine::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../model")).unwrap())
 });
 fn test_app() -> (tempfile::TempDir, Workbench) {
@@ -17,6 +17,32 @@ fn render(ctx: &mut Context, surface: &mut Offscreen, app: &mut Workbench) {
     ctx.frame(surface, app);
     ctx.frame(surface, app);
 }
+#[cfg(windows)]
+#[test]
+fn typing_tab_preserves_analysis_and_uses_the_same_workbench() {
+    let (_dir, mut app) = test_app();
+    let mut ctx = Context::new(view::theme());
+    let mut surface = Offscreen::new(852., 590., 1.).unwrap();
+    render(&mut ctx, &mut surface, &mut app);
+    ctx.input.text.push_str("uurufa");
+    render(&mut ctx, &mut surface, &mut app);
+    app.expected = "输入法".into();
+    words::click(&mut ctx, &mut surface, &mut app, "输入体验");
+    assert_eq!(app.tab, Tab::Typing);
+    let tree = ctx.accessibility();
+    assert!(
+        !tree
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("最小化测试台"))
+    );
+    words::click(&mut ctx, &mut surface, &mut app, "候选分析");
+    assert_eq!(app.tab, Tab::Analysis);
+    assert_eq!(app.keys, "uurufa");
+    assert_eq!(app.expected, "输入法");
+    assert_eq!(app.result.text(0), "输入法");
+}
+
 #[test]
 fn type_page_choose_and_keep_original() {
     let (_dir, mut app) = test_app();
@@ -134,7 +160,7 @@ fn render_scenarios() {
                 });
             }
             app.results = app.store.cases.iter().map(|c| c.run(&ENGINE)).collect();
-            app.tab = 1;
+            app.tab = Tab::Cases;
         }
         if name == "long" {
             app.load_probe(
@@ -146,7 +172,7 @@ fn render_scenarios() {
             );
         }
         if name.starts_with("words") {
-            app.tab = 2;
+            app.tab = Tab::Words;
             if name == "words" {
                 app.store.words = [
                     ("ai", "AI"),
@@ -178,7 +204,7 @@ fn render_scenarios() {
         }
         let snap = surface.snapshot();
         assert_eq!((snap.width as i32, snap.height as i32), (w, h));
-        if app.tab == 0 && !app.keys.is_empty() {
+        if app.tab == Tab::Analysis && !app.keys.is_empty() {
             assert_eq!(app.result.parts(app.page * PAGE).concat(), app.keys);
         }
         if let Some(dir) = std::env::var_os("XHIM_SNAPSHOTS") {
