@@ -7,10 +7,12 @@ mod registration;
 mod service;
 
 use std::{
+    cell::RefCell,
     ffi::{OsString, c_void},
     os::windows::ffi::OsStringExt,
     path::PathBuf,
     ptr,
+    rc::Rc,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -26,7 +28,7 @@ use windows::{
             Com::{IClassFactory, IClassFactory_Impl},
             LibraryLoader::*,
         },
-        UI::TextServices::ITfTextInputProcessor,
+        UI::TextServices::{ITfKeyEventSink, ITfTextInputProcessor},
     },
     core::{BOOL, GUID, HRESULT, IUnknown, Interface, PCWSTR, Ref, Result, implement},
 };
@@ -78,7 +80,7 @@ impl Drop for Lifetime {
 
 #[implement(IClassFactory)]
 struct Factory {
-    local: Option<LocalService>,
+    local: Option<LocalProfile>,
     _lifetime: Lifetime,
 }
 
@@ -87,23 +89,30 @@ struct Factory {
 #[derive(Clone)]
 pub struct LocalService {
     model: Arc<Mutex<Arc<Engine>>>,
+    root: PathBuf,
+    word_update: Arc<dyn Fn(bool) + Send + Sync>,
     enabled: Arc<AtomicBool>,
 }
 
 impl LocalService {
-    pub fn new(model: Arc<Engine>) -> Self {
+    pub fn new(
+        model: Arc<Engine>,
+        root: PathBuf,
+        word_update: impl Fn(bool) + Send + Sync + 'static,
+    ) -> Self {
         Self {
             model: Arc::new(Mutex::new(model)),
+            root,
+            word_update: Arc::new(word_update),
             enabled: Arc::new(AtomicBool::new(true)),
         }
     }
 
-    pub fn factory(&self) -> IClassFactory {
-        Factory {
-            local: Some(self.clone()),
-            _lifetime: Lifetime::new(),
+    pub fn bind(&self) -> LocalProfile {
+        LocalProfile {
+            service: self.clone(),
+            events: Rc::default(),
         }
-        .into()
     }
 
     pub fn chinese(&self) -> bool {
@@ -113,6 +122,31 @@ impl LocalService {
     /// A composition already in progress keeps its model until the next input.
     pub fn reload(&self, model: Arc<Engine>) {
         *self.model.lock().unwrap_or_else(|e| e.into_inner()) = model;
+    }
+}
+
+/// Created on the editor's STA. The COM sink never crosses threads.
+#[derive(Clone)]
+pub struct LocalProfile {
+    service: LocalService,
+    events: Rc<RefCell<Option<ITfKeyEventSink>>>,
+}
+
+impl LocalProfile {
+    pub fn factory(&self) -> IClassFactory {
+        Factory {
+            local: Some(self.clone()),
+            _lifetime: Lifetime::new(),
+        }
+        .into()
+    }
+
+    pub fn events(&self) -> Option<ITfKeyEventSink> {
+        self.events.borrow().clone()
+    }
+
+    pub fn chinese(&self) -> bool {
+        self.service.chinese()
     }
 }
 

@@ -2,10 +2,11 @@ mod edit;
 mod mode;
 #[cfg(test)]
 mod tests;
+mod words;
 
 use super::{
-    Lifetime, LocalService,
-    input::{self, Key, Modifiers},
+    Lifetime, LocalProfile, LocalService,
+    input::{self, Key, Modifiers, Outcome},
     module_path,
     popup::{Panel, Popup},
 };
@@ -52,6 +53,7 @@ struct State {
     serial: Cell<u64>,
     engine: RefCell<Option<Arc<Engine>>>,
     local: Option<LocalService>,
+    dictionary: RefCell<words::Dictionary>,
     pending: RefCell<Option<Pending>>,
     window: RefCell<Option<Popup>>,
     _lifetime: Lifetime,
@@ -59,6 +61,11 @@ struct State {
 
 impl State {
     fn new(client: u32, local: Option<&LocalService>) -> Rc<Self> {
+        let root = match local {
+            Some(service) => Some(service.root.clone()),
+            None if cfg!(test) => None,
+            None => xhim_core::words::user_dir().ok(),
+        };
         Rc::new(Self {
             client,
             enabled: local.map_or_else(|| Arc::new(AtomicBool::new(true)), |s| s.enabled.clone()),
@@ -68,6 +75,7 @@ impl State {
             serial: Cell::new(0),
             engine: RefCell::default(),
             local: local.cloned(),
+            dictionary: RefCell::new(words::Dictionary::new(root)),
             pending: RefCell::default(),
             window: RefCell::default(),
             _lifetime: Lifetime::new(),
@@ -189,17 +197,36 @@ impl State {
             pending.apply(ec, key, &engine)
         }))
         .unwrap_or_else(|_| Err(E_FAIL.into()));
-        if result.is_err() || (self.serial.get() != serial && matches!(result, Ok(true))) {
+        if result.is_err()
+            || (self.serial.get() != serial && matches!(result, Ok(Outcome::Preview)))
+        {
             self.clear();
             unsafe {
                 let _ = pending.composition.EndComposition(ec);
             }
             return result.map(|_| ());
         }
-        if result? {
+        let outcome = result?;
+        if matches!(outcome, Outcome::Preview) {
             self.pending.replace(Some(pending));
             self.show(ec);
         } else {
+            // The host must accept the entire composition before it can be learned.
+            if let Outcome::Commit(text) = outcome
+                && matches!(key, Key::Pick(_))
+                && pending
+                    .input
+                    .edit
+                    .assembled_word(&engine, &pending.input.candidates, &text)
+            {
+                let saved = self
+                    .dictionary
+                    .borrow_mut()
+                    .learn(pending.input.edit.keys(), &text);
+                if let (Some(local), Some(ok)) = (&self.local, saved) {
+                    (local.word_update)(ok);
+                }
+            }
             self.clear();
             if key == Key::Toggle {
                 self.toggle();
@@ -374,13 +401,13 @@ impl Drop for Binding {
 
 #[implement(ITfTextInputProcessorEx, ITfTextInputProcessor)]
 pub(super) struct Processor {
-    local: Option<LocalService>,
+    local: Option<LocalProfile>,
     binding: RefCell<Option<Binding>>,
     _lifetime: Lifetime,
 }
 
 impl Processor {
-    pub(super) fn new(local: Option<LocalService>) -> Self {
+    pub(super) fn new(local: Option<LocalProfile>) -> Self {
         Self {
             local,
             binding: RefCell::default(),
@@ -394,6 +421,11 @@ impl ITfTextInputProcessor_Impl for Processor_Impl {
         self.ActivateEx(manager, client, 0)
     }
     fn Deactivate(&self) -> Result<()> {
+        if let Some(local) = &self.local
+            && self.binding.borrow().is_some()
+        {
+            local.events.take();
+        }
         drop(self.binding.take());
         Ok(())
     }
@@ -406,7 +438,7 @@ impl ITfTextInputProcessorEx_Impl for Processor_Impl {
             return Ok(());
         }
         let manager = manager.ok()?;
-        let state = State::new(client, self.local.as_ref());
+        let state = State::new(client, self.local.as_ref().map(|local| &local.service));
         let keys: ITfKeystrokeMgr = manager.cast()?;
         let source: ITfSource = manager.cast()?;
         let hooks: ITfKeyEventSink = Hooks {
@@ -428,7 +460,9 @@ impl ITfTextInputProcessorEx_Impl for Processor_Impl {
                     .push(binding.source.AdviseSink(&id, &hooks)?);
             }
             // Headless TSF hosts may not expose a language bar.
-            if self.local.is_none() {
+            if let Some(local) = &self.local {
+                local.events.replace(Some(hooks.clone()));
+            } else {
                 binding.mode = mode::Registration::attach(manager, binding.state.clone()).ok();
             }
             #[cfg(test)]

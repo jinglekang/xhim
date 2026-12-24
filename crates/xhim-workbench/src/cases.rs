@@ -1,7 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -72,9 +71,9 @@ fn write_local(path: &Path, data: &[u8]) -> Result<()> {
 }
 
 pub struct Store {
-    root: PathBuf,
+    pub root: PathBuf,
     pub cases: Vec<Case>,
-    pub words: BTreeMap<String, String>,
+    pub words: xhim_core::words::Dictionary,
 }
 impl Store {
     pub fn load(root: PathBuf) -> Result<Self> {
@@ -84,20 +83,7 @@ impl Store {
         } else {
             vec![]
         };
-        let mut words = BTreeMap::new();
-        let file = root.join("user.tsv");
-        if file.try_exists()? {
-            for line in fs::read_to_string(file)?
-                .trim_start_matches('\u{feff}')
-                .lines()
-                .filter(|x| !x.is_empty())
-            {
-                let (keys, text) = line
-                    .split_once('\t')
-                    .context("自定义词格式错误，原文件未修改")?;
-                words.insert(keys.to_ascii_lowercase(), text.to_owned());
-            }
-        }
+        let words = xhim_core::words::Dictionary::load(&root.join("user.tsv"))?;
         Ok(Self { root, cases, words })
     }
     pub fn save(&mut self, case: Case) -> Result<()> {
@@ -132,6 +118,7 @@ impl Store {
     pub fn find_words(&self, query: &str) -> Vec<(&str, &str)> {
         let query = query.trim().to_ascii_lowercase();
         self.words
+            .entries
             .iter()
             .filter(|(key, text)| {
                 query.is_empty()
@@ -142,39 +129,18 @@ impl Store {
             .collect()
     }
     pub fn save_word(&mut self, original: Option<&str>, code: &str, text: &str) -> Result<()> {
-        ensure!(
-            (1..=64).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphanumeric()),
-            "请输入 1–64 个字母或数字"
-        );
-        ensure!(!text.trim().is_empty(), "请输入首选词");
-        ensure!(
-            !text.contains(['\r', '\n', '\t']) && text.chars().count() <= 128,
-            "首选词应为单行，最多 128 个字"
-        );
-        let key = code.to_ascii_lowercase();
-        ensure!(
-            original == Some(key.as_str()) || !self.words.contains_key(&key),
-            "按键 {key} 已有首选词，请在自定义词列表中编辑"
-        );
-        let mut next = self.words.clone();
-        if let Some(old) = original {
-            ensure!(next.remove(old).is_some(), "原词条不存在");
-        }
-        next.insert(key, text.into());
-        self.replace_words(next)
+        self.words
+            .save(&self.root.join("user.tsv"), original, code, text)
     }
     pub fn remove_word(&mut self, key: &str) -> Result<()> {
-        let mut next = self.words.clone();
-        ensure!(next.remove(key).is_some(), "词条不存在");
-        self.replace_words(next)
+        self.words.remove(&self.root.join("user.tsv"), key)
     }
-    fn replace_words(&mut self, next: BTreeMap<String, String>) -> Result<()> {
-        let data = next
-            .iter()
-            .map(|(k, v)| format!("{k}\t{v}\n"))
-            .collect::<String>();
-        write_local(&self.root.join("user.tsv"), data.as_bytes())?;
-        self.words = next;
-        Ok(())
+    pub fn reload_words(&mut self) -> Result<bool> {
+        let words = xhim_core::words::Dictionary::load(&self.root.join("user.tsv"))?;
+        if self.words == words {
+            return Ok(false);
+        }
+        self.words = words;
+        Ok(true)
     }
 }

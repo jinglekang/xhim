@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 type Word = (String, f64);
 type Index = HashMap<String, Vec<Word>>;
+pub(crate) const MAX_CN_KEYS: usize = 14;
 
 #[derive(Deserialize)]
 pub(crate) struct Lexicon {
@@ -108,7 +109,7 @@ impl Lexicon {
                 base,
             })
         };
-        for j in (i + 2..=end.min(i + 14)).step_by(2) {
+        for j in (i + 2..=end.min(i + MAX_CN_KEYS)).step_by(2) {
             if let Some(entries) = self.cn.get(&k[i..j]) {
                 for (word, c) in entries.iter().take(if j == i + 2 { 32 } else { 8 }) {
                     add(

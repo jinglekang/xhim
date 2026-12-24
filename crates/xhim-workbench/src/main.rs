@@ -32,14 +32,6 @@ fn model_dir() -> Result<PathBuf> {
         .find(|p| p.join("lm.int8.safetensors").is_file())
         .context("缺少 model/lm.int8.safetensors，请按 docs/TRAINING.md 准备模型")
 }
-fn user_dir() -> Result<PathBuf> {
-    Ok(PathBuf::from(
-        std::env::var_os("LOCALAPPDATA")
-            .or_else(|| std::env::var_os("HOME"))
-            .context("无法定位本地数据目录")?,
-    )
-    .join("xhim"))
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
@@ -89,7 +81,7 @@ struct Workbench {
 impl Workbench {
     fn new(engine: Arc<Engine>, store: Store) -> Self {
         let mut personal = Session::default();
-        personal.set_dictionary(store.words.clone());
+        personal.set_dictionary(store.words.entries.clone());
         Self {
             engine,
             store,
@@ -423,7 +415,7 @@ fn main() -> Result<()> {
     let load = || -> Result<Workbench> {
         Ok(Workbench::new(
             Arc::new(Engine::load(model_dir()?)?),
-            Store::load(user_dir()?)?,
+            Store::load(xhim_core::words::user_dir()?)?,
         ))
     };
     match load() {

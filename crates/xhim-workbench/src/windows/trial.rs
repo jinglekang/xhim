@@ -40,6 +40,7 @@ const STOP: u32 = WM_APP + 3;
 #[derive(Default)]
 pub struct Trial {
     service: Option<LocalService>,
+    word_updates: Option<Receiver<bool>>,
     events: Option<Receiver<Result<isize>>>,
     edit: isize,
     bounds: Option<RECT>,
@@ -69,6 +70,10 @@ impl Trial {
         }
     }
 
+    pub fn word_update(&self) -> Option<bool> {
+        self.word_updates.as_ref()?.try_iter().reduce(|a, b| a && b)
+    }
+
     pub fn hide(&mut self) {
         if self.bounds.take().is_some() {
             unsafe {
@@ -83,9 +88,15 @@ impl Trial {
         }
     }
 
-    fn start(&mut self, parent: HWND, model: Arc<Engine>, wake: Waker) {
+    fn start(&mut self, parent: HWND, model: Arc<Engine>, root: &std::path::Path, wake: Waker) {
         let (tx, rx) = mpsc::channel();
-        let service = LocalService::new(model);
+        let (words, updates) = mpsc::channel();
+        self.word_updates = Some(updates);
+        let redraw = wake.clone();
+        let service = LocalService::new(model, root.to_owned(), move |ok| {
+            let _ = words.send(ok);
+            redraw.wake();
+        });
         self.service = Some(service.clone());
         self.events = Some(rx);
         let parent = parent.0 as isize;
@@ -116,7 +127,13 @@ impl Trial {
         });
     }
 
-    pub fn place(&mut self, ui: &mut Ui<'_>, area: cpui::Rect, model: &Arc<Engine>) {
+    pub fn place(
+        &mut self,
+        ui: &mut Ui<'_>,
+        area: cpui::Rect,
+        model: &Arc<Engine>,
+        root: &std::path::Path,
+    ) {
         let Ok(handle) = ui.window_handle() else {
             return;
         };
@@ -129,7 +146,7 @@ impl Trial {
                 let style = GetWindowLongPtrW(parent, GWL_STYLE);
                 SetWindowLongPtrW(parent, GWL_STYLE, style | WS_CLIPCHILDREN.0 as isize);
             }
-            self.start(parent, model.clone(), ui.waker());
+            self.start(parent, model.clone(), root, ui.waker());
         }
         if let Some(rx) = &self.events {
             for event in rx.try_iter() {

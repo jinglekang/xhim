@@ -68,11 +68,12 @@ pub(super) struct Panel {
 impl Panel {
     pub(super) fn from_input(input: &Input) -> Self {
         let start = input.page * PAGE;
-        let items = &input.candidates.items;
-        let pages = items.len().div_ceil(PAGE);
+        let pages = input.choice_count().div_ceil(PAGE);
         let mut preview = String::new();
-        if !input.candidates.prefix.is_empty() || !input.candidates.suffix.is_empty() {
-            let text = input.candidates.text(start);
+        if (!input.candidates.prefix.is_empty() || !input.candidates.suffix.is_empty())
+            && let Some(index) = input.page_head()
+        {
+            let text = input.candidates.text(index);
             if text != input.display.text && text != input.edit.keys() {
                 preview = text;
             }
@@ -85,11 +86,8 @@ impl Panel {
             } else {
                 String::new()
             },
-            rows: items
-                .iter()
-                .skip(start)
-                .take(PAGE)
-                .map(|c| c.text.clone())
+            rows: (start..start + PAGE)
+                .filter_map(|i| input.choice_text(i).map(str::to_owned))
                 .collect(),
             dpi: 96,
         }

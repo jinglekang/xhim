@@ -325,8 +325,8 @@ impl Pending {
                 }
                 original.truncate(n as usize);
             }
-            let mut input = Input::default();
-            input.context = preceding(&range, ec).unwrap_or_default();
+            let context = preceding(&range, ec).unwrap_or_default();
+            let input = Input::new(owner.dictionary.borrow_mut().session(), context);
             let watch: ITfCompositionSink = Watch {
                 owner: Rc::downgrade(owner),
                 serial: owner.serial.get(),
@@ -374,13 +374,12 @@ impl Pending {
         Ok(())
     }
 
-    // Returns false once the host owns the committed text again.
-    pub fn apply(&mut self, ec: u32, key: Key, engine: &Engine) -> Result<bool> {
+    pub fn apply(&mut self, ec: u32, key: Key, engine: &Engine) -> Result<Outcome> {
         let previous = self.input.display.text.clone();
         let outcome = self.input.apply(key, engine);
         unsafe {
             let range = self.composition.GetRange()?;
-            match outcome {
+            match &outcome {
                 Outcome::Commit(text) => {
                     range.SetText(ec, 0, &text.encode_utf16().collect::<Vec<_>>())?;
                     range.Collapse(ec, TF_ANCHOR_END)?;
@@ -396,7 +395,7 @@ impl Pending {
                     let caret = self.composition.GetRange()?;
                     let mut moved = 0;
                     caret.Collapse(ec, TF_ANCHOR_END)?;
-                    let n = display.text.len() as i32;
+                    let n = display.text.encode_utf16().count() as i32;
                     caret.ShiftStart(ec, visible.start as i32 - n, &mut moved, ptr::null())?;
                     caret.ShiftEnd(ec, visible.end as i32 - n, &mut moved, ptr::null())?;
                     set_selection(
@@ -406,12 +405,12 @@ impl Pending {
                         span.start == self.input.cursor && !span.is_empty(),
                     )?;
                     self.selection = Some(caret);
-                    return Ok(true);
+                    return Ok(outcome);
                 }
             }
             set_selection(&self.ctx, ec, &range, false)?;
             self.composition.EndComposition(ec)?;
-            Ok(false)
+            Ok(outcome)
         }
     }
 }

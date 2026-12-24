@@ -1,8 +1,9 @@
 //! Offline decoding for XHIM. Share an Engine, keep one Session per input context.
 mod compose;
 mod lexicon;
+pub mod words;
 use anyhow::{Context, Result, ensure};
-pub use compose::{ChinesePunctuation, Composition, Preedit, Session};
+pub use compose::{ChinesePunctuation, Composition, Preedit, Session, WordPrefix};
 use indexmap::IndexMap;
 use lexicon::Lexicon;
 use regex::Regex;

@@ -174,7 +174,7 @@ fn render_scenarios() {
         if name.starts_with("words") {
             app.tab = Tab::Words;
             if name == "words" {
-                app.store.words = [
+                app.store.words.entries = [
                     ("ai", "AI"),
                     ("api", "API"),
                     ("cpui", "CPUI"),

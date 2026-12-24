@@ -107,6 +107,13 @@ fn visible_parts(parts: &[String]) -> String {
 }
 impl Workbench {
     pub fn draw(&mut self, ui: &mut Ui<'_>) {
+        #[cfg(windows)]
+        if let Some(saved) = self.trial.word_update() {
+            self.reload_words();
+            if !saved {
+                self.notice = "已上屏，未能保存新词。请检查本机词库".into();
+            }
+        }
         let compact = ui.window_size().1 < 658.;
         let narrow = ui.window_size().0 < 940.;
         if !self.notice.is_empty() {
@@ -130,11 +137,14 @@ impl Workbench {
                         tabs.item(Tab::Typing, "输入体验").icon(Icon::Keyboard);
                         tabs.item(Tab::Words, "自定义词")
                             .icon(Icon::KeyValue)
-                            .badge(self.store.words.len());
+                            .badge(self.store.words.entries.len());
                         tabs.item(Tab::Cases, "错例库")
                             .icon(Icon::Bookmark)
                             .badge(self.store.cases.len());
                     }) {
+                        if matches!(self.tab, Tab::Words | Tab::Analysis) {
+                            self.reload_words();
+                        }
                         self.focus_code = self.tab == Tab::Analysis;
                         ui.request_repaint();
                     }
@@ -224,7 +234,9 @@ impl Workbench {
                             MUTED
                         });
                     } else if self.tab == Tab::Typing {
-                        ui.text("试打内容仅保留到关闭测试台").muted().text_sm();
+                        ui.text("分步选出的新词会存入本机自定义词")
+                            .muted()
+                            .text_sm();
                     } else {
                         ui.text("仅保存在此电脑").muted().text_sm();
                     }
@@ -269,7 +281,7 @@ impl Workbench {
                                 .canvas(Sizing::Grow(1.), Sizing::Grow(1.))
                                 .paint(|_| {})
                                 .rect();
-                            self.trial.place(ui, rect, &self.engine);
+                            self.trial.place(ui, rect, &self.engine, &self.store.root);
                         }
                     });
             });

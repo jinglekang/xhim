@@ -1,6 +1,136 @@
 use super::*;
 use crate::service::shared_model;
 
+fn type_keys(engine: &Engine, keys: &str) -> Input {
+    let mut input = Input::default();
+    for ch in keys.chars() {
+        assert!(matches!(
+            input.apply(Key::Type(ch), engine),
+            Outcome::Preview
+        ));
+    }
+    input
+}
+
+fn pick(input: &mut Input, engine: &Engine, text: &str) -> Outcome {
+    let index = (0..input.choice_count())
+        .find(|&i| input.choice_text(i) == Some(text))
+        .unwrap_or_else(|| panic!("missing {text} for {}", input.candidates.code));
+    while input.page != index / PAGE {
+        input.apply(Key::Page(input.page < index / PAGE), engine);
+    }
+    input.apply(Key::Pick(index % PAGE), engine)
+}
+
+#[test]
+fn build_unlisted_word_with_a_prefix_and_keep_raw_keys_editable() {
+    let engine = shared_model().unwrap();
+    let mut input = type_keys(&engine, "xkhe");
+    assert_eq!(input.choice_text(3), Some("行"));
+    let original = input.display.text.clone();
+    let first = input.candidates.text(0);
+    assert!(matches!(
+        input.apply(Key::Pick(3), &engine),
+        Outcome::Preview
+    ));
+    assert_eq!(input.candidates.code, "he");
+    assert_eq!(input.display.text, "行he");
+    assert_eq!(input.display.selection(4..4), 3..3);
+    assert!(matches!(input.apply(Key::Literal, &engine), Outcome::Commit(s) if s=="xkhe"));
+    assert!(matches!(input.apply(Key::Cancel, &engine), Outcome::Cancel));
+    input.apply(Key::Erase(true), &engine);
+    assert_eq!(input.display.text, original);
+    assert_eq!(input.candidates.text(0), first);
+    assert_eq!(input.edit.keys(), "xkhe");
+    pick(&mut input, &engine, "行");
+    assert!(matches!(pick(&mut input, &engine, "鹤"), Outcome::Commit(s) if s=="行鹤"));
+}
+
+#[test]
+fn choose_partial_word_then_character_and_undo_in_reverse_order() {
+    let engine = shared_model().unwrap();
+    let mut input = type_keys(&engine, "uuruxkhe");
+    pick(&mut input, &engine, "输入");
+    assert_eq!(input.candidates.code, "xkhe");
+    pick(&mut input, &engine, "行");
+    assert_eq!(input.display.text, "输入行he");
+    input.apply(Key::Erase(true), &engine);
+    assert_eq!(input.candidates.code, "xkhe");
+    input.apply(Key::Erase(true), &engine);
+    assert_eq!(input.candidates.code, "uuruxkhe");
+    assert_eq!(input.edit.locked().len(), 0);
+    input.apply(Key::Erase(true), &engine);
+    assert_eq!(input.edit.keys(), "uuruxkh");
+}
+
+#[test]
+fn learn_only_a_deliberately_assembled_chinese_word() {
+    let engine = shared_model().unwrap();
+    let mut input = type_keys(&engine, "xkhe");
+    assert!(
+        !input
+            .edit
+            .assembled_word(&engine, &input.candidates, "行鹤")
+    );
+    pick(&mut input, &engine, "行");
+    let eligible = |i: &Input, text: &str| i.edit.assembled_word(&engine, &i.candidates, text);
+    assert!(eligible(&input, "行鹤"));
+    for invalid in ["行", "行好", "行he", "行鹤，", "行鹤输入法"] {
+        assert!(!eligible(&input, invalid));
+    }
+    input.apply(Key::Erase(true), &engine);
+    assert!(!eligible(&input, "行鹤"));
+    let mut input = type_keys(&engine, "xk");
+    input.apply(Key::Lock(false), &engine);
+    for c in "he".chars() {
+        input.apply(Key::Type(c), &engine);
+    }
+    assert!(eligible(&input, "行鹤"));
+    let mut input = type_keys(&engine, "xkhe,");
+    pick(&mut input, &engine, "行");
+    assert!(!eligible(&input, "行鹤，"));
+    assert!(matches!(pick(&mut input, &engine, "鹤"), Outcome::Commit(s) if s=="行鹤，"));
+}
+
+#[test]
+fn prefix_choices_follow_pages_and_do_not_replace_complete_candidates() {
+    let engine = shared_model().unwrap();
+    let mut input = type_keys(&engine, "nihc,xkhe");
+    assert_eq!(
+        input.choice_text(0),
+        Some(input.candidates.items[0].text.as_str())
+    );
+    let last = input
+        .choice_text(input.choice_count() - 1)
+        .unwrap()
+        .to_owned();
+    assert!(matches!(pick(&mut input, &engine, &last), Outcome::Preview));
+    assert_eq!(input.page, 0);
+    assert_eq!(input.candidates.prefix, format!("你好，{last}"));
+    assert_eq!(input.candidates.code, "he");
+    input.apply(Key::Lock(true), &engine);
+    pick(&mut input, &engine, "行");
+    input.apply(Key::Move(VK_LEFT.0.into(), false), &engine);
+    assert_eq!(input.display.text, "ni'hc,xk'he");
+    input.apply(Key::Move(VK_END.0.into(), false), &engine);
+    assert_eq!(input.display.text, "ni'hc,行he");
+    assert!(matches!(pick(&mut input, &engine, "鹤"), Outcome::Commit(s) if s=="你好，行鹤"));
+}
+
+#[test]
+fn prefix_choices_leave_literals_numbers_and_explicit_selections_alone() {
+    let engine = shared_model().unwrap();
+    for code in ["ai", "GitHub", "user_name", "3.14", "wohxle100yr", "a@b.cn"] {
+        let input = type_keys(&engine, code);
+        assert_eq!(input.choice_count(), input.candidates.items.len(), "{code}");
+    }
+    let mut input = type_keys(&engine, "xkhe");
+    input.apply(Key::Move(VK_HOME.0.into(), false), &engine);
+    assert_eq!(input.choice_count(), input.candidates.items.len());
+    input.apply(Key::Lock(false), &engine);
+    assert_eq!(input.choice_count(), input.candidates.items.len());
+}
+
 #[test]
 fn separators_follow_decoded_syllables_and_leave_literals_intact() {
     let engine = shared_model().unwrap();

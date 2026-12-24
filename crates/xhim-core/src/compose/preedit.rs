@@ -1,5 +1,41 @@
-use super::{Candidate, Composition, is_code, split};
+use super::{Candidate, Composition, Engine, is_code, split};
 use std::ops::Range;
+
+/// A dictionary match that deliberately leaves keys for the next choice.
+/// It never competes with a whole-input result in model evaluation.
+#[derive(Debug)]
+pub struct WordPrefix {
+    pub text: String,
+    code: String,
+}
+
+impl Engine {
+    pub fn word_prefixes(&self, code: &str) -> Vec<WordPrefix> {
+        if code.len() < 4 || !code.bytes().all(|b| b.is_ascii_lowercase()) {
+            return Vec::new();
+        }
+        let mut prefixes = Vec::new();
+        // One common multi-character word, then every homophone of the first
+        // syllable, including characters outside the normal beam.
+        let max = (code.len() - 1).min(crate::lexicon::MAX_CN_KEYS);
+        for len in (4..max + 1).step_by(2).rev() {
+            if let Some((text, _)) = self.lex.cn.get(&code[..len]).and_then(|v| v.first()) {
+                prefixes.push(WordPrefix {
+                    text: text.clone(),
+                    code: code[..len].into(),
+                });
+                break;
+            }
+        }
+        if let Some(entries) = self.lex.cn.get(&code[..2]) {
+            prefixes.extend(entries.iter().map(|(text, _)| WordPrefix {
+                text: text.clone(),
+                code: code[..2].into(),
+            }));
+        }
+        prefixes
+    }
+}
 
 /// One uncommitted input. All offsets are UTF-8 byte positions in the original keys.
 /// Choices belong to occurrences, independently of session preferences and caches.
@@ -122,11 +158,79 @@ impl Preedit {
         {
             return false;
         }
+        self.insert_lock(range, row.clone());
+        true
+    }
+
+    /// A whole word deliberately assembled from a locked start and a final pick.
+    /// The surrounding document and any default-converted clauses are excluded.
+    pub fn assembled_word(&self, engine: &Engine, result: &Composition, text: &str) -> bool {
+        if self.locks.is_empty()
+            || self.is_local()
+            || result.active.end != self.keys.len()
+            || !is_code(&self.keys)
+            || !engine.matches_word(&self.keys, text)
+        {
+            return false;
+        }
+        let mut pos = 0;
+        for (range, row) in &self.locks {
+            if range.start != pos || !matches!(row.kind, "prefix" | "exact") {
+                return false;
+            }
+            pos = range.end;
+        }
+        pos == result.active.start && !result.active.is_empty()
+    }
+
+    pub fn can_lock_prefix(&self, result: &Composition) -> bool {
+        !self.is_local()
+            && self.keys.get(result.active.clone()) == Some(&result.code)
+            && self
+                .locks
+                .last()
+                .is_none_or(|(r, _)| r.end <= result.active.start)
+    }
+
+    pub fn lock_prefix(&mut self, result: &Composition, prefix: &WordPrefix) -> bool {
+        if !self.can_lock_prefix(result)
+            || !result.code.starts_with(&prefix.code)
+            || prefix.code.len() >= result.code.len()
+        {
+            return false;
+        }
+        let len = prefix.code.len();
+        self.insert_lock(
+            result.active.start..result.active.start + len,
+            Candidate {
+                text: prefix.text.clone(),
+                parts: vec![prefix.code.clone()],
+                syllables: (0..len).step_by(2).map(|i| i..i + 2).collect(),
+                kind: "prefix",
+                cost: 0.,
+            },
+        );
+        true
+    }
+
+    pub fn undo_prefix(&mut self, start: usize) -> bool {
+        if !self.is_local()
+            && self
+                .locks
+                .last()
+                .is_some_and(|(r, row)| r.end == start && row.kind == "prefix")
+        {
+            self.locks.pop();
+            return true;
+        }
+        false
+    }
+
+    fn insert_lock(&mut self, range: Range<usize>, row: Candidate) {
         let start = self.locks.partition_point(|(r, _)| r.end <= range.start);
         let end = self.locks.partition_point(|(r, _)| r.start < range.end);
-        self.locks.splice(start..end, [(range, row.clone())]);
+        self.locks.splice(start..end, [(range, row)]);
         self.selection = self.keys.len()..self.keys.len();
-        true
     }
 }
 

@@ -7,14 +7,14 @@ use windows::{
     },
     core::{GUID, Interface, Result},
 };
-use xhim_tsf::LocalService;
+use xhim_tsf::{LocalProfile, LocalService};
 
 const CLASS: GUID = GUID::from_u128(0x6175b47a_ce66_4665_b4d0_d6ccac4eaf9b);
 const PROFILE: GUID = GUID::from_u128(0x3fb6b7d1_0b03_4076_99e0_58c40e12d884);
 const LANG: u16 = 0x0804;
 
 pub(super) struct Profile {
-    service: LocalService,
+    service: LocalProfile,
     profiles: ITfInputProcessorProfileMgr,
     manager: ITfThreadMgr,
     keys: ITfKeystrokeMgr,
@@ -25,6 +25,7 @@ pub(super) struct Profile {
 impl Profile {
     // Must outlive the RichEdit document and be dropped before CoUninitialize.
     pub(super) fn start(service: LocalService) -> Result<Self> {
+        let service = service.bind();
         unsafe {
             let manager: ITfThreadMgr =
                 CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER)?;
@@ -103,18 +104,22 @@ impl Profile {
     }
 
     pub(super) fn handle(&self, msg: &MSG) -> Result<bool> {
+        if !matches!(msg.message, WM_KEYDOWN | WM_KEYUP) {
+            return Ok(false);
+        }
         let (wp, lp) = (msg.wParam, msg.lParam);
         unsafe {
-            match msg.message {
-                WM_KEYDOWN => {
-                    self.pin()?;
-                    Ok(self.keys.TestKeyDown(wp, lp)?.as_bool()
-                        && self.keys.KeyDown(wp, lp)?.as_bool())
-                }
-                WM_KEYUP => Ok(
-                    self.keys.TestKeyUp(wp, lp)?.as_bool() && self.keys.KeyUp(wp, lp)?.as_bool()
-                ),
-                _ => Ok(false),
+            self.pin()?;
+            // Only this RichEdit uses the local sink. The system key dispatcher
+            // can decline messages even with the correct foreground profile.
+            let events = self.service.events().ok_or(E_FAIL)?;
+            let ctx = self.manager.GetFocus()?.GetTop()?;
+            if msg.message == WM_KEYDOWN {
+                Ok(events.OnTestKeyDown(&ctx, wp, lp)?.as_bool()
+                    && events.OnKeyDown(&ctx, wp, lp)?.as_bool())
+            } else {
+                Ok(events.OnTestKeyUp(&ctx, wp, lp)?.as_bool()
+                    && events.OnKeyUp(&ctx, wp, lp)?.as_bool())
             }
         }
     }

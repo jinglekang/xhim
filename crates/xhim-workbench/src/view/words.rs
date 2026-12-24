@@ -21,7 +21,7 @@ const ACTION_WIDTH: i32 = 110;
 const ROW_HEIGHT: i32 = 49;
 
 impl WordManager {
-    fn row(&mut self, ui: &mut Ui<'_>, key: &str, text: &str) {
+    fn row(&mut self, ui: &mut Ui<'_>, key: &str, text: &str, learned: bool) {
         ui.column().w_fill().children(|ui| {
             ui.row()
                 .w_fill()
@@ -37,6 +37,10 @@ impl WordManager {
                         .font_semibold()
                         .truncate()
                         .tooltip(text);
+                    ui.text(if learned { "自动" } else { "手动" })
+                        .w(54)
+                        .text_sm()
+                        .muted();
                     ui.row()
                         .w(ACTION_WIDTH)
                         .gap(8)
@@ -103,7 +107,7 @@ impl Workbench {
                 }
             });
             let rows = self.store.find_words(&self.words.query);
-            let total = self.store.words.len();
+            let total = self.store.words.entries.len();
             ui.row().w_fill().items_center().gap(12).children(|ui| {
                 ui.text(if self.use_personal {
                     "个人偏好已开启，完整输入按键时首选词会置顶。"
@@ -149,6 +153,7 @@ impl Workbench {
                     .children(|ui| {
                         ui.text("按键").w(CODE_WIDTH).text_sm().muted();
                         ui.text("首选词").w_fill().text_sm().muted();
+                        ui.text("来源").w(54).text_sm().muted();
                         ui.text("操作").w(ACTION_WIDTH).text_sm().muted();
                     });
                 let list = ui
@@ -158,7 +163,8 @@ impl Workbench {
                     .row_key(|i| rows[i].0)
                     .show(|ui, i| {
                         let (key, text) = rows[i];
-                        self.words.row(ui, key, text);
+                        self.words
+                            .row(ui, key, text, self.store.words.is_learned(key));
                     });
                 if changed {
                     ui.scroll_to_row(&list, 0);
@@ -171,8 +177,17 @@ impl Workbench {
         });
     }
 
+    pub(super) fn reload_words(&mut self) {
+        match self.store.reload_words() {
+            Ok(true) => self.sync_words(),
+            Ok(false) => {}
+            Err(e) => self.notice = e.to_string(),
+        }
+    }
+
     fn sync_words(&mut self) {
-        self.personal.set_dictionary(self.store.words.clone());
+        self.personal
+            .set_dictionary(self.store.words.entries.clone());
         if self.use_personal {
             self.refresh(true);
         }
@@ -237,7 +252,7 @@ impl Workbench {
                     if !form.error.is_empty() {
                         ui.text(&form.error).w_fill().text_sm().text_color(RED);
                     } else {
-                        ui.text("每组按键对应一个首选词。保存后自动开启个人偏好。")
+                        ui.text("手动保存的首选词不会被自动学习覆盖。")
                             .w_fill()
                             .muted()
                             .text_sm();
@@ -261,7 +276,7 @@ impl Workbench {
                 });
             });
         if let Some(key) = self.words.deleting.as_deref()
-            && let Some(text) = self.store.words.get(key)
+            && let Some(text) = self.store.words.entries.get(key)
         {
             let description = format!("按键 {key} 对应的首选词“{text}”将从本机词库移除。");
             if ui

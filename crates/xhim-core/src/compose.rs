@@ -1,11 +1,11 @@
 mod preedit;
-pub use preedit::Preedit;
+pub use preedit::{Preedit, WordPrefix};
 
 use super::{Candidate, Engine, QueryOptions, add_raw, is_code};
 use regex::Regex;
 use std::ops::Range;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     sync::{Arc, LazyLock},
 };
 
@@ -140,6 +140,21 @@ fn context_tail(prefix: &str, context: &str) -> String {
 }
 
 impl Engine {
+    // Recreate the syllable boundaries of a manually assembled word. Arbitrary
+    // aliases (such as "xh" for 行鹤) need not follow the Chinese spelling rules.
+    fn matches_word(&self, code: &str, text: &str) -> bool {
+        if code.len() != text.chars().count() * 2 || !code.bytes().all(|b| b.is_ascii_lowercase()) {
+            return false;
+        }
+        let spans = (0..code.len()).step_by(2).map(|i| i..i + 2);
+        spans.zip(text.chars()).all(|(span, ch)| {
+            self.lex
+                .cn
+                .get(&code[span])
+                .is_some_and(|rows| rows.iter().any(|(w, _)| w.starts_with(ch)))
+        })
+    }
+
     /// Stateless whole-input candidates, including a literal fallback. Interactive
     /// clients use Session::compose to keep the editable segment and cached prefix.
     pub fn query(&self, raw: &str, context: &str, options: QueryOptions) -> Vec<Candidate> {
@@ -226,15 +241,24 @@ pub struct Session {
     cache: HashMap<(String, String, bool), Arc<[Candidate]>>,
     version: String,
     memory: HashMap<String, String>,
-    pins: HashMap<String, String>,
+    pins: Arc<BTreeMap<String, String>>,
 }
 
 impl Session {
+    pub fn with_dictionary(pins: Arc<BTreeMap<String, String>>) -> Self {
+        Self {
+            pins,
+            ..Self::default()
+        }
+    }
+
     pub fn set_dictionary(&mut self, words: impl IntoIterator<Item = (String, String)>) {
-        self.pins = words
-            .into_iter()
-            .map(|(k, v)| (k.to_ascii_lowercase(), v))
-            .collect();
+        self.pins = Arc::new(
+            words
+                .into_iter()
+                .map(|(k, v)| (k.to_ascii_lowercase(), v))
+                .collect(),
+        );
         self.cache.clear();
     }
     pub fn remember(&mut self, code: &str, text: &str) {
@@ -343,7 +367,11 @@ impl Session {
                                 text: pin.clone(),
                                 kind: "custom",
                                 parts: vec![s.into()],
-                                syllables: vec![],
+                                syllables: if engine.matches_word(&lower, pin) {
+                                    (0..s.len()).step_by(2).map(|i| i..i + 2).collect()
+                                } else {
+                                    vec![]
+                                },
                                 cost: 0.,
                             },
                         );

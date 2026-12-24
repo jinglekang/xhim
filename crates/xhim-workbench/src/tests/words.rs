@@ -1,4 +1,70 @@
 use super::*;
+use xhim_core::words::Dictionary;
+
+#[test]
+fn learning_across_clients_respects_pins_and_detects_stale_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("user.tsv");
+    let mut editor = Store::load(dir.path().into()).unwrap();
+    assert!(Dictionary::learn(&file, "xkhe", "行鹤").unwrap());
+    assert!(!Dictionary::learn(&file, "xkhe", "行鹤").unwrap());
+    // The editor was open before the IME created the first entry.
+    editor.save_word(None, "ai", "AI").unwrap();
+    assert!(editor.words.is_learned("xkhe"));
+    assert!(!Dictionary::learn(&file, "ai", "爱").unwrap());
+    assert!(Dictionary::learn(&file, "xkhe", "星鹤").unwrap());
+    assert!(editor.remove_word("xkhe").is_err());
+    assert!(editor.reload_words().unwrap());
+    assert_eq!(editor.words.entries["xkhe"], "星鹤");
+    editor.save_word(Some("xkhe"), "xkhe", "行鹤").unwrap();
+    assert!(!editor.words.is_learned("xkhe"));
+    assert!(!Dictionary::learn(&file, "xkhe", "星鹤").unwrap());
+    let words = Dictionary::load(&file).unwrap();
+    assert_eq!(words.entries["ai"], "AI");
+    assert_eq!(words.entries["xkhe"], "行鹤");
+    assert!(!words.is_learned("xkhe"));
+}
+
+#[test]
+fn learning_never_overwrites_invalid_or_locked_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("user.tsv");
+    for bad in ["broken", "xkhe\t行鹤\tinvalid\n", "a\t1\nA\t2\n"] {
+        std::fs::write(&file, bad).unwrap();
+        assert!(Dictionary::learn(&file, "xkhe", "行鹤").is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), bad);
+    }
+    std::fs::write(&file, "ai\tAI\n").unwrap();
+    let lock = std::fs::File::open(file.with_extension("lock")).unwrap();
+    lock.lock().unwrap();
+    assert!(Dictionary::learn(&file, "xkhe", "行鹤").is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "ai\tAI\n");
+    drop(lock);
+    assert!(Dictionary::learn(&file, "xkhe", "行鹤").unwrap());
+}
+
+#[test]
+fn learned_word_can_be_found_and_deleted_without_affecting_clean_results() {
+    let (dir, mut app) = test_app();
+    let file = dir.path().join("user.tsv");
+    app.keys = "xkhe".into();
+    app.refresh(true);
+    let clean = app.result.clone();
+    assert!(Dictionary::learn(&file, "xkhe", "行鹤").unwrap());
+    let mut ctx = Context::new(view::theme().with_motion_effect(cpui::MotionEffect::Popup, false));
+    let mut surface = Offscreen::new(1040., 700., 1.).unwrap();
+    render(&mut ctx, &mut surface, &mut app);
+    click(&mut ctx, &mut surface, &mut app, "自定义词");
+    assert!(app.store.words.is_learned("xkhe"));
+    assert_eq!(app.result, clean);
+    app.use_personal = true;
+    app.refresh(true);
+    assert_eq!(app.result.text(0), "行鹤");
+    click(&mut ctx, &mut surface, &mut app, "删除词条");
+    click(&mut ctx, &mut surface, &mut app, "删除");
+    assert_eq!(app.result, clean);
+    assert!(Dictionary::load(&file).unwrap().entries.is_empty());
+}
 
 #[test]
 fn existing_words_can_be_found_renamed_and_removed() {
@@ -106,15 +172,21 @@ fn manage_words_without_losing_active_input() {
     click(&mut ctx, &mut surface, &mut app, "保存");
     assert_eq!(app.result.text(0), "行鹤输入法");
     assert_eq!(
-        Store::load(dir.path().into()).unwrap().words["xh"],
+        Store::load(dir.path().into()).unwrap().words.entries["xh"],
         "行鹤输入法"
     );
     click(&mut ctx, &mut surface, &mut app, "删除词条");
     click(&mut ctx, &mut surface, &mut app, "取消");
-    assert_eq!(app.store.words.len(), 1);
+    assert_eq!(app.store.words.entries.len(), 1);
     click(&mut ctx, &mut surface, &mut app, "删除词条");
     click(&mut ctx, &mut surface, &mut app, "删除");
-    assert!(Store::load(dir.path().into()).unwrap().words.is_empty());
+    assert!(
+        Store::load(dir.path().into())
+            .unwrap()
+            .words
+            .entries
+            .is_empty()
+    );
     click(&mut ctx, &mut surface, &mut app, "候选分析");
     assert_eq!(app.keys, "xh");
     assert_eq!(app.expected, "行鹤");
@@ -133,7 +205,7 @@ fn quick_add_then_search_and_remove_only_the_matching_word() {
     render(&mut ctx, &mut surface, &mut app);
     click(&mut ctx, &mut surface, &mut app, "添加词条");
     click(&mut ctx, &mut surface, &mut app, "保存");
-    assert_eq!(app.store.words["ai"], "AI");
+    assert_eq!(app.store.words.entries["ai"], "AI");
     assert_eq!(app.draft, "AI");
     click(&mut ctx, &mut surface, &mut app, "自定义词");
     click(&mut ctx, &mut surface, &mut app, "搜索按键或首选词");
