@@ -60,5 +60,13 @@
   "THUOCL_IT.txt": {
     "url": "https://raw.githubusercontent.com/thunlp/THUOCL/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data/THUOCL_IT.txt",
     "sha256": "e8cd42c9f5559735fa3bfb91515cbe051f991efd4a803038a1d5c0da85af3526"
+  },
+  "hundredcv-chat.jsonl": {
+    "url": "https://huggingface.co/datasets/Jax-dan/HundredCV-Chat/resolve/cece0fa1b87a8c3fdb08a7c45852863fea7ddfab/synthesized_.jsonl",
+    "sha256": "92fd8acd957e6701e39aff20734253bc7159b7f39945959f4f732a87ff4b5e40"
+  },
+  "smol-rewrite-zh.parquet": {
+    "url": "https://huggingface.co/datasets/SmallDoge/SmallTalks/resolve/86714624fdc6d17685003031124eec1ab04f382f/smol-rewrite-zh/train-00000-of-00001.parquet",
+    "sha256": "b7e259c564e431edf649db11429e7ba5118c732e1d29e825c85874445413ca67"
   }
 }

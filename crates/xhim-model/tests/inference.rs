@@ -5,7 +5,8 @@ use xhim_model::{Model, Scorer};
 // One hidden unit and five words keep the expected scores hand-checkable.
 fn weights(scale: f32) -> Vec<u8> {
     let meta = HashMap::from([
-        ("format".into(), "xhim-neural-5gram-v2".into()),
+        ("format".into(), "xhim-neural-5gram-v3".into()),
+        ("homophones".into(), r#"["tsui同事","tsui同时"]"#.into()),
         ("readings".into(), r#"["ci词","ku库"]"#.into()),
         ("quantization".into(), "symmetric-int8-per-row".into()),
         (
@@ -17,6 +18,14 @@ fn weights(scale: f32) -> Vec<u8> {
     let scales = scale.to_le_bytes().repeat(20);
     let bias = 0.5f32.to_le_bytes().repeat(5);
     let tensors = [
+        (
+            "homophone.weight",
+            TensorView::new(Dtype::I8, vec![2, 1], &[2, 254]).unwrap(),
+        ),
+        (
+            "homophone.scale",
+            TensorView::new(Dtype::F32, vec![2], &scales[..8]).unwrap(),
+        ),
         (
             "word.weight",
             TensorView::new(Dtype::I8, vec![8, 1], &[2, 0, 0, 254, 3, 0, 0, 6]).unwrap(),
@@ -47,6 +56,23 @@ fn weights(scale: f32) -> Vec<u8> {
         ),
     ];
     serialize(tensors, Some(meta)).unwrap()
+}
+
+#[test]
+fn contextual_logits_are_limited_to_same_key_words_after_chinese_text() {
+    let model = Model::read(&weights(0.5)).unwrap();
+    assert_eq!(
+        model.homophone_scores("tsui", "中", "文"),
+        [("同事", 2.0), ("同时", -2.0)]
+    );
+    for (keys, context) in [
+        ("tsui", ""),
+        ("tsui", "上句。"),
+        ("tsui", "AI"),
+        ("ciku", "中文"),
+    ] {
+        assert!(model.homophone_scores(keys, context, "").is_empty());
+    }
 }
 
 #[test]

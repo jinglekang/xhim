@@ -6,6 +6,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"training"))
 from paths import MODEL, PROCESSED
 from dictionaries import (ANNOTATIONS, BASE, MIXED, PROFILES, entries, load_dictionary,
                           frequent_words, held_out, merge, sample_domains)
+from contexts import CASES, EVAL, TRAIN, MIN_SUPPORT, readings
 from flypy import encode,syllable
 from adapt_terms import dictionary_examples, examples
 from prepare import document_split
@@ -96,3 +97,34 @@ def check_words():
     print("Word readings, mixed terms, source coverage and dictionary training splits passed")
 
 check_words()
+
+def check_contexts():
+    cases = json.loads(CASES.read_text(encoding="utf8"))
+    checks = json.loads(EVAL.read_text(encoding="utf8"))
+    training = json.loads(TRAIN.read_text(encoding="utf8"))
+    codes = readings()
+    assert set(checks) == {"pairs", "phrases", "joined", "dialog"}
+    assert len(checks["dialog"]) == 300
+    for name, rows in cases.items():
+        assert checks[name] == [[ctx, encode(w), w] for ctx, w in rows]
+    assert checks["joined"] == [["", encode(ctx)+k, ctx+w] for ctx, k, w in checks["pairs"]]
+    for group in ("pairs", "dialog"):
+        rows = checks[group]
+        assert len(rows) % 2 == 0
+        for (a, k, x), (b, other, y) in zip(rows[::2], rows[1::2]):
+            assert a != b and k == other and x != y
+            assert len(k) == 4 and k == encode(x) == encode(y)
+    held = {(ctx+w)[:-2][-4:] for rows in checks.values() for ctx, _, w in rows}
+    blocked = held_out()
+    blocked.update(line.strip().replace(" ", "").casefold()
+                   for line in (PROCESSED / "dev.txt").read_text(encoding="utf8").splitlines())
+    assert training
+    for key, group in training.items():
+        assert len(group) >= 2
+        for word, left in group.items():
+            assert codes[word] == key and len(left) >= MIN_SUPPORT
+            assert held.isdisjoint(left)
+            assert all(0 < len(c) <= 4 and n > 0 and c+word not in blocked for c, n in left.items())
+    print("Homophone readings, paired examples and held-out context windows passed")
+
+check_contexts()

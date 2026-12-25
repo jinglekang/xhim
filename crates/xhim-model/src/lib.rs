@@ -11,6 +11,8 @@ pub struct Model {
     output: Vec<f32>,
     bias: Vec<f32>,
     words: WordModel,
+    homophones: HashMap<String, Vec<(String, usize)>>,
+    homophone_weights: Vec<f32>,
 }
 
 // One embedding per (position, spelling, character). The training dictionary
@@ -138,7 +140,7 @@ impl Model {
                 .with_context(|| format!("Missing model field {k}"))
         };
         ensure!(
-            field("format")? == "xhim-neural-5gram-v2"
+            field("format")? == "xhim-neural-5gram-v3"
                 && field("quantization")? == "symmetric-int8-per-row",
             "Unsupported XHIM model"
         );
@@ -159,7 +161,30 @@ impl Model {
         );
         let ids: HashMap<_, _> = words.into_iter().enumerate().map(|(i, s)| (s, i)).collect();
         ensure!(ids.len() == n, "Duplicate vocabulary entries");
+        let labels: Vec<String> = serde_json::from_str(field("homophones")?)?;
+        ensure!(
+            !labels.is_empty() && labels.windows(2).all(|w| w[0] < w[1]),
+            "Invalid homophone labels"
+        );
+        let mut homophones = HashMap::<String, Vec<_>>::new();
+        for (i, label) in labels.iter().enumerate() {
+            let (keys, word) = label.split_at_checked(4).context("Invalid homophone")?;
+            ensure!(
+                keys.bytes().all(|b| b.is_ascii_lowercase()) && word.chars().count() == 2,
+                "Invalid homophone"
+            );
+            homophones
+                .entry(keys.to_owned())
+                .or_default()
+                .push((word.to_owned(), i));
+        }
+        ensure!(
+            homophones.values().all(|words| words.len() >= 2),
+            "Missing competing word"
+        );
         Ok(Self {
+            homophones,
+            homophone_weights: matrix(&t, "homophone", labels.len(), dim)?,
             ids,
             dim,
             log_z,
@@ -173,6 +198,39 @@ impl Model {
     pub fn word_score(&self, keys: &str, text: &str) -> Option<f64> {
         self.words.score(keys, text)
     }
+    /// Conditional logits share the frozen language model encoder. Compare
+    /// only siblings of one reading, never different spellings or segments.
+    pub fn homophone_scores(&self, keys: &str, context: &str, prefix: &str) -> Vec<(&str, f64)> {
+        let Some(words) = self.homophones.get(keys) else {
+            return Vec::new();
+        };
+        // The auxiliary layer was trained on contiguous Han spans only.
+        let mut state = [0; 4];
+        for (slot, ch) in state
+            .iter_mut()
+            .rev()
+            .zip(prefix.chars().rev().chain(context.chars().rev()))
+        {
+            if !('一'..='鿿').contains(&ch) {
+                break;
+            }
+            *slot = self.id(ch.encode_utf8(&mut [0; 4]));
+        }
+        if state[3] == 0 {
+            return Vec::new();
+        }
+        let h = self.hidden(state);
+        words
+            .iter()
+            .map(|(word, i)| {
+                let offset = i * self.dim;
+                let row = &self.homophone_weights[offset..offset + self.dim];
+                let score = h.iter().zip(row).map(|(&a, &b)| a as f64 * b as f64).sum();
+                (word.as_str(), score)
+            })
+            .collect()
+    }
+
     pub fn id(&self, s: &str) -> usize {
         let fallback = match s.as_bytes().first() {
             Some(b'a'..=b'z' | b'A'..=b'Z') => 2,

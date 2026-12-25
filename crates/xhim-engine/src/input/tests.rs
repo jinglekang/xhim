@@ -23,6 +23,33 @@ fn pick(input: &mut Input, engine: &Engine, text: &str) -> Outcome {
 }
 
 #[test]
+fn ranked_words_reach_the_first_slot_and_commit_while_typing() {
+    let engine = shared_model().unwrap();
+    for (context, keys, goal) in [
+        ("", "soxurftm", "所需人天"),
+        ("", "xlmusoxurftm", "项目所需人天"),
+        ("", "rftmth", "任天堂"),
+        ("", "rftmthyzxi", "任天堂游戏"),
+        ("他是我的", "tsui", "同事"),
+        ("这两件事可以", "tsui", "同时"),
+        ("收到消息请", "hvfu", "回复"),
+        ("系统已经", "hvfu", "恢复"),
+        ("", "tauiwodetsui", "他是我的同事"),
+        ("", "uzdcxnxiqkhvfu", "收到消息请回复"),
+    ] {
+        let mut input = Input::new(Default::default(), context.into());
+        for ch in keys.chars() {
+            assert!(matches!(
+                input.apply(Key::Type(ch), &engine),
+                Outcome::Preview
+            ));
+        }
+        assert_eq!(input.choice_text(0), Some(goal), "{context} {keys}");
+        assert!(matches!(input.apply(Key::Confirm, &engine), Outcome::Commit(s) if s == goal));
+    }
+}
+
+#[test]
 fn short_words_and_prefixes_are_ranked_before_paging() {
     let engine = shared_model().unwrap();
     let mut input = type_keys(&engine, "ciku");

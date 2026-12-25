@@ -8,7 +8,7 @@ from safetensors.numpy import save_file
 from paths import CHECKPOINTS, MODEL
 
 
-def export(checkpoint, words_checkpoint, destination):
+def export(checkpoint, words_checkpoint, context_checkpoint, destination):
     saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
     vocab, state = saved["vocab"], saved["state_dict"]
     n, dim = state["output.weight"].shape
@@ -24,7 +24,12 @@ def export(checkpoint, words_checkpoint, destination):
     if not readings or readings != sorted(set(readings)):
         raise ValueError("Invalid word vocabulary")
     weights = words["weight"]
+    context = torch.load(context_checkpoint, map_location="cpu", weights_only=True)
+    labels = context["labels"]
+    if not labels or labels != sorted(set(labels)) or context["vocab"] != vocab:
+        raise ValueError("Invalid homophone vocabulary")
     for name, tensor, rows, width in [
+        ("homophone", context["weight"], len(labels), dim),
         ("context", state["context.weight"], 4*n, dim),
         ("output", state["output.weight"], n, dim),
         ("word", weights, 4*len(readings), weights.shape[1]),
@@ -36,7 +41,8 @@ def export(checkpoint, words_checkpoint, destination):
         tensors[name+".scale"] = scale.astype("<f4")
         tensors[name+".weight"] = np.rint(matrix / scale[:, None]).astype("i1")
     metadata = {
-        "format": "xhim-neural-5gram-v2",
+        "format": "xhim-neural-5gram-v3",
+        "homophones": json.dumps(labels, ensure_ascii=False, separators=(",", ":")),
         "quantization": "symmetric-int8-per-row",
         "vocab": json.dumps(vocab, ensure_ascii=False, separators=(",", ":")),
         "readings": json.dumps(readings, ensure_ascii=False, separators=(",", ":")),
@@ -50,4 +56,5 @@ def export(checkpoint, words_checkpoint, destination):
 
 
 if __name__ == "__main__":
-    export(CHECKPOINTS / "lm.pt", CHECKPOINTS / "words.pt", MODEL / "lm.int8.safetensors")
+    export(CHECKPOINTS / "lm.pt", CHECKPOINTS / "words.pt",
+           CHECKPOINTS / "context.pt", MODEL / "lm.int8.safetensors")

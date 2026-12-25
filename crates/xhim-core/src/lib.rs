@@ -72,6 +72,109 @@ struct Route {
     lex: f64,
 }
 
+fn is_full_chinese(row: &Candidate, len: usize) -> bool {
+    row.kind == "exact" && row.syllables.len() * 2 == len
+}
+
+fn best_chinese(rows: &[Candidate], len: usize) -> Option<&Candidate> {
+    rows.iter()
+        .min_by(|a, b| a.cost.total_cmp(&b.cost))
+        .filter(|first| is_full_chinese(first, len))
+}
+
+// Both spans must be plausible. A strong first word cannot lend all of its
+// evidence to an arbitrary ending. Compare this split with the whole word
+// as alternatives, never summing their overlapping evidence.
+fn pair_evidence(lm: &Model, raw: &str, text: &str) -> Option<f64> {
+    let mut positions = text.char_indices().rev();
+    let (mid, _) = positions.nth(1)?;
+    let (start, _) = positions.nth(1)?;
+    let (a, b) = raw[raw.len() - 8..].split_at(4);
+    let left = lm.word_score(a, &text[start..mid])?;
+    let right = lm.word_score(b, &text[mid..])?;
+    let weaker = left.min(right);
+    if weaker < 6. {
+        return None;
+    }
+    // Do not split a stronger word across the proposed boundary.
+    let (i, _) = text[start..].char_indices().nth(1)?;
+    let (j, _) = text[mid..].char_indices().nth(1)?;
+    let cross = lm.word_score(
+        &raw[raw.len() - 6..raw.len() - 2],
+        &text[start + i..mid + j],
+    )?;
+    (cross < weaker).then(|| (weaker - 3.).min(5.))
+}
+
+fn rerank_chinese(lm: &Model, raw: &str, context: &str, rows: &mut [Candidate], unsegmented: bool) {
+    let score_whole = raw.len() <= 8 && (unsegmented || raw.len() == 4);
+    let whole_bonus = |row: &Candidate| {
+        if !score_whole {
+            return 0.;
+        }
+        let floor = if unsegmented { 4. } else { 8. };
+        (lm.word_score(raw, &row.text).unwrap_or_default() - floor).clamp(0., 8.)
+    };
+    if score_whole {
+        for row in rows.iter_mut().filter(|r| is_full_chinese(r, raw.len())) {
+            row.cost -= whole_bonus(row);
+        }
+    }
+    let Some(first) = best_chinese(rows, raw.len()) else {
+        return;
+    };
+    // Keep recognized longer words intact, including names and idioms.
+    if raw.len() > 4 && lm.word_score(raw, &first.text).is_some_and(|s| s >= 6.) {
+        return;
+    }
+    let split_tail = raw.len() >= 8 && first.parts.iter().rev().take(2).all(|p| p.len() == 2);
+    if raw.len() == 4 {
+        if !context.is_empty() {
+            rerank_homophones(lm, raw, context, rows);
+        }
+        return;
+    }
+    // A local match at the end is weak evidence for a low-ranked sentence.
+    // Restrict suffix scoring to the strongest complete paths.
+    const RERANK_LIMIT: usize = 5;
+    rows.sort_by(|a, b| a.cost.total_cmp(&b.cost));
+    let n = rows.len().min(RERANK_LIMIT);
+    let rows = &mut rows[..n];
+    if split_tail {
+        for row in rows.iter_mut().filter(|r| is_full_chinese(r, raw.len())) {
+            if let Some(phrase) = pair_evidence(lm, raw, &row.text) {
+                row.cost -= (phrase - whole_bonus(row)).max(0.);
+            }
+        }
+    }
+    rerank_homophones(lm, raw, context, rows);
+}
+
+fn rerank_homophones(lm: &Model, raw: &str, context: &str, rows: &mut [Candidate]) {
+    let Some(first) = best_chinese(rows, raw.len()) else {
+        return;
+    };
+    let Some((mid, _)) = first.text.char_indices().rev().nth(1) else {
+        return;
+    };
+    let (prefix, ending) = first.text.split_at(mid);
+    let scores = lm.homophone_scores(&raw[raw.len() - 4..], context, prefix);
+    let score = |text: &str| scores.iter().find(|(w, _)| *w == text).map(|(_, v)| *v);
+    let Some(reference) = score(ending) else {
+        return;
+    };
+    // Conditional logits are comparable only for identical left contexts.
+    let prefix = prefix.to_owned();
+    for row in rows {
+        if is_full_chinese(row, raw.len())
+            && let Some(tail) = row.text.strip_prefix(&prefix)
+            && let Some(logit) = score(tail)
+        {
+            row.cost -= (logit - reference).clamp(0., 8.);
+        }
+    }
+}
+
 const BEAM: usize = 8;
 
 // Extra slots for two-syllable input belong only to full Chinese paths.
@@ -425,24 +528,12 @@ impl Engine {
             self.restore_case(&mut rows, context);
         }
         if let Some((_, lm)) = rank
-            && matches!(raw.len(), 4 | 6 | 8)
-            && let Some(first) = rows.iter().min_by(|a, b| a.cost.total_cmp(&b.cost))
-            && first.kind == "exact"
-            && first.syllables.len() * 2 == raw.len()
+            && raw.len() >= 4
+            && raw.len().is_multiple_of(2)
+            && let Some(first) = best_chinese(&rows, raw.len())
         {
-            // A short phrase can also be a sentence. Only replace an existing
-            // segmentation when the whole query is a single two-syllable word.
             let unsegmented = first.parts.len() == first.syllables.len();
-            let floor = if unsegmented { 4.0 } else { 8.0 };
-            for row in &mut rows {
-                if (unsegmented || raw.len() == 4)
-                    && row.kind == "exact"
-                    && row.syllables.len() * 2 == raw.len()
-                    && let Some(score) = lm.word_score(raw, &row.text)
-                {
-                    row.cost -= (score - floor).clamp(0., 8.);
-                }
-            }
+            rerank_chinese(lm, raw, context, &mut rows, unsegmented);
         }
         for r in &mut rows {
             if Some(&r.text) == preferred && r.kind == "exact" {

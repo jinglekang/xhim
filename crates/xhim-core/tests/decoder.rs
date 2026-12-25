@@ -9,6 +9,28 @@ const MODEL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../model");
 static ENGINE: LazyLock<Engine> = LazyLock::new(|| Engine::load(MODEL).unwrap());
 
 #[test]
+fn changing_context_reorders_the_same_keys_without_overriding_personal_words() {
+    let mut session = Session::default();
+    for (before, expected) in [
+        ("他是我的", "同事"),
+        ("这两件事可以", "同时"),
+        ("他是我的", "同事"),
+    ] {
+        assert_eq!(
+            session.compose(&ENGINE, "tsui", before, false).text(0),
+            expected
+        );
+    }
+    session.set_dictionary([("tsui".into(), "同事".into())]);
+    assert_eq!(
+        session
+            .compose(&ENGINE, "tsui", "这两件事可以", false)
+            .text(0),
+        "同事"
+    );
+}
+
+#[test]
 fn chinese_punctuation_and_quotes_follow_the_current_document() {
     use xhim_core::ChinesePunctuation;
     let mut marks = ChinesePunctuation::default();

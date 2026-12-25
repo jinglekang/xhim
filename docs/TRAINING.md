@@ -14,6 +14,8 @@ python training/fetch.py
 |---|---|---|
 |`cmn_sentences.tsv.bz2`|Tatoeba 普通话例句|基线日期 2026-12-19，下载地址随官方更新|
 |`mdn.zip`|MDN 简体中文文档，含用于补充英文词典的代码和标记|固定 Git 提交，清单同时记录基线缓存的归档校验值|
+|`hundredcv-chat.jsonl`|生活、校园和工作场景的中文合成对话|[cece0fa](SOURCES.md)|
+|`smol-rewrite-zh.parquet`|SmallTalks 中文改写文本，含邮件、消息和办公沟通|[8671462](SOURCES.md)|
 |万象拼音 6 份词库|基础词、地名、名人、艺人、多音词和中英搭配|[1cfd0b0](SOURCES.md)|
 |Rime 八股文、明月拼音|繁体词频与词组读音|[231c194 和 f37b542](SOURCES.md)|
 |雾凇拼音 3 份词库|基础词、扩展读音和中英搭配|[1b6b7d8](SOURCES.md)|
@@ -26,7 +28,7 @@ python training/fetch.py
 
 ## 环境和执行
 
-重训会覆盖 `model/` 中的三个运行文件及本地训练记录。要保留现有版本，可在单独的工作副本中运行。首次下载的15 个原始文件共约 460 MB，GPU 版 PyTorch 依赖单独下载。下列环境按本机 Windows、Python 3.13 和 CUDA 12.8 版 PyTorch 配置。
+重训会覆盖 `model/` 中的三个运行文件及本地训练记录。要保留现有版本，可在单独的工作副本中运行。首次下载的 17 个原始文件共约 544 MB，GPU 版 PyTorch 依赖单独下载。下列环境按本机 Windows、Python 3.13 和 CUDA 12.8 版 PyTorch 配置。
 
 ```powershell
 python -m venv .venv
@@ -45,7 +47,7 @@ python -m venv .venv
 |---|---|
 |`data/raw/`|原始压缩包、Parquet、公开词库和本次下载的 `sources.json`|
 |`data/processed/`|切分文本、词频、二进制训练样本、按键及排序特征|
-|`data/checkpoints/`|语言模型 `lm.pt` 和组词模型 `words.pt`，保留 FP32 参数和对应词表|
+|`data/checkpoints/`|语言模型 `lm.pt`、组词模型 `words.pt` 和同音词输出层 `context.pt`，保留 FP32 参数和对应词表|
 |`data/reports/`|当前训练记录、评测结果和开发集错例|
 |`data/logs/`|本机保存的安装和训练日志|
 |`model/`|桌面端所用的量化权重、词典、排序器和许可文本。只有许可文本纳入 Git|
@@ -56,7 +58,7 @@ python -m venv .venv
 
 训练脚本在基础训练完成后调用一次 [export.py](../training/export.py)，用量化后的模型采集排序器训练候选。术语补训后再次导出，得到最终的部署权重。中间检查点只写入本机训练目录。
 
-已有 `data/checkpoints/lm.pt` 和 `data/checkpoints/words.pt` 时，可在安装了训练依赖的环境中重新导出部署权重。这一步不读取原始语料，也不修改词典或排序器。
+已有 同一轮训练的 `lm.pt`、`words.pt` 和 `context.pt` 三份检查点 时，可在安装了训练依赖的环境中重新导出部署权重。这一步不读取原始语料，也不修改词典或排序器。
 
 ```powershell
 .\.venv\Scripts\python.exe training/export.py
@@ -64,19 +66,37 @@ python -m venv .venv
 
 |运行文件|生产者|内容|
 |---|---|---|
-|`model/lm.int8.safetensors`|[export.py](../training/export.py)|语言模型与短词打分权重，约 24.7 MB|
+|`model/lm.int8.safetensors`|[export.py](../training/export.py)|语言模型、组词和同音词打分权重，约 25.7 MB|
 |`model/lexicon.json`|[lexicon.py](../training/lexicon.py)|双拼索引 `cn`、英文词表 `en`、术语列表 `pinned`、备选写法 `variants` 和上下文提示 `caseHints`|
 |`model/rank.json`|[rank.py](../training/rank.py)|按 [解码器](../crates/xhim-core/src/lib.rs) 特征顺序排列的 10 个系数|
 
-[加载器](../crates/xhim-model/src/lib.rs) 读取型号为 `xhim-neural-5gram-v2` 的 SafeTensors。元数据 `vocab` 按 ID 顺序存储词表，前四项固定为 `<s>`、`<unk>`、`<en>`、`<num>`。元数据 `logz` 保存自归一化常量，`quantization` 为 `symmetric-int8-per-row`。更新时保持程序与模型版本一致。
+[加载器](../crates/xhim-model/src/lib.rs) 读取型号为 `xhim-neural-5gram-v3` 的 SafeTensors。元数据 `vocab` 按 ID 顺序存储词表，前四项固定为 `<s>`、`<unk>`、`<en>`、`<num>`。元数据 `logz` 保存自归一化常量，`quantization` 为 `symmetric-int8-per-row`。更新时保持程序与模型版本一致。
 
 设词表长度为 V，向量维度为 D。`context.weight` 是形状为 [4V, D] 的 INT8 矩阵，按上文位置从远到近排列。`output.weight` 的形状为 [V, D]。对应的 `context.scale` 和 `output.scale` 各行有一个 FP32 缩放系数，`output.bias` 为 V 个 FP32 偏置。启动时将量化值乘以每行的缩放系数，恢复为 FP32 参与运算，实际内存占用高于文件大小。
 
 命令行和[测试台](WORKBENCH.md)共用 Rust 模型库和解码库。完整导出后执行 `cargo xhim check --strict` 对照固定基线，在测试台底栏刷新模型即可复测本机错例。测试台和命令行工具均为独立开发工具。
 
+## 训练同音词排序
+
+[contexts.py](../training/contexts.py) 按整篇文档的摘要划分新语料。同一对话中的所有轮次、同一改写任务的原文和回复进入同一分区。去重后，用新语料的训练部分和已有的普通话例句、MDN 训练文本，提取二字词前连续的 1 至 4 个汉字。对照词来自双拼索引，排除有多种编码的词。每个词至少有 24 种不同上文，每组至少两个词。剔除与开发集、测试集原句相同的训练片段，以及专项评测使用的上文窗口。
+
+[train_context.py](../training/train_context.py) 冻结语言模型的编码器，复用它的 384 维隐藏向量，对同码词做组内交叉熵训练。相同窗口重复出现时，权重为出现次数的平方根，最高为 2。每批 2,048 个窗口，种子 713，训练 8 轮。后续英文术语训练不修改中文上下文向量。导出时 `homophones` 记录按键与词的对应关系，`homophone.weight` 和 `homophone.scale` 使用与语言模型相同的逐行量化。部署只需更新程序和三个运行文件。
+
+已有基础训练语料、双拼索引、按键评测集和 `lm.pt`、`words.pt` 时，可以单独训练这一层。更换基础语言模型后需重训同音词层。
+
+```powershell
+.\.venv\Scripts\python.exe training/fetch.py
+.\.venv\Scripts\python.exe training/contexts.py
+.\.venv\Scripts\python.exe tests/check_data.py
+.\.venv\Scripts\python.exe training/train_context.py
+.\.venv\Scripts\python.exe training/export.py
+cargo xhim eval context
+cargo xhim check --strict
+```
+
 ## 更新公开词库和短词打分模型
 
-已有语言模型检查点、`counts.json`、`model/lexicon.json` 和本版开发集、测试集按键时，可单独更新组词模型。下列命令保留语言模型与本地个人词库。
+已有语言模型与同音词检查点、上下文评测和训练样本、`counts.json`、`model/lexicon.json` 和本版开发集、测试集按键时，可单独更新组词模型。下列命令保留语言模型与本地个人词库。
 
 ```powershell
 .\.venv\Scripts\python.exe training/fetch.py
@@ -97,7 +117,9 @@ cargo xhim check --strict
 
 `readings` 存储小鹤双拼键对和单字，例如 `ci词`。设读音条数为 R，`word.weight` 的形状为 [4R, 320]，`word.scale` 保存每行的 FP32 缩放系数。按位置取出读音向量，逐维相乘再求和，拟合经过截断的对数词频。运行时直接做 INT8 乘积与整数累加，按行缩放还原分值。原始词库和训练样本留在训练端。
 
-短词打分在候选搜索之后执行。完整中文双拼的首选由单字拼成时，对二至四字候选补充成词证据。两字首选已命中词典时提高打分门槛。三四字首选已包含词组时保留原分段排序。模型无法恢复搜索阶段已淘汰的路径，个人词库的精确匹配仍优先。
+短词打分在候选搜索之后执行。完整中文双拼的首选由单字拼成时，对二至四字候选补充成词证据。两字首选已命中词典时提高打分门槛。三四字首选已包含词组时跳过整词加分。
+
+对首选末尾两个单字，解码器会检查最后四个音节能否拆成两个可信二字词，按较弱一段的证据计分。跨分界的二字词更强、或三四字整词已有足够证据时，保留原分段。整词与分段证据取较高值。连打时，末尾证据仅重排原先最靠前的 5 条路径，避免局部相符的长句挤掉整句更可信的候选。单独输入一个二字词时，同码消歧可以使用完整候选池。对末尾两个音节的同码词，使用已上屏上文和当前候选前缀共同打分，仅比较前缀完全相同的中文完整候选。模型无法恢复搜索阶段已淘汰的路径，个人词库的精确匹配仍优先。
 
 ## 单独更新词典
 

@@ -1,4 +1,6 @@
+mod context;
 mod frequent;
+pub use context::context_coverage;
 pub use frequent::frequent_words;
 
 use crate::metrics::{
