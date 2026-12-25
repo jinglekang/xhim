@@ -16,9 +16,52 @@ const ENGLISH_ICON: usize = 103;
 const COOKIE: u32 = 1;
 
 #[test]
+fn profile_icon_loads_as_a_transparent_color_crane_at_taskbar_sizes() -> Result<()> {
+    use windows::Win32::Graphics::Gdi::{DeleteObject, GetBitmapBits};
+
+    // Resolve the profile's registered resource from the compiled module.
+    for size in [16, 20, 24, 32, 40, 48] {
+        let mut pixels = vec![0u8; (size * size * 4) as usize];
+        unsafe {
+            let handle = LoadImageW(
+                Some(HINSTANCE(module()?.0)),
+                PCWSTR(101 as _),
+                IMAGE_ICON,
+                size,
+                size,
+                LR_DEFAULTCOLOR,
+            )?;
+            let icon = HICON(handle.0);
+            let mut info = ICONINFO::default();
+            let result = GetIconInfo(icon, &mut info);
+            DestroyIcon(icon)?;
+            result?;
+            let n = GetBitmapBits(
+                info.hbmColor,
+                pixels.len() as i32,
+                pixels.as_mut_ptr().cast(),
+            );
+            DeleteObject(info.hbmColor.into()).ok()?;
+            DeleteObject(info.hbmMask.into()).ok()?;
+            assert_eq!(n as usize, pixels.len());
+        }
+        let (bgra, _) = pixels.as_chunks::<4>();
+        assert_eq!(bgra[0][3], 0);
+        // The crane must remain legible at the input switcher's smallest size.
+        let coverage: usize = bgra.iter().map(|p| usize::from(p[3])).sum();
+        assert!(coverage >= bgra.len() * 255 / 3, "thin {size}px icon");
+        assert!(
+            bgra.iter()
+                .any(|&[b, g, r, a]| a > 128 && r > 128 && r > g && r > b)
+        );
+        assert!(bgra.iter().any(|&[b, g, r, a]| a > 128 && b > g && g > r));
+    }
+    Ok(())
+}
+
+#[test]
 fn taskbar_glyphs_have_32_bit_headers_and_transparent_backgrounds() {
     for ico in [
-        include_bytes!("../../resources/xhim.ico").as_slice(),
         include_bytes!("../../resources/chinese.ico").as_slice(),
         include_bytes!("../../resources/english.ico").as_slice(),
     ] {

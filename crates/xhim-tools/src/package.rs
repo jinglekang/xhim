@@ -103,7 +103,7 @@ pub fn run() -> Result<()> {
     let name = format!("xhim-{version}-x64.msi");
     let msi = build.join(&name);
     let (wix, ui) = wix::prepare(&target, build)?;
-    let icon = root.join("crates/xhim-workbench/resources/workbench.ico");
+    let icon = root.join("resources/xhim.ico");
     execute(
         Command::new(&wix)
             .arg("build")

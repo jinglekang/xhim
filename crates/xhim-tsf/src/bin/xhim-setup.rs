@@ -16,12 +16,7 @@ mod module;
 
 #[cfg(windows)]
 mod actions {
-    use std::{
-        env,
-        os::windows::ffi::OsStrExt,
-        path::{Path, PathBuf},
-        process::Command,
-    };
+    use std::{env, os::windows::ffi::OsStrExt, path::Path, process::Command};
     use windows::{
         Win32::{
             Foundation::*,
@@ -34,16 +29,7 @@ mod actions {
         core::{BOOL, HSTRING, PCWSTR, Result, s, w},
     };
     use xhim_ipc::Endpoint;
-    use xhim_tsf::{CLASS, LANG, PROFILE};
-
-    fn install_dir() -> Result<PathBuf> {
-        unsafe {
-            let folder = SHGetKnownFolderPath(&FOLDERID_ProgramFilesX64, KF_FLAG_DEFAULT, None)?;
-            let root = folder.to_string();
-            CoTaskMemFree(Some(folder.0.cast()));
-            Ok(PathBuf::from(root?).join("XHIM"))
-        }
-    }
+    use xhim_tsf::{CLASS, LANG, PROFILE, install_dir};
 
     fn is_xhim(p: &TF_INPUTPROCESSORPROFILE) -> bool {
         p.clsid == CLASS && p.guidProfile == PROFILE
@@ -224,12 +210,16 @@ mod actions {
             "restore" => super::module::restore(&root)?,
             "finish" => super::module::finish(&root)?,
             "retire" => super::module::remove(&root)?,
-            "stop" => Endpoint::installed(engine)?.stop_installed()?,
+            "stop" => Endpoint::installed(engine)?.pause_for_setup()?,
+            "finish-remove" => Endpoint::installed(engine)?.set_maintenance(false)?,
             "start" => {
+                let endpoint = Endpoint::installed(engine.clone())?;
+                endpoint.set_maintenance(false)?;
                 // Never leave an elevated or session-zero decoder behind after setup.
                 if unsafe { !GetShellWindow().is_invalid() && !IsUserAnAdmin().as_bool() }
                     && engine.is_file()
-                    && Endpoint::installed(engine.clone())?.connect().is_err()
+                    && !endpoint.starting()?
+                    && endpoint.connect().is_err()
                 {
                     Command::new(engine).current_dir(root).spawn()?;
                 }

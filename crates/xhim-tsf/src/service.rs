@@ -2,6 +2,7 @@ mod actions;
 mod caret;
 mod edit;
 mod mode;
+mod startup;
 #[cfg(test)]
 mod tests;
 
@@ -33,6 +34,7 @@ struct State {
     busy: Cell<bool>,
     serial: Cell<u64>,
     endpoint: OnceCell<Endpoint>,
+    startup: startup::Startup,
     pipe: RefCell<Option<Connection>>,
     pending: RefCell<Option<Pending>>,
     actions: OnceCell<actions::Actions>,
@@ -59,6 +61,7 @@ impl State {
             busy: Cell::new(false),
             serial: Cell::new(0),
             endpoint,
+            startup: startup::Startup::default(),
             pipe: RefCell::default(),
             pending: RefCell::default(),
             actions: OnceCell::new(),
@@ -124,24 +127,23 @@ impl State {
         (!edit::disabled(ctx)).then_some(key)
     }
 
-    fn begin(self: &Rc<Self>, ctx: &ITfContext, key: Key) -> Result<Connection> {
-        let context = edit::context(ctx, self.client)?;
+    fn endpoint(&self) -> Result<&Endpoint> {
         if self.endpoint.get().is_none() {
             let path = module_path()?.with_file_name("xhim-engine.exe");
             let _ = self
                 .endpoint
                 .set(Endpoint::installed(path).map_err(|_| E_FAIL)?);
         }
+        self.endpoint.get().ok_or_else(|| E_FAIL.into())
+    }
+
+    fn begin(self: &Rc<Self>, ctx: &ITfContext, key: Key) -> Result<Connection> {
+        let context = edit::context(ctx, self.client)?;
         if self.actions.get().is_none() {
             let _ = self.actions.set(actions::Actions::new(self)?);
         }
         let target = self.actions.get().ok_or(E_FAIL)?.hwnd.0 as isize;
-        let mut pipe = self
-            .endpoint
-            .get()
-            .ok_or(E_FAIL)?
-            .connect()
-            .map_err(|_| E_FAIL)?;
+        let mut pipe = self.startup.connect(self.endpoint()?).map_err(|_| E_FAIL)?;
         pipe.send(&Request::Begin {
             context,
             key,
@@ -180,6 +182,11 @@ impl State {
         } else if result.is_err() {
             // The old pipe may have gone away during an update. Restore raw
             // keys and let the application handle the unprocessed keystroke.
+            if self.pending.borrow().is_some()
+                && let Some(endpoint) = self.endpoint.get()
+            {
+                self.startup.warm(endpoint);
+            }
             self.dismiss();
         }
         result
@@ -502,6 +509,9 @@ impl ITfTextInputProcessorEx_Impl for Processor_Impl {
         let mode = mode::Registration::attach(manager, session.state.clone()).ok();
         #[cfg(test)]
         tests::EVENTS.set(Some(session.events().clone()));
+        if let Ok(endpoint) = session.state.endpoint() {
+            session.state.startup.warm(endpoint);
+        }
         self.binding.replace(Some(Binding {
             mode,
             keys,

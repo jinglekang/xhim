@@ -116,8 +116,19 @@ fn check_frequency(endpoint: &Endpoint) {
     assert_eq!(first(endpoint, "buzdxm"), "不在线");
 }
 
-#[test]
-fn replace_engine_in_place_and_reconnect() {
+struct Installation {
+    _dir: tempfile::TempDir,
+    exe: PathBuf,
+    endpoint: Endpoint,
+}
+
+impl Drop for Installation {
+    fn drop(&mut self) {
+        let _ = self.endpoint.set_maintenance(false);
+    }
+}
+
+fn install() -> Installation {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let model = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../model");
@@ -129,7 +140,21 @@ fn replace_engine_in_place_and_reconnect() {
     let endpoint = Endpoint::installed(exe.clone()).unwrap();
     let build = env!("CARGO_BIN_EXE_xhim-engine");
     fs::copy(build, &exe).unwrap();
-    let mut old = launch(&exe, &endpoint);
+    Installation {
+        _dir: dir,
+        exe,
+        endpoint,
+    }
+}
+
+#[test]
+fn replace_engine_in_place_and_reconnect() {
+    let install = install();
+    let exe = &install.exe;
+    let root = exe.parent().unwrap();
+    let build = env!("CARGO_BIN_EXE_xhim-engine");
+    let endpoint = install.endpoint.clone();
+    let mut old = launch(exe, &endpoint);
     assert_eq!(first(&endpoint, "ciku"), "词库");
     let personal = Personal::open(&root.join("xhim")).unwrap();
     let original = first(&endpoint, "xkheuurufa");
@@ -159,8 +184,8 @@ fn replace_engine_in_place_and_reconnect() {
     drop(old);
     endpoint.stop_installed().unwrap();
     assert!(endpoint.connect().is_err());
-    fs::copy(build, &exe).unwrap();
-    let _replacement = launch(&exe, &endpoint);
+    fs::copy(build, exe).unwrap();
+    let _replacement = launch(exe, &endpoint);
     assert_eq!(first(&endpoint, "buzdxm"), "不在线");
     assert_eq!(first(&endpoint, "xkhe"), "行鹤");
     assert_eq!(first(&endpoint, "woysxkheuurufa"), "我用行鹤输入法");
@@ -170,4 +195,56 @@ fn replace_engine_in_place_and_reconnect() {
     personal.remove(&words, "xkhe").unwrap();
     await_first(&endpoint, "xkheuurufa", &original);
     assert_eq!(first(&endpoint, "aidamoxk"), "AI大模型");
+}
+
+#[test]
+fn activation_login_crash_and_setup_share_one_decoder() {
+    let install = install();
+    let exe = &install.exe;
+    let endpoint = &install.endpoint;
+    let launch_guard = endpoint.claim_launch().unwrap().unwrap();
+    let mut first_process = launch(exe, endpoint);
+    drop(launch_guard);
+    assert!(endpoint.engine_running().unwrap());
+    assert!(endpoint.claim_launch().unwrap().is_none());
+    let mut session = type_keys(endpoint, "nihc");
+
+    // A late Windows Run entry must exit before loading the model or resetting
+    // the active client. The same holds if Run fires while MSI is replacing it.
+    let late_login = || {
+        let mut other = Process(
+            Command::new(exe)
+                .env("LOCALAPPDATA", exe.parent().unwrap())
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while other.0.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(other.0.wait().unwrap().success());
+    };
+    late_login();
+    session.send(&Request::Key(Key::Confirm)).unwrap();
+    assert!(matches!(session.receive::<Reply>(None).unwrap(),
+        Reply::Commit { text, .. } if text == "你好"));
+    first_process.0.kill().unwrap();
+    first_process.0.wait().unwrap();
+    assert!(!endpoint.engine_running().unwrap());
+    let guard = endpoint.claim_launch().unwrap().unwrap();
+    let mut replacement = launch(exe, endpoint);
+    drop(guard);
+    assert_eq!(first(endpoint, "nihc"), "你好");
+
+    endpoint.pause_for_setup().unwrap();
+    assert!(replacement.0.wait().unwrap().success());
+    assert!(endpoint.claim_launch().unwrap().is_none());
+    late_login();
+    assert!(!endpoint.starting().unwrap());
+    assert!(endpoint.connect().is_err());
+    endpoint.set_maintenance(false).unwrap();
+    assert!(endpoint.claim_launch().unwrap().is_some());
+    let _new = launch(exe, endpoint);
+    assert_eq!(first(endpoint, "nihc"), "你好");
 }

@@ -36,6 +36,16 @@ pub const CLASS: GUID = GUID::from_u128(0x78dcc8e0_dd29_44ea_b07d_26b711d00079);
 pub const PROFILE: GUID = GUID::from_u128(0xd2946c64_5025_4233_b5a0_aaa5aae4002c);
 pub const LANG: u16 = 0x0804;
 
+pub fn install_dir() -> Result<PathBuf> {
+    use windows::Win32::{System::Com::CoTaskMemFree, UI::Shell::*};
+    unsafe {
+        let folder = SHGetKnownFolderPath(&FOLDERID_ProgramFilesX64, KF_FLAG_DEFAULT, None)?;
+        let root = folder.to_string();
+        CoTaskMemFree(Some(folder.0.cast()));
+        Ok(PathBuf::from(root?).join("XHIM"))
+    }
+}
+
 // Resolve the service, never the host executable or its current directory.
 fn module() -> Result<HMODULE> {
     let mut handle = HMODULE::default();

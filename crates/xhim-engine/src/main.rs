@@ -15,10 +15,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         endpoint.connect()?;
         return Ok(());
     }
-    let model = Arc::new(Engine::load(exe.with_file_name("model"))?);
+    let model_dir = exe.with_file_name("model");
     if arg.as_deref() == Some("--check".as_ref()) {
+        Engine::load(model_dir)?;
         return Ok(());
     }
+    // Explorer can still run the logon entry after a client started us.
+    let Some(_instance) = endpoint.claim_engine()? else {
+        return Ok(());
+    };
+    let model = Arc::new(Engine::load(model_dir)?);
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }

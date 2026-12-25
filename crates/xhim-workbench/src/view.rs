@@ -3,7 +3,7 @@ mod editor;
 mod library;
 mod words;
 use super::*;
-use cpui::{Color, CursorIcon, FillRule, IconName as Icon, Key, Path, Sizing, Theme};
+use cpui::{Bitmap, Color, CursorIcon, IconName as Icon, Key, Sizing, Theme};
 pub(super) use words::WordManager;
 
 const RED: Color = Color::hex(0xab372d);
@@ -27,25 +27,11 @@ pub fn theme() -> Theme {
     }
 }
 fn brand(ui: &mut Ui<'_>) {
-    ui.canvas(38, 34).paint(|p| {
-        for (shape, c) in [
-            (&[(0., 9.), (17., 14.), (22., 25.)][..], RED),
-            (&[(8., 0.), (24., 12.), (22., 24.)], Color::hex(0xd75240)),
-            (&[(11., 28.), (21., 26.), (18., 23.)], Color::hex(0x812b26)),
-            (
-                &[(23., 25.), (26., 10.), (32., 5.), (38., 10.), (32., 9.)],
-                INK,
-            ),
-        ] {
-            let mut path = Path::new();
-            path.move_to(shape[0].0, shape[0].1);
-            for &(x, y) in &shape[1..] {
-                path.line_to(x, y);
-            }
-            path.close();
-            p.fill_path(&path, FillRule::NonZero, c);
-        }
+    static CRANE: std::sync::LazyLock<Bitmap> = std::sync::LazyLock::new(|| {
+        Bitmap::from_png(include_bytes!(concat!(env!("OUT_DIR"), "/xhim.png")))
+            .expect("decode XHIM icon")
     });
+    ui.image(&CRANE).size(32, 32);
     ui.text("行鹤").text_size(21).font_bold();
     ui.text("测试台").text_size(14).font_semibold().muted();
 }

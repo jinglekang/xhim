@@ -65,6 +65,7 @@
     <CustomAction Id="MarkForResume" Property="ResumeEngine" Value="1" />
     <CustomAction Id="ResumeOnCancel" BinaryRef="Setup" ExeCommand="start" Return="ignore" />
     <CustomAction Id="ResumeOnError" BinaryRef="Setup" ExeCommand="start" Return="ignore" />
+    <CustomAction Id="FinishRemoval" BinaryRef="Setup" ExeCommand="finish-remove" Execute="immediate" />
     <CustomAction Id="StartEngine" BinaryRef="Setup" ExeCommand="start" Execute="immediate" Return="ignore" />
     <CustomAction Id="CheckModel" FileRef="Engine" ExeCommand="--check" Execute="deferred" />
     <CustomAction Id="UndoModule" BinaryRef="Setup" ExeCommand="restore" Execute="rollback" Impersonate="no" Return="ignore" />
@@ -84,9 +85,9 @@
     <InstallExecuteSequence>
       <!-- The execute sequence starts after the user confirms installation.
            Stop before file costing. Cancellation can precede InstallInitialize. -->
-      <?define HasEngine = "(Installed OR EXISTINGSERVER OR WIX_UPGRADE_DETECTED) AND NOT UPGRADINGPRODUCTCODE" ?>
-      <Custom Action="MarkForResume" Before="StopEngine" Condition="$(var.HasEngine)" />
-      <Custom Action="StopEngine" Before="CostInitialize" Condition="$(var.HasEngine)" />
+      <!-- Also guard first install while the profile is enabled but setup can still roll back. -->
+      <Custom Action="MarkForResume" Before="StopEngine" Condition="NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="StopEngine" Before="CostInitialize" Condition="NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="ResumeOnCancel" OnExit="cancel" Condition="ResumeEngine" />
       <Custom Action="ResumeOnError" OnExit="error" Condition="ResumeEngine" />
       <?define Removing = 'REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE' ?>
@@ -104,6 +105,7 @@
       <Custom Action="EnableTip" After="UndoEnable" Condition="NOT REMOVE AND NOT EXISTINGSERVER" />
       <Custom Action="FinishModule" Before="RemoveModule" Condition="NOT REMOVE" />
       <Custom Action="RemoveModule" Before="InstallFinalize" Condition="$(var.Removing)" />
+      <Custom Action="FinishRemoval" After="StartEngine" Condition="$(var.Removing)" />
       <Custom Action="StartEngine" After="InstallFinalize" Condition="NOT REMOVE AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>
 

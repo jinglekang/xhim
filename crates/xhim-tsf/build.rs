@@ -3,6 +3,7 @@ fn main() {
     #[cfg(windows)]
     {
         println!("cargo::rerun-if-changed=resources");
+        println!("cargo::rerun-if-changed=../../resources/xhim.ico");
         let version = env!("CARGO_PKG_VERSION");
         let defines = [
             format!("XHIM_FILE_VERSION={},0", version.replace('.', ",")),

@@ -21,6 +21,8 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
+mod startup;
+
 const LIMIT: u32 = 32 * 1024;
 const TIMEOUT: u32 = 100;
 
@@ -70,6 +72,7 @@ fn user(process: HANDLE) -> Result<String> {
 #[derive(Clone)]
 pub struct Endpoint {
     name: Vec<u16>,
+    id: String,
     sid: String,
     session: u32,
     executable: Option<PathBuf>,
@@ -103,12 +106,14 @@ impl Endpoint {
         let sid = user(unsafe { GetCurrentProcess() })?;
         let mut session = 0;
         check(unsafe { ProcessIdToSessionId(std::process::id(), &mut session) })?;
-        let name = format!(r"\\.\pipe\xhim-{session}-{sid}-{id}")
+        let id = format!("xhim-{session}-{sid}-{id}");
+        let name = format!(r"\\.\pipe\{id}")
             .encode_utf16()
             .chain([0])
             .collect();
         Ok(Self {
             name,
+            id,
             sid,
             session,
             executable,
