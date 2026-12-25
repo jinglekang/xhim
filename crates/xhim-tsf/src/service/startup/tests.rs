@@ -6,18 +6,26 @@ fn denied_launch_checks_are_throttled_without_waiting() {
     let startup = Startup::default();
     let now = Instant::now();
     let denied = || Err(io::Error::from_raw_os_error(ERROR_ACCESS_DENIED.0 as i32));
-    let error = startup.attempt(now, denied).unwrap_err();
+    let error = startup
+        .attempt(now, Trigger::MissingPipe, denied)
+        .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     assert!(!startup.wait_for_first_key.get());
     startup
-        .attempt(now + Duration::from_secs(1), || {
+        .attempt(now + Duration::from_secs(1), Trigger::Warm, || {
             panic!("repeated denied probe")
         })
         .unwrap();
     let again = now + FIRST_RETRY;
-    assert!(startup.attempt(again, denied).is_err());
+    assert!(
+        startup
+            .attempt(again, Trigger::MissingPipe, denied)
+            .is_err()
+    );
     startup
-        .attempt(again + FIRST_RETRY, || panic!("missing backoff"))
+        .attempt(again + FIRST_RETRY, Trigger::MissingPipe, || {
+            panic!("missing backoff")
+        })
         .unwrap();
 }
 
@@ -28,11 +36,15 @@ fn repeated_early_exits_back_off_until_a_pipe_is_ready() {
     // Queueing work succeeds even when the engine exits before opening its pipe.
     for (i, seconds) in [2, 4, 8, 16, 32, 60, 60].into_iter().enumerate() {
         let due = now + Duration::from_secs(seconds);
-        startup.attempt(now, || Ok(true)).unwrap();
+        startup
+            .attempt(now, Trigger::MissingPipe, || Ok(LaunchState::Queued))
+            .unwrap();
         assert_eq!(startup.wait_for_first_key.replace(false), i == 0);
         assert_eq!(startup.retry.get().unwrap().0, due);
         startup
-            .attempt(due - Duration::from_millis(1), || panic!("early relaunch"))
+            .attempt(due - Duration::from_millis(1), Trigger::Warm, || {
+                panic!("early relaunch")
+            })
             .unwrap();
         now = due;
     }
@@ -40,18 +52,84 @@ fn repeated_early_exits_back_off_until_a_pipe_is_ready() {
     let (_listener, _stop) = Listener::bind(editor.clone()).unwrap();
     assert!(startup.connect(&editor).is_ok());
     assert!(startup.retry.get().is_none());
-    startup.attempt(now, || Ok(true)).unwrap();
+    startup
+        .attempt(now, Trigger::MissingPipe, || Ok(LaunchState::Queued))
+        .unwrap();
     assert_eq!(startup.retry.get().unwrap().0, now + FIRST_RETRY);
     assert!(startup.wait_for_first_key.get());
+}
+
+#[test]
+fn engine_exit_after_activation_allows_an_immediate_cold_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let endpoint = Endpoint::installed(dir.path().join("xhim-engine.exe")).unwrap();
+    let marker = endpoint.claim_engine().unwrap().unwrap();
+    let server = Listener::bind(endpoint.clone()).unwrap();
+    let startup = Startup::default();
+    startup.warm(&endpoint).unwrap();
+    drop(server);
+    drop(marker);
+    assert!(startup.retry.get().is_none());
+    assert!(!startup.wait_for_first_key.get());
+    assert!(!endpoint.starting().unwrap());
+
+    let now = Instant::now();
+    startup
+        .attempt(now, Trigger::MissingPipe, || {
+            let _guard = endpoint
+                .claim_launch()?
+                .expect("the first key can restart the engine");
+            Ok(LaunchState::Queued)
+        })
+        .unwrap();
+    assert!(startup.wait_for_first_key.get());
+    assert_eq!(startup.retry.get().unwrap().0, now + FIRST_RETRY);
+}
+
+#[test]
+fn a_shared_startup_waits_once_on_the_first_missing_pipe() {
+    for claim in [Endpoint::claim_launch, Endpoint::claim_engine] {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = Endpoint::installed(dir.path().join("xhim-engine.exe")).unwrap();
+        let _guard = claim(&endpoint).unwrap().unwrap();
+        let startup = Startup::default();
+        startup.warm(&endpoint).unwrap();
+        assert!(startup.retry.get().is_none());
+        assert!(!startup.wait_for_first_key.get());
+
+        startup.prepare(&endpoint, Trigger::MissingPipe).unwrap();
+        assert!(startup.wait_for_first_key.get());
+        let retry = startup.retry.get().unwrap();
+        assert!(startup.connect(&endpoint).is_err());
+        assert!(!startup.wait_for_first_key.get());
+        assert_eq!(startup.retry.get(), Some(retry));
+    }
+}
+
+#[test]
+fn maintenance_throttles_probes_without_waiting_for_a_cold_start() {
+    let startup = Startup::default();
+    let now = Instant::now();
+    startup
+        .attempt(now, Trigger::Warm, || Ok(LaunchState::Maintenance))
+        .unwrap();
+    assert!(!startup.wait_for_first_key.get());
+    startup
+        .attempt(now, Trigger::MissingPipe, || {
+            panic!("maintenance was not throttled")
+        })
+        .unwrap();
 }
 
 #[test]
 fn activation_and_first_key_share_one_attempt_and_wait() {
     let dir = tempfile::tempdir().unwrap();
     let endpoint = Endpoint::installed(dir.path().join("xhim-engine.exe")).unwrap();
-    let _pending = endpoint.claim_engine().unwrap().unwrap();
+    let _pending = endpoint.claim_launch().unwrap().unwrap();
     let startup = Startup::default();
-    startup.warm(&endpoint).unwrap();
+    startup
+        .attempt(Instant::now(), Trigger::Warm, || Ok(LaunchState::Queued))
+        .unwrap();
     let retry = startup.retry.get().unwrap();
     assert!(startup.wait_for_first_key.get());
     assert!(startup.connect(&endpoint).is_err());
@@ -71,7 +149,9 @@ fn inaccessible_engine_marker_does_not_repeat_probes_on_each_key() {
     let endpoint = Endpoint::installed(dir.path().join("xhim-engine.exe")).unwrap();
     let marker = endpoint.claim_engine().unwrap().unwrap();
     let warmed = Startup::default();
-    warmed.warm(&endpoint).unwrap();
+    warmed
+        .attempt(Instant::now(), Trigger::Warm, || Ok(LaunchState::Queued))
+        .unwrap();
 
     // Restrict only this test's temporary mutex. It disappears with the handle.
     unsafe {

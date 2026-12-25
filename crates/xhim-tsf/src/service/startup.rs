@@ -22,6 +22,17 @@ use xhim_ipc::{Connection, Endpoint};
 const FIRST_RETRY: Duration = Duration::from_secs(2);
 const MAX_RETRY: Duration = Duration::from_secs(60);
 
+enum Trigger {
+    Warm,
+    MissingPipe,
+}
+
+enum LaunchState {
+    Queued,
+    Occupied,
+    Maintenance,
+}
+
 #[derive(Default)]
 pub(super) struct Startup {
     retry: Cell<Option<(Instant, Duration)>>,
@@ -29,7 +40,12 @@ pub(super) struct Startup {
 }
 
 impl Startup {
-    fn attempt(&self, now: Instant, launch: impl FnOnce() -> io::Result<bool>) -> io::Result<()> {
+    fn attempt(
+        &self,
+        now: Instant,
+        trigger: Trigger,
+        launch: impl FnOnce() -> io::Result<LaunchState>,
+    ) -> io::Result<()> {
         let previous = self.retry.get();
         if previous.is_some_and(|(due, _)| now < due) {
             return Ok(());
@@ -39,8 +55,15 @@ impl Startup {
         let delay = previous.map_or(FIRST_RETRY, |(_, delay)| (delay * 2).min(MAX_RETRY));
         self.retry.set(Some((now + delay, delay)));
         self.wait_for_first_key.set(false);
-        let started = launch()?;
-        self.wait_for_first_key.set(started && previous.is_none());
+        match (trigger, launch()?) {
+            // Seeing an existing marker during activation is not a failed launch.
+            // Recheck on the first missing pipe in case that process has exited.
+            (Trigger::Warm, LaunchState::Occupied) => self.retry.set(None),
+            (_, LaunchState::Maintenance) => {}
+            (_, LaunchState::Queued) | (Trigger::MissingPipe, LaunchState::Occupied) => {
+                self.wait_for_first_key.set(previous.is_none());
+            }
+        }
         Ok(())
     }
 
@@ -48,14 +71,19 @@ impl Startup {
         if !endpoint.is_installed() {
             return Ok(());
         }
-        self.attempt(Instant::now(), || {
+        self.prepare(endpoint, Trigger::Warm)
+    }
+
+    fn prepare(&self, endpoint: &Endpoint, trigger: Trigger) -> io::Result<()> {
+        self.attempt(Instant::now(), trigger, || {
             if endpoint.maintenance()? {
-                return Ok(false);
+                return Ok(LaunchState::Maintenance);
             }
-            if let Some(guard) = endpoint.claim_launch()? {
-                queue(endpoint.clone(), guard).map_err(io::Error::other)?;
-            }
-            Ok(true)
+            let Some(guard) = endpoint.claim_launch()? else {
+                return Ok(LaunchState::Occupied);
+            };
+            queue(endpoint.clone(), guard).map_err(io::Error::other)?;
+            Ok(LaunchState::Queued)
         })
     }
 
@@ -67,7 +95,7 @@ impl Startup {
         // A ready pipe always wins, even if another host started the engine.
         let mut result = endpoint.connect();
         if endpoint.is_installed() && unavailable(&result) {
-            self.warm(endpoint)?;
+            self.prepare(endpoint, Trigger::MissingPipe)?;
             // Activation may already have queued the launch. Spend the cold-key
             // wait once; subsequent retries must run entirely in the background.
             if self.wait_for_first_key.replace(false) {
