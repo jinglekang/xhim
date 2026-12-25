@@ -1,7 +1,10 @@
 use super::*;
 use crate::{Engine, Session};
 use rusqlite::Connection;
-use std::fs;
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
 use tempfile::tempdir;
 
 fn model() -> Engine {
@@ -17,6 +20,57 @@ fn counts(root: &Path) -> Vec<(String, i64)> {
         .unwrap()
         .collect::<rusqlite::Result<Vec<_>>>()
         .unwrap()
+}
+
+#[test]
+fn frequency_compares_with_the_unpinned_first_choice_even_on_cache_hits() -> Result<()> {
+    let model = model();
+    let dir = tempdir()?;
+    let personal = Personal::open(dir.path())?;
+    let mut edit = crate::Preedit::default();
+    let code = "buzdxm";
+    assert!(edit.replace(0..0, code));
+    for pin in ["置顶词", "不再现", "不在线"] {
+        personal.save(&personal.words(), None, code, pin)?;
+        let mut session = personal.session();
+        for _ in 0..2 {
+            let r = session.compose_edit(&model, &edit, "", false);
+            assert_eq!(r.text(0), pin);
+            assert!(!edit.alternative(&model, &r, pin));
+            assert!(!edit.alternative(&model, &r, "不再现"));
+            assert_eq!(edit.alternative(&model, &r, "不在线"), pin != "不在线");
+            assert!(edit.alternative(&model, &r, "不再显"));
+        }
+        personal.remove(&personal.words(), code)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn phrase_display_penalty_only_applies_after_full_candidate_ranking() -> Result<()> {
+    let model = model();
+    let dir = tempdir()?;
+    let personal = Personal::open(dir.path())?;
+    for (code, phrase, expected) in [("xqgl", "修广", "修广"), ("ciku", "此库", "词库")] {
+        let mut edit = crate::Preedit::default();
+        assert!(edit.replace(0..0, code));
+        let mut session = personal.session();
+        let r = session.compose_edit(&model, &edit, "", false);
+        assert!(edit.alternative(&model, &r, phrase));
+        assert!(model.choices(&edit, &r).iter().any(|choice|
+            choice.kind == crate::ChoiceKind::Phrase &&
+            matches!(choice.target, crate::Choice::Whole(i) if r.items[i].text == phrase)));
+        for _ in 0..20 {
+            personal.record(code, phrase);
+        }
+        let r = session.compose_edit(&model, &edit, "", false);
+        assert_eq!(r.text(0), expected);
+        assert!(matches!(
+            model.choices(&edit, &r)[0].target,
+            crate::Choice::Whole(0)
+        ));
+    }
+    Ok(())
 }
 
 #[test]
@@ -98,6 +152,86 @@ fn concurrent_clients_increment_the_same_rows_and_sync_by_revision() -> Result<(
 }
 
 #[test]
+fn externally_written_mixed_case_codes_can_be_found_edited_and_deleted() -> Result<()> {
+    let dir = tempdir()?;
+    let client = Personal::open(dir.path())?;
+    let db = Connection::open(dir.path().join("user.db"))?;
+    db.execute_batch(
+        "BEGIN;
+         INSERT INTO custom_words VALUES ('XkHe','行鹤',0,1);
+         UPDATE dictionary_revision SET revision=1;
+         COMMIT;",
+    )?;
+    assert!(
+        db.execute("INSERT INTO custom_words VALUES ('xkhe','重码',0,2)", [])
+            .is_err()
+    );
+    let words = client.refresh()?;
+    assert_eq!(words.entries["xkhe"], "行鹤");
+    client.save(&words, Some("xkhe"), "XKHE", "星河")?;
+    assert_eq!(client.words().entries["xkhe"], "星河");
+    client.remove(&client.words(), "xkhe")?;
+    assert!(Personal::open(dir.path())?.words().entries.is_empty());
+    Ok(())
+}
+
+#[test]
+fn future_timestamps_are_corrected_once_and_synced_without_a_new_selection() -> Result<()> {
+    let dir = tempdir()?;
+    let first = Personal::open(dir.path())?;
+    let db = Connection::open(dir.path().join("user.db"))?;
+    let before = now();
+    db.execute_batch(
+        "INSERT INTO frequency VALUES
+          ('ciku','词库',3,2.5,9223372036854775807,1),
+          ('buzdxm','不在线',2,1.5,9223372036854775807,2),
+          ('nihc','你好',1,1.0,42,3)",
+    )?;
+    let second = Personal::open(dir.path())?;
+    second.refresh()?;
+    first.refresh()?;
+    let sample = |p: &Personal| {
+        p.index.scores.counts.read().unwrap().entries[&Pair::new("ciku", "词库").unwrap()]
+    };
+    let corrected = sample(&first);
+    assert!((before..=now()).contains(&corrected.last));
+    assert_eq!(corrected.mass, 2.5);
+    assert_eq!(sample(&second).last, corrected.last);
+    let reopened = Personal::open(dir.path())?;
+    assert_eq!(sample(&reopened).last, corrected.last);
+    reopened.refresh()?;
+    let (max, fixed, unchanged): (i64, i64, i64) = db.query_row(
+        "SELECT MAX(revision),SUM(revision>3),SUM(revision=3 AND last_used=42) FROM frequency",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    assert_eq!((max, fixed, unchanged), (5, 2, 1));
+    Ok(())
+}
+
+#[test]
+fn invalid_frequency_is_reported_without_exposing_the_row() -> Result<()> {
+    let dir = tempdir()?;
+    drop(Personal::open(dir.path())?);
+    let db = Connection::open(dir.path().join("user.db"))?;
+    db.execute_batch("INSERT INTO frequency VALUES ('sensitivecode','私人词条',1,-1,42,1)")?;
+    let error = Personal::open(dir.path())
+        .err()
+        .expect("非法词频应阻止加载");
+    assert_eq!(error.to_string(), "个人词频权重无效");
+    let log = fs::read_to_string(dir.path().join("logs/xhim.log"))?;
+    assert!(log.contains("打开 user.db 个人词频权重无效"));
+    for private in ["私人词条", "sensitivecode", dir.path().to_str().unwrap()] {
+        assert!(!log.contains(private));
+    }
+    assert_eq!(
+        db.query_row("SELECT mass FROM frequency", [], |row| row.get::<_, f64>(0))?,
+        -1.
+    );
+    Ok(())
+}
+
+#[test]
 fn failed_edits_are_atomic_and_damaged_databases_are_not_replaced() -> Result<()> {
     let dir = tempdir()?;
     let file = dir.path().join("user.db");
@@ -119,6 +253,21 @@ fn failed_edits_are_atomic_and_damaged_databases_are_not_replaced() -> Result<()
     Ok(())
 }
 
+fn wait_until(ready: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ready() {
+        assert!(
+            Instant::now() < deadline,
+            "database worker did not catch up"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn wait_for_writes(client: &Personal) {
+    wait_until(|| client.index.scores.counts.read().unwrap().pending_total == 0);
+}
+
 #[test]
 fn typing_never_waits_for_the_sqlite_writer() -> Result<()> {
     let dir = tempdir()?;
@@ -131,9 +280,12 @@ fn typing_never_waits_for_the_sqlite_writer() -> Result<()> {
         client.index.scores.counts.read().unwrap().entries[&pair].mass,
         1.
     );
+    let started = Instant::now();
+    client.refresh()?;
+    assert!(started.elapsed() < Duration::from_secs(1));
     assert!(counts(dir.path()).is_empty());
     db.execute_batch("ROLLBACK")?;
-    client.refresh()?;
+    wait_for_writes(&client);
     assert_eq!(counts(dir.path()), [("不在线".into(), 1)]);
     Ok(())
 }
@@ -170,13 +322,126 @@ fn failed_frequency_batch_retries_without_double_counting() -> Result<()> {
         "CREATE TRIGGER fail BEFORE INSERT ON frequency
         BEGIN SELECT RAISE(ABORT,'write rejected'); END;",
     )?;
+    let started = Instant::now();
     for _ in 0..3 {
         client.record("buzdxm", "不在线");
     }
-    assert!(client.refresh().is_err());
+    client.refresh()?;
     assert!(counts(dir.path()).is_empty());
     db.execute_batch("DROP TRIGGER fail")?;
+    // Neither new selections nor a refresh should bypass the first retry delay.
+    client.record("ciku", "词库");
     client.refresh()?;
-    assert_eq!(counts(dir.path()), [("不在线".into(), 3)]);
+    wait_for_writes(&client);
+    assert!(started.elapsed() >= Duration::from_millis(500));
+    {
+        let scores = client.index.scores.counts.read().unwrap();
+        assert!(scores.pending.is_empty());
+    }
+    drop(client);
+    let log = fs::read_to_string(dir.path().join("logs/xhim.log"))?;
+    assert_eq!(log.matches("写入词频 数据库约束检查失败").count(), 1);
+    assert_eq!(log.matches("写入词频 OK").count(), 1);
+    for private in ["write rejected", "不在线", "buzdxm", "词库", "ciku"] {
+        assert!(!log.contains(private));
+    }
+    assert_eq!(
+        counts(dir.path()),
+        [("不在线".into(), 3), ("词库".into(), 1)]
+    );
+    Ok(())
+}
+
+#[test]
+fn rejected_selections_do_not_hide_external_edits() -> Result<()> {
+    let dir = tempdir()?;
+    let client = Personal::open(dir.path())?;
+    let editor = Personal::open(dir.path())?;
+    let db = Connection::open(dir.path().join("user.db"))?;
+    db.execute_batch(
+        "CREATE TRIGGER reject BEFORE INSERT ON frequency WHEN NEW.word='不在线'
+        BEGIN SELECT RAISE(ABORT,'write rejected'); END;",
+    )?;
+    client.record("buzdxm", "不在线");
+    editor.learn("xkhe", "行鹤")?;
+    editor.record("ciku", "词库");
+    editor.refresh()?;
+    let snapshot = client.refresh()?;
+    assert_eq!(snapshot.entries["xkhe"], "行鹤");
+    let pair = Pair::new("ciku", "词库").unwrap();
+    assert_eq!(
+        client.index.scores.counts.read().unwrap().entries[&pair].mass,
+        1.
+    );
+    editor.remove(&editor.words(), "xkhe")?;
+    // Idle polling must also see the deletion with the write fault still active.
+    wait_until(|| client.words().entries.is_empty());
+    assert_eq!(counts(dir.path()), [("词库".into(), 1)]);
+    Ok(())
+}
+
+#[test]
+fn persistent_failure_bounds_admitted_selections() -> Result<()> {
+    let dir = tempdir()?;
+    let client = Personal::open(dir.path())?;
+    let db = Connection::open(dir.path().join("user.db"))?;
+    db.execute_batch(
+        "CREATE TRIGGER reject BEFORE INSERT ON frequency
+        BEGIN SELECT RAISE(ABORT,'write rejected'); END;",
+    )?;
+    for _ in 0..2 * MAX_PENDING_SELECTIONS {
+        client.record("buzdxm", "不在线");
+    }
+    client.record("ciku", "词库");
+    {
+        let scores = client.index.scores.counts.read().unwrap();
+        assert_eq!(
+            scores.pending.values().sum::<usize>(),
+            MAX_PENDING_SELECTIONS
+        );
+        assert_eq!(scores.pending_total, MAX_PENDING_SELECTIONS);
+        assert_eq!(scores.entries.len(), 1);
+    }
+    client.refresh()?;
+    db.execute_batch("DROP TRIGGER reject")?;
+    wait_for_writes(&client);
+    client.record("ciku", "词库");
+    drop(client);
+    assert_eq!(
+        counts(dir.path()),
+        [
+            ("不在线".into(), MAX_PENDING_SELECTIONS as i64),
+            ("词库".into(), 1)
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn refresh_reports_word_read_errors_independently() -> Result<()> {
+    let dir = tempdir()?;
+    let client = Personal::open(dir.path())?;
+    let editor = Personal::open(dir.path())?;
+    let db = Connection::open(dir.path().join("user.db"))?;
+    db.execute_batch("ALTER TABLE frequency RENAME TO unavailable")?;
+    editor.learn("ciku", "词库")?;
+    drop(editor);
+    assert_eq!(client.refresh()?.entries["ciku"], "词库");
+    db.execute_batch("ALTER TABLE dictionary_revision RENAME TO unreadable")?;
+    assert!(client.refresh().is_err());
+    assert!(client.refresh().is_err());
+    db.execute_batch(
+        "ALTER TABLE unreadable RENAME TO dictionary_revision;
+                      ALTER TABLE unavailable RENAME TO frequency;",
+    )?;
+    client.refresh()?;
+    let log = fs::read_to_string(dir.path().join("logs/xhim.log"))?;
+    for event in ["同步自定义词", "同步词频"] {
+        // The editor and client have independent workers and share the log.
+        assert!(log.contains(&format!("{event} 数据库结构或数据异常")));
+        assert!(log.contains(&format!("{event} OK")));
+    }
+    assert_eq!(log.matches("同步自定义词 ").count(), 2);
+    assert!(!log.contains("unreadable"));
     Ok(())
 }

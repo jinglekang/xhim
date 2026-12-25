@@ -1,9 +1,10 @@
 use serde::{Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
 use std::{
     ffi::OsString,
     io::{self, Error, ErrorKind, Result},
     os::windows::{
-        ffi::OsStringExt,
+        ffi::{OsStrExt, OsStringExt},
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
     path::PathBuf,
@@ -12,6 +13,7 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::{
     Foundation::*,
@@ -25,6 +27,8 @@ mod startup;
 
 const LIMIT: u32 = 32 * 1024;
 const TIMEOUT: u32 = 100;
+// One budget for pending startup, composition shutdown and the final SQLite flush.
+const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn check(ok: i32) -> Result<()> {
     if ok != 0 {
@@ -69,6 +73,39 @@ fn user(process: HANDLE) -> Result<String> {
     }
 }
 
+// Keep the descriptor alive for the whole kernel object creation call.
+struct UserSecurity(SECURITY_ATTRIBUTES);
+
+impl UserSecurity {
+    fn new(sid: &str) -> Result<Self> {
+        let acl = format!("D:P(A;;GA;;;{sid})")
+            .encode_utf16()
+            .chain([0])
+            .collect::<Vec<_>>();
+        let mut security = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            check(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                acl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut security.lpSecurityDescriptor,
+                null_mut(),
+            ))?;
+        }
+        Ok(Self(security))
+    }
+}
+
+impl Drop for UserSecurity {
+    fn drop(&mut self) {
+        unsafe {
+            LocalFree(self.0.lpSecurityDescriptor);
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Endpoint {
     name: Vec<u16>,
@@ -80,13 +117,19 @@ pub struct Endpoint {
 
 impl Endpoint {
     pub fn installed(executable: PathBuf) -> Result<Self> {
-        // Keep the name stable across compiler upgrades and isolate unpacked builds.
-        let id = executable
-            .parent()
-            .and_then(|p| p.file_name())
-            .ok_or(ErrorKind::InvalidInput)?
-            .to_string_lossy()
-            .to_ascii_lowercase();
+        // Setup also needs the endpoint before the files exist. Hash the absolute
+        // Windows path with the same case folding used by verify(), without I/O.
+        if !executable.is_absolute() || executable.file_name().is_none() {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        let executable: PathBuf = executable.components().collect();
+        let bytes: Vec<_> = executable
+            .as_os_str()
+            .to_ascii_lowercase()
+            .encode_wide()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let id = format!("{:x}", Sha256::digest(bytes));
         Self::new(id, Some(executable))
     }
 
@@ -165,6 +208,10 @@ impl Endpoint {
     /// Only the installed engine that owns this user's verified pipe may be stopped.
     /// Never search for processes by executable name or target a local editor.
     pub fn stop_installed(&self) -> Result<()> {
+        self.stop_until(Instant::now() + SETUP_TIMEOUT)
+    }
+
+    fn stop_until(&self, deadline: Instant) -> Result<()> {
         if self.executable.as_deref().and_then(|p| p.file_name())
             != Some("xhim-engine.exe".as_ref())
         {
@@ -181,7 +228,9 @@ impl Endpoint {
         // Keep the client open until the server has consumed the first message.
         let mut control = Connection::new(pipe)?;
         control.send(&crate::Request::Shutdown)?;
-        match unsafe { WaitForSingleObject(process.as_raw_handle(), 5000) } {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match unsafe { WaitForSingleObject(process.as_raw_handle(), remaining.as_millis() as u32) }
+        {
             WAIT_OBJECT_0 => Ok(()),
             WAIT_TIMEOUT => Err(ErrorKind::TimedOut.into()),
             _ => Err(Error::last_os_error()),
@@ -226,21 +275,8 @@ impl Endpoint {
     }
 
     fn bind(&self, first: bool) -> Result<Connection> {
-        let acl = format!("D:P(A;;GA;;;{})", self.sid)
-            .encode_utf16()
-            .chain([0])
-            .collect::<Vec<_>>();
-        let mut security = SECURITY_ATTRIBUTES {
-            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            ..Default::default()
-        };
+        let security = UserSecurity::new(&self.sid)?;
         unsafe {
-            check(ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                acl.as_ptr(),
-                SDDL_REVISION_1,
-                &mut security.lpSecurityDescriptor,
-                null_mut(),
-            ))?;
             let flags = PIPE_ACCESS_DUPLEX
                 | FILE_FLAG_OVERLAPPED
                 | if first {
@@ -256,10 +292,9 @@ impl Endpoint {
                 LIMIT,
                 LIMIT,
                 0,
-                &security,
-            ));
-            LocalFree(security.lpSecurityDescriptor);
-            Connection::new(handle?)
+                &security.0,
+            ))?;
+            Connection::new(handle)
         }
     }
 }

@@ -11,24 +11,52 @@ use std::{
 use windows::{
     Win32::{
         Foundation::*,
-        Security::{TOKEN_DUPLICATE, TOKEN_QUERY},
+        Security::TOKEN_DUPLICATE,
         System::{Environment::*, LibraryLoader::*, Threading::*},
-        UI::{Shell::IsUserAnAdmin, WindowsAndMessaging::GetShellWindow},
+        UI::WindowsAndMessaging::GetShellWindow,
     },
     core::{HSTRING, PCWSTR, Result},
 };
 use xhim_ipc::{Connection, Endpoint};
 
+const FIRST_RETRY: Duration = Duration::from_secs(2);
+const MAX_RETRY: Duration = Duration::from_secs(60);
+
 #[derive(Default)]
 pub(super) struct Startup {
-    retry_after: Cell<Option<Instant>>,
+    retry: Cell<Option<(Instant, Duration)>>,
+    wait_for_first_key: Cell<bool>,
 }
 
 impl Startup {
-    pub fn warm(&self, endpoint: &Endpoint) {
-        if let Ok(Some(guard)) = endpoint.claim_launch() {
-            let _ = queue(endpoint.clone(), guard);
+    fn attempt(&self, now: Instant, launch: impl FnOnce() -> io::Result<bool>) -> io::Result<()> {
+        let previous = self.retry.get();
+        if previous.is_some_and(|(due, _)| now < due) {
+            return Ok(());
         }
+        // Arm the retry before touching registry keys or mutexes. Either can
+        // be inaccessible in a restricted host, even during activation.
+        let delay = previous.map_or(FIRST_RETRY, |(_, delay)| (delay * 2).min(MAX_RETRY));
+        self.retry.set(Some((now + delay, delay)));
+        self.wait_for_first_key.set(false);
+        let started = launch()?;
+        self.wait_for_first_key.set(started && previous.is_none());
+        Ok(())
+    }
+
+    pub fn warm(&self, endpoint: &Endpoint) -> io::Result<()> {
+        if !endpoint.is_installed() {
+            return Ok(());
+        }
+        self.attempt(Instant::now(), || {
+            if endpoint.maintenance()? {
+                return Ok(false);
+            }
+            if let Some(guard) = endpoint.claim_launch()? {
+                queue(endpoint.clone(), guard).map_err(io::Error::other)?;
+            }
+            Ok(true)
+        })
     }
 
     pub fn connect(&self, endpoint: &Endpoint) -> io::Result<Connection> {
@@ -36,28 +64,26 @@ impl Startup {
             pipe.as_ref()
                 .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
         };
+        // A ready pipe always wins, even if another host started the engine.
         let mut result = endpoint.connect();
-        if endpoint.is_installed()
-            && unavailable(&result)
-            && self.retry_after.get().is_none_or(|t| Instant::now() >= t)
-            && !endpoint.maintenance()?
-        {
-            self.warm(endpoint);
-            // Wait only on the first cold key, never under a TSF edit lock.
-            // A blocked launch must not stall every subsequent keystroke.
-            let deadline = Instant::now() + Duration::from_millis(200);
-            self.retry_after
-                .set(Some(Instant::now() + Duration::from_secs(2)));
-            while endpoint.starting()? && Instant::now() < deadline {
-                thread::sleep(Duration::from_millis(5));
-                result = endpoint.connect();
-                if !unavailable(&result) {
-                    break;
+        if endpoint.is_installed() && unavailable(&result) {
+            self.warm(endpoint)?;
+            // Activation may already have queued the launch. Spend the cold-key
+            // wait once; subsequent retries must run entirely in the background.
+            if self.wait_for_first_key.replace(false) {
+                let deadline = Instant::now() + Duration::from_millis(200);
+                while Instant::now() < deadline && endpoint.starting()? {
+                    thread::sleep(Duration::from_millis(5));
+                    result = endpoint.connect();
+                    if !unavailable(&result) {
+                        break;
+                    }
                 }
             }
         }
         if result.is_ok() {
-            self.retry_after.set(None);
+            self.retry.set(None);
+            self.wait_for_first_key.set(false);
         }
         result
     }
@@ -103,7 +129,7 @@ fn start(endpoint: &Endpoint) -> Result<()> {
     if !module_path()?
         .as_os_str()
         .eq_ignore_ascii_case(root.join("xhim_tsf.dll").as_os_str())
-        || unsafe { IsUserAnAdmin().as_bool() || GetShellWindow().is_invalid() }
+        || unsafe { GetShellWindow().is_invalid() }
         || endpoint.maintenance().unwrap_or(true)
         || endpoint.engine_running().unwrap_or(true)
     {
@@ -113,22 +139,18 @@ fn start(endpoint: &Endpoint) -> Result<()> {
     // working directory, or environment (which can include credentials).
     let exe = HSTRING::from(root.join("xhim-engine.exe").as_os_str());
     let cwd = HSTRING::from(root.as_os_str());
-    let mut token = HANDLE::default();
+    let Some(token) = crate::unelevated_token(TOKEN_DUPLICATE)? else {
+        return Ok(());
+    };
     let mut env = ptr::null_mut();
     let mut process = PROCESS_INFORMATION::default();
     let info = STARTUPINFOW {
         cb: size_of::<STARTUPINFOW>() as u32,
+        dwFlags: STARTF_FORCEOFFFEEDBACK,
         ..Default::default()
     };
     unsafe {
-        OpenProcessToken(
-            GetCurrentProcess(),
-            TOKEN_QUERY | TOKEN_DUPLICATE,
-            &mut token,
-        )?;
-        let created = CreateEnvironmentBlock(&mut env, Some(token), false);
-        let _ = CloseHandle(token);
-        created?;
+        CreateEnvironmentBlock(&mut env, Some(*token), false)?;
         let spawned = CreateProcessW(
             &exe,
             None,
@@ -155,20 +177,5 @@ fn start(endpoint: &Endpoint) -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn stalled_startup_does_not_repeat_the_wait_or_delay_a_ready_connection() {
-    use xhim_ipc::Listener;
-    let dir = tempfile::tempdir().unwrap();
-    let endpoint = Endpoint::installed(dir.path().join("xhim-engine.exe")).unwrap();
-    let _pending = endpoint.claim_engine().unwrap().unwrap();
-    let startup = Startup::default();
-    assert!(startup.connect(&endpoint).is_err());
-    let retry = startup.retry_after.get().unwrap();
-    assert!(startup.connect(&endpoint).is_err());
-    assert_eq!(startup.retry_after.get(), Some(retry));
-
-    let editor = Endpoint::local().unwrap();
-    let (_listener, _stop) = Listener::bind(editor.clone()).unwrap();
-    assert!(startup.connect(&editor).is_ok());
-    assert_eq!(startup.retry_after.get(), None);
-}
+#[cfg(test)]
+mod tests;

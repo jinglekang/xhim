@@ -84,7 +84,8 @@ impl Store {
         } else {
             vec![]
         };
-        let personal = xhim_core::words::Personal::open(&root)?;
+        let personal =
+            xhim_core::words::Personal::open(&root).context("无法打开个人词库 user.db")?;
         let words = personal.words();
         Ok(Self {
             root,

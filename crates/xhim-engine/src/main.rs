@@ -2,17 +2,31 @@
 
 #[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    use std::{env, sync::Arc};
+    use std::{
+        env,
+        io::{self, Write},
+        sync::Arc,
+    };
     use windows::Win32::UI::HiDpi::*;
-    use xhim_core::{Engine, words};
+    use xhim_core::{Engine, diagnostics::record, words};
     use xhim_engine::Server;
-    use xhim_ipc::Endpoint;
+    use xhim_ipc::{Endpoint, Request, Status};
 
     let exe = env::current_exe()?;
     let arg = env::args_os().nth(1);
     let endpoint = Endpoint::installed(exe.clone())?;
     if arg.as_deref() == Some("--status".as_ref()) {
-        endpoint.connect()?;
+        let mut pipe = endpoint.connect()?;
+        pipe.send(&Request::Status)?;
+        let status: Status = pipe.receive(None)?;
+        let mut out = io::stdout().lock();
+        match status.personal_error {
+            Some(reason) => writeln!(
+                out,
+                "后台已连接，个人词库 user.db 不可用（{reason}），自定义词和调频已停用"
+            )?,
+            None => writeln!(out, "后台已连接，个人词库 user.db 已启用")?,
+        }
         return Ok(());
     }
     let model_dir = exe.with_file_name("model");
@@ -24,15 +38,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let Some(_instance) = endpoint.claim_engine()? else {
         return Ok(());
     };
-    let model = Arc::new(Engine::load(model_dir)?);
+    let root = words::user_dir();
+    let log = |event, error| {
+        if let Ok(root) = &root {
+            record(root, event, error);
+        }
+    };
+    let model = Arc::new(Engine::load(model_dir).inspect_err(|_| {
+        log("启动后台", Some("模型加载失败"));
+    })?);
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
-    let personal = words::user_dir()
-        .and_then(|root| words::Personal::open(&root))
-        .ok();
-    let server = Server::start(endpoint, model, personal, |_| {})?;
-    Ok(server.run()?)
+    let personal = root
+        .as_deref()
+        .map_err(|&e| e)
+        .and_then(words::Personal::open);
+    let server = Server::start(endpoint, model, personal, |_| {}).inspect_err(|_| {
+        log("启动后台", Some("无法启动输入服务"));
+    })?;
+    log("启动后台", None);
+    server
+        .run()
+        .inspect_err(|_| log("运行后台", Some("输入服务异常退出")))?;
+    log("退出后台", None);
+    Ok(())
 }
 
 #[cfg(not(windows))]

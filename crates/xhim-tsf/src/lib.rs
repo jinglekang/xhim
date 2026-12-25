@@ -19,22 +19,45 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{
-            CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_FAIL, E_POINTER, HMODULE, S_FALSE,
-            S_OK,
+            CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_FAIL, E_POINTER, HANDLE, HMODULE,
+            S_FALSE, S_OK,
+        },
+        Security::{
+            GetTokenInformation, TOKEN_ACCESS_MASK, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
         },
         System::{
             Com::{IClassFactory, IClassFactory_Impl},
             LibraryLoader::*,
+            Threading::{GetCurrentProcess, OpenProcessToken},
         },
         UI::TextServices::ITfTextInputProcessor,
     },
-    core::{BOOL, GUID, HRESULT, IUnknown, Interface, PCWSTR, Ref, Result, implement},
+    core::{BOOL, GUID, HRESULT, IUnknown, Interface, Owned, PCWSTR, Ref, Result, implement},
 };
 use xhim_ipc::Endpoint;
 
 pub const CLASS: GUID = GUID::from_u128(0x78dcc8e0_dd29_44ea_b07d_26b711d00079);
 pub const PROFILE: GUID = GUID::from_u128(0xd2946c64_5025_4233_b5a0_aaa5aae4002c);
 pub const LANG: u16 = 0x0804;
+
+/// CreateProcessW uses the process token even if the calling thread impersonates a user.
+pub fn unelevated_token(access: TOKEN_ACCESS_MASK) -> Result<Option<Owned<HANDLE>>> {
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | access, &mut token)?;
+        let token = Owned::new(token);
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut size = 0;
+        GetTokenInformation(
+            *token,
+            TokenElevation,
+            Some((&raw mut elevation).cast()),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut size,
+        )?;
+        Ok((elevation.TokenIsElevated == 0).then_some(token))
+    }
+}
 
 pub fn install_dir() -> Result<PathBuf> {
     use windows::Win32::{System::Com::CoTaskMemFree, UI::Shell::*};

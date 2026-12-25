@@ -2,6 +2,17 @@ use super::*;
 use xhim_core::words::Personal;
 
 #[test]
+fn startup_reports_a_damaged_dictionary_without_disclosing_its_contents() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("user.db"), "private-text").unwrap();
+    let failure = Store::load(dir.path().into()).err().unwrap();
+    assert_eq!(
+        format!("{failure:#}"),
+        "无法打开个人词库 user.db: 数据库已损坏或格式无效"
+    );
+}
+
+#[test]
 fn learning_across_clients_respects_pins_and_detects_stale_edits() {
     let dir = tempfile::tempdir().unwrap();
     let other = Personal::open(dir.path()).unwrap();

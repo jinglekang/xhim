@@ -185,7 +185,7 @@ impl State {
             if self.pending.borrow().is_some()
                 && let Some(endpoint) = self.endpoint.get()
             {
-                self.startup.warm(endpoint);
+                let _ = self.startup.warm(endpoint);
             }
             self.dismiss();
         }
@@ -510,7 +510,7 @@ impl ITfTextInputProcessorEx_Impl for Processor_Impl {
         #[cfg(test)]
         tests::EVENTS.set(Some(session.events().clone()));
         if let Ok(endpoint) = session.state.endpoint() {
-            session.state.startup.warm(endpoint);
+            let _ = session.state.startup.warm(endpoint);
         }
         self.binding.replace(Some(Binding {
             mode,

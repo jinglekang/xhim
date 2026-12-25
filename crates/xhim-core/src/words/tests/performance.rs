@@ -1,5 +1,5 @@
 use super::*;
-use crate::Candidate;
+use crate::{Candidate, frequency::Weight};
 use std::{
     hint::black_box,
     time::{Duration, Instant},
@@ -74,6 +74,16 @@ fn p95(mut times: Vec<Duration>) -> Duration {
 // process so that memory and timings aren't polluted by other model tests.
 #[test]
 fn frequency_budget() -> Result<()> {
+    // The inline layout is stable enough to check in CI. Process memory also
+    // includes spare hash buckets, SQLite and the allocator, so measure it separately.
+    let key_bytes = size_of::<Pair>();
+    let entry_bytes = size_of::<(Pair, Weight)>();
+    println!("frequency index: key={key_bytes} B, entry={entry_bytes} B");
+    assert!(key_bytes <= 16, "frequency key grew to {key_bytes} bytes");
+    assert!(
+        entry_bytes <= 32,
+        "frequency entry grew to {entry_bytes} bytes"
+    );
     let full = std::env::var_os("XHIM_FREQUENCY_BENCH").is_some();
     for size in [1_000, 10_000, 100_000, 1_000_000] {
         let dir = tempdir()?;
@@ -84,10 +94,12 @@ fn frequency_budget() -> Result<()> {
         let personal = Personal::open(dir.path())?;
         let load = t.elapsed();
         let memory = private_bytes().saturating_sub(initial);
-        assert_eq!(
-            personal.index.scores.counts.read().unwrap().entries.len(),
-            size
-        );
+        let capacity = {
+            let counts = personal.index.scores.counts.read().unwrap();
+            assert_eq!(counts.entries.len(), size);
+            counts.entries.capacity()
+        };
+        assert_eq!(personal.index.scores.version(), 1);
         let mut samples = [Duration::ZERO; 2];
         for (slot, width) in samples.iter_mut().zip([20, 64]) {
             let mut times = Vec::new();
@@ -114,9 +126,13 @@ fn frequency_budget() -> Result<()> {
             front.push(t.elapsed());
             personal.refresh()?;
             disk.push(t.elapsed());
+            assert_eq!(
+                personal.index.scores.counts.read().unwrap().pending_total,
+                0
+            );
         }
         println!(
-            "{size}: db={:.2} MiB, private=+{:.2} MiB, open={load:?}, p95 20={:?} 64={:?} queue={:?} durable={:?}",
+            "{size}: db={:.2} MiB, private=+{:.2} MiB, open={load:?}, p95 20={:?} 64={:?} queue={:?} durable={:?} capacity={capacity}",
             bytes as f64 / 1048576.,
             memory as f64 / 1048576.,
             samples[0],

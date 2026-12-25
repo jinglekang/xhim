@@ -1,56 +1,120 @@
-use super::{Command, Dictionary, Index, Pair, Selection, Word, validate};
-use crate::frequency::Weight;
+#[cfg(test)]
+mod tests;
+
+use super::{Command, Dictionary, Index, Pair, PersonalError, Selection, Word, validate};
+use crate::{
+    diagnostics::record,
+    frequency::{CLOCK_TOLERANCE, Weight, now},
+};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::{
+    collections::HashMap,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         mpsc::{Receiver, RecvTimeoutError},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+const SCHEMA_VERSION: i32 = 1;
+const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+const POLL_INTERVAL: Duration = Duration::from_millis(500);
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
+const BATCH_SIZE: usize = 128;
 
 pub(super) struct Database {
     db: Connection,
+    root: PathBuf,
     index: Arc<Index>,
     words_revision: i64,
     frequency_revision: i64,
+    latest_use: i64,
+    synced_version: Option<i64>,
+    version_failed: bool,
+    words_failed: bool,
+    frequencies_failed: bool,
 }
 
 impl Database {
     pub fn open(root: &Path, index: Arc<Index>) -> Result<Self> {
         fs::create_dir_all(root)?;
-        let db = Connection::open(root.join("user.db"))?;
-        db.busy_timeout(Duration::from_secs(2))?;
-        db.execute_batch(
-            "
-            PRAGMA journal_mode=WAL;
-            BEGIN IMMEDIATE;
-            CREATE TABLE IF NOT EXISTS custom_words (
-                code TEXT PRIMARY KEY, word TEXT NOT NULL, learned INTEGER NOT NULL,
-                revision INTEGER NOT NULL UNIQUE
-            ) WITHOUT ROWID;
-            CREATE TABLE IF NOT EXISTS dictionary_revision (
-                id INTEGER PRIMARY KEY CHECK (id=1), revision INTEGER NOT NULL, last_removal INTEGER NOT NULL
-            );
-            INSERT OR IGNORE INTO dictionary_revision VALUES (1,0,0);
-            CREATE TABLE IF NOT EXISTS frequency (
-                code TEXT NOT NULL, word TEXT NOT NULL, uses INTEGER NOT NULL,
-                mass REAL NOT NULL, last_used INTEGER NOT NULL, revision INTEGER NOT NULL UNIQUE,
-                PRIMARY KEY(code,word)
-            ) WITHOUT ROWID;
-            COMMIT;",
-        )?;
+        let mut db = Connection::open(root.join("user.db"))?;
+        db.busy_timeout(WRITE_TIMEOUT)?;
+        Self::initialize(&mut db)?;
         let mut store = Self {
             db,
+            root: root.to_owned(),
             index,
             words_revision: -1,
             frequency_revision: 0,
+            latest_use: 0,
+            synced_version: None,
+            version_failed: false,
+            words_failed: false,
+            frequencies_failed: false,
         };
-        store.sync(true)?;
+        let version = store.data_version();
+        store.refresh_words()?;
+        store.sync_frequencies(true)?;
+        store.synced_version = version;
         Ok(store)
+    }
+
+    fn schema_ready(db: &Connection) -> Result<bool> {
+        let version: i32 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        match version {
+            SCHEMA_VERSION => Ok(true),
+            0 => Ok(false),
+            _ => Err(PersonalError("不支持的个人词库版本").into()),
+        }
+    }
+
+    fn initialize(db: &mut Connection) -> Result<()> {
+        // Switching to WAL requires an exclusive lock outside a transaction.
+        // Concurrent first opens can get SQLITE_BUSY without a busy-handler call.
+        let deadline = Instant::now() + WRITE_TIMEOUT;
+        let mode: String = loop {
+            if Self::schema_ready(db)? {
+                return Ok(());
+            }
+            match db.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0)) {
+                Ok(mode) => break mode,
+                Err(e)
+                    if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+                        && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        };
+        ensure!(mode == "wal", PersonalError("个人词库无法启用 WAL"));
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Another process may have initialized the file while we waited for the writer.
+        if !Self::schema_ready(&tx)? {
+            tx.execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS custom_words (
+                    code TEXT PRIMARY KEY COLLATE NOCASE, word TEXT NOT NULL, learned INTEGER NOT NULL,
+                    revision INTEGER NOT NULL UNIQUE
+                ) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS dictionary_revision (
+                    id INTEGER PRIMARY KEY CHECK (id=1), revision INTEGER NOT NULL, last_removal INTEGER NOT NULL
+                );
+                INSERT OR IGNORE INTO dictionary_revision VALUES (1,0,0);
+                CREATE TABLE IF NOT EXISTS frequency (
+                    code TEXT NOT NULL, word TEXT NOT NULL, uses INTEGER NOT NULL,
+                    mass REAL NOT NULL, last_used INTEGER NOT NULL, revision INTEGER NOT NULL UNIQUE,
+                    PRIMARY KEY(code,word)
+                ) WITHOUT ROWID;",
+            )?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     // Only this worker edits the index. Reuse unshared maps; when a preedit
@@ -85,12 +149,13 @@ impl Database {
         let mut words = Dictionary::default();
         let mut delta = Vec::new();
         while let Some(row) = rows.next()? {
-            let word = Word {
+            let mut word = Word {
                 code: row.get(0)?,
                 text: row.get(1)?,
                 learned: row.get(2)?,
             };
-            validate(&word.code, &word.text)?;
+            word.code.make_ascii_lowercase();
+            validate(&word.code, &word.text).map_err(|_| PersonalError("自定义词数据无效"))?;
             if reset {
                 words.insert(word);
             } else {
@@ -164,19 +229,91 @@ impl Database {
         Ok(true)
     }
 
-    fn sync(&mut self, startup: bool) -> Result<()> {
+    fn data_version(&mut self) -> Option<i64> {
+        let result = self
+            .db
+            .prepare_cached("PRAGMA main.data_version")
+            .and_then(|mut stmt| stmt.query_row([], |row| row.get(0)))
+            .map_err(anyhow::Error::from);
+        report(
+            &self.root,
+            "检查个人词库版本",
+            &mut self.version_failed,
+            &result,
+        );
+        result.ok()
+    }
+
+    fn sync(&mut self, idle: bool) -> Result<()> {
+        // Sample before both reads. A concurrent commit must be visible to the
+        // next poll, even if it came between the two snapshots.
+        let version = if idle {
+            let observed = self.data_version();
+            if observed.is_some()
+                && observed == self.synced_version
+                && self.latest_use <= now().saturating_add(CLOCK_TOLERANCE)
+            {
+                return Ok(());
+            }
+            observed
+        } else {
+            // Commands and local flushes always sync. SQLite only changes
+            // data_version for commits made on other connections.
+            self.synced_version
+        };
+
+        // A failed frequency write must not hide another process's edits.
+        let words = self.refresh_words();
+        report(&self.root, "同步自定义词", &mut self.words_failed, &words);
+        let frequencies = self.sync_frequencies(false);
+        report(
+            &self.root,
+            "同步词频",
+            &mut self.frequencies_failed,
+            &frequencies,
+        );
+        self.synced_version = if words.is_ok() && frequencies.is_ok() {
+            version
+        } else {
+            None
+        };
+        words
+    }
+
+    fn refresh_words(&mut self) -> Result<()> {
         let tx = self.db.transaction()?;
-        Self::sync_words(&tx, &self.index, &mut self.words_revision)?;
-        let scores = &self.index.scores;
-        if startup {
-            let size: i64 = tx.query_row("SELECT count(*) FROM frequency", [], |r| r.get(0))?;
-            scores
-                .counts
-                .write()
-                .unwrap()
-                .entries
-                .try_reserve(usize::try_from(size)?)?;
+        Self::sync_words(&tx, &self.index, &mut self.words_revision)
+    }
+
+    fn sync_frequencies(&mut self, startup: bool) -> Result<()> {
+        let time = now();
+        let limit = time.saturating_add(CLOCK_TOLERANCE);
+        if self.latest_use > limit {
+            // Only a clock rollback warrants a scan. Give corrected rows fresh
+            // revisions so other processes and existing sessions see the same epoch.
+            self.db.execute(
+                "WITH fixes AS MATERIALIZED (
+                    SELECT revision, (SELECT MAX(revision) FROM frequency)
+                        + ROW_NUMBER() OVER () AS next FROM frequency WHERE last_used > ?1
+                 )
+                 UPDATE frequency SET last_used=?2, revision=fixes.next
+                    FROM fixes WHERE frequency.revision=fixes.revision",
+                params![limit, time],
+            )?;
+            self.latest_use = time;
         }
+        let tx = self.db.transaction()?;
+        let scores = &self.index.scores;
+        // Build the final map before exposing it to sessions. A failed scan
+        // discards it without changing the shared index or its version.
+        let mut initial = if startup {
+            let size: i64 = tx.query_row("SELECT count(*) FROM frequency", [], |r| r.get(0))?;
+            let mut entries = HashMap::new();
+            entries.try_reserve(usize::try_from(size)?)?;
+            Some(entries)
+        } else {
+            None
+        };
         // Initial load scans the primary table in storage order. Subsequent
         // reads seek the revision index and touch only changed pairs.
         let mut stmt = tx.prepare_cached(if startup {
@@ -197,21 +334,35 @@ impl Database {
             };
             ensure!(
                 weight.mass.is_finite() && weight.mass >= 0.,
-                "个人词频数据无效"
+                PersonalError("个人词频权重无效")
             );
-            if let Some(pair) = pair {
-                let mut counts = scores.counts.write().unwrap();
-                if !counts.pending.contains_key(&pair) {
-                    counts.entries.insert(pair, weight);
-                    scores.changed();
-                }
-            }
+            self.latest_use = self.latest_use.max(weight.last);
             self.frequency_revision = self.frequency_revision.max(row.get(4)?);
+            let Some(pair) = pair else { continue };
+            if let Some(entries) = &mut initial {
+                entries.insert(pair, weight);
+                continue;
+            }
+            // During incremental sync, never hold the lock across a SQLite read.
+            let mut counts = scores.counts.write().unwrap();
+            if !counts.pending.contains_key(&pair) {
+                counts.entries.insert(pair, weight);
+                scores.changed();
+            }
+        }
+        if let Some(entries) = initial.filter(|map| !map.is_empty()) {
+            let mut counts = scores.counts.write().unwrap();
+            counts.entries = entries;
+            scores.changed();
         }
         Ok(())
     }
 
-    fn persist(&mut self, batch: &[Selection]) -> Result<()> {
+    fn persist(&mut self, batch: &mut [Selection]) -> Result<()> {
+        // Group before taking the SQLite write lock. Stable order matters for
+        // decay and clock corrections, even when timestamps go backwards.
+        batch.sort_by_key(|event| event.pair);
+        let groups = || batch.chunk_by(|a, b| a.pair == b.pair);
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -223,13 +374,15 @@ impl Database {
             let mut get =
                 tx.prepare_cached("SELECT mass,last_used FROM frequency WHERE code=? AND word=?")?;
             let mut put = tx.prepare_cached(
-                "INSERT INTO frequency VALUES(?,?,1,?,?,?)
-                ON CONFLICT(code,word) DO UPDATE SET uses=uses+1, mass=excluded.mass,
+                "INSERT INTO frequency VALUES(?,?,?,?,?,?)
+                ON CONFLICT(code,word) DO UPDATE SET uses=uses+excluded.uses, mass=excluded.mass,
                 last_used=excluded.last_used, revision=excluded.revision",
             )?;
-            for event in batch {
+            let time = now();
+            for group in groups() {
+                let key = &group[0];
                 let old = get
-                    .query_row(params![event.code, event.text], |r| {
+                    .query_row(params![key.code, key.text], |r| {
                         Ok(Weight {
                             mass: r.get(0)?,
                             last: r.get(1)?,
@@ -237,11 +390,14 @@ impl Database {
                     })
                     .optional()?
                     .unwrap_or_default();
-                let weight = old.selected(event.time);
+                let weight = group
+                    .iter()
+                    .fold(old, |weight, event| weight.selected(event.time.min(time)));
                 revision += 1;
                 put.execute(params![
-                    event.code,
-                    event.text,
+                    key.code,
+                    key.text,
+                    group.len() as i64,
                     weight.mass,
                     weight.last,
                     revision
@@ -250,30 +406,52 @@ impl Database {
         }
         tx.commit()?;
         let mut counts = self.index.scores.counts.write().unwrap();
-        for event in batch {
-            if let Some(n) = counts.pending.get_mut(&event.pair) {
-                *n -= 1;
+        counts.pending_total -= batch.len();
+        for group in groups() {
+            let pair = &group[0].pair;
+            if let Some(n) = counts.pending.get_mut(pair) {
+                *n -= group.len();
                 if *n == 0 {
-                    counts.pending.remove(&event.pair);
+                    counts.pending.remove(pair);
                 }
             }
         }
         Ok(())
     }
 
+    fn flush(&mut self, pending: &mut Vec<Selection>) -> Result<()> {
+        while !pending.is_empty() {
+            let n = pending.len().min(BATCH_SIZE);
+            self.persist(&mut pending[..n])?;
+            pending.drain(..n);
+        }
+        Ok(())
+    }
+
+    // Leave the normal timeout in place for explicit edits and the final flush.
+    fn try_flush(&mut self, pending: &mut Vec<Selection>) -> Result<()> {
+        self.db.busy_timeout(Duration::from_millis(50))?;
+        let result = self.flush(pending);
+        self.db.busy_timeout(WRITE_TIMEOUT)?;
+        result
+    }
+
     pub fn run(mut self, rx: Receiver<Command>) {
+        let mut write_failed = false;
         let mut pending = Vec::new();
+        let mut retry: Option<(Instant, Duration)> = None;
         let mut next = None;
         loop {
             let cmd = next
                 .take()
                 .map(Ok)
-                .unwrap_or_else(|| rx.recv_timeout(Duration::from_millis(500)));
+                .unwrap_or_else(|| rx.recv_timeout(POLL_INTERVAL));
             let mut reply = None;
+            let mut idle = false;
             match cmd {
                 Ok(Command::Select(event)) => {
                     pending.push(event);
-                    while pending.len() < 128 {
+                    for _ in 1..BATCH_SIZE {
                         match rx.try_recv() {
                             Ok(Command::Select(event)) => pending.push(event),
                             Ok(edit) => {
@@ -288,24 +466,53 @@ impl Database {
                 Ok(Command::Edit(old, new, tx)) => {
                     let _ = tx.send(self.edit(old, new));
                 }
-                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Timeout) => idle = true,
                 Err(RecvTimeoutError::Disconnected) => {
-                    if !pending.is_empty() {
-                        let _ = self.persist(&pending);
+                    let result = self.flush(&mut pending);
+                    if let Err(e) = result {
+                        record(
+                            &self.root,
+                            "退出时写入词频",
+                            Some(PersonalError::classify(&e).0),
+                        );
+                    } else if write_failed {
+                        record(&self.root, "写入词频", None);
                     }
                     return;
                 }
             }
-            let result = (|| {
-                if !pending.is_empty() {
-                    self.persist(&pending)?;
-                    pending.clear();
-                }
-                self.sync(false)
-            })();
+            if !pending.is_empty() && retry.is_none_or(|(due, _)| Instant::now() >= due) {
+                // An idle retry can commit one batch even if a later batch fails.
+                idle = false;
+                let result = self.try_flush(&mut pending);
+                report(&self.root, "写入词频", &mut write_failed, &result);
+                retry = match result {
+                    Ok(()) => None,
+                    Err(_) => {
+                        let delay = retry.map_or(POLL_INTERVAL, |(_, previous)| {
+                            (previous * 2).min(MAX_RETRY_DELAY)
+                        });
+                        Some((Instant::now() + delay, delay))
+                    }
+                };
+            }
+            let words = self.sync(idle);
             if let Some(tx) = reply {
-                let _ = tx.send(result.map(|_| false));
+                let _ = tx.send(
+                    words
+                        .map(|_| false)
+                        .map_err(|e| PersonalError::classify(&e).into()),
+                );
             }
         }
+    }
+}
+
+// A poll or retry can run on every selection. Only log state changes.
+fn report<T>(root: &Path, operation: &'static str, failed: &mut bool, result: &Result<T>) {
+    if *failed != result.is_err() {
+        *failed = result.is_err();
+        let reason = result.as_ref().err().map(|e| PersonalError::classify(e).0);
+        record(root, operation, reason);
     }
 }

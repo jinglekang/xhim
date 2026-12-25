@@ -530,7 +530,13 @@ fn exercise_tsf() -> Result<()> {
                     .OnKeyDown(&ctx, WPARAM(VK_B.0.into()), LPARAM(1))?
                     .as_bool()
             );
-            let _replacement = xhim_engine::Server::start(endpoint, engine, None, |_| {}).unwrap();
+            let _replacement = xhim_engine::Server::start(
+                endpoint,
+                engine,
+                Err(xhim_core::words::PersonalError::DISABLED),
+                |_| {},
+            )
+            .unwrap();
             type_letters("aidamoxk")?;
             assert_eq!(data.text(), "ai'da'mo'xk");
             press(VK_SPACE)?;

@@ -27,6 +27,8 @@ pub enum Key {
 pub enum Request {
     /// A separate control connection to the installed engine, never a composition.
     Shutdown,
+    /// Query the running engine on a separate connection. No text or keys.
+    Status,
     Begin {
         context: String,
         key: Key,
@@ -39,6 +41,11 @@ pub enum Request {
         revision: usize,
     },
     Learn,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Status {
+    pub personal_error: Option<String>,
 }
 
 #[derive(Default, Serialize, Deserialize)]

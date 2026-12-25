@@ -20,10 +20,10 @@ mod actions {
     use windows::{
         Win32::{
             Foundation::*,
+            Security::TOKEN_QUERY,
             System::{Com::*, LibraryLoader::*},
             UI::{
-                Input::KeyboardAndMouse::HKL, Shell::*, TextServices::*,
-                WindowsAndMessaging::GetShellWindow,
+                Input::KeyboardAndMouse::HKL, TextServices::*, WindowsAndMessaging::GetShellWindow,
             },
         },
         core::{BOOL, HSTRING, PCWSTR, Result, s, w},
@@ -216,7 +216,8 @@ mod actions {
                 let endpoint = Endpoint::installed(engine.clone())?;
                 endpoint.set_maintenance(false)?;
                 // Never leave an elevated or session-zero decoder behind after setup.
-                if unsafe { !GetShellWindow().is_invalid() && !IsUserAnAdmin().as_bool() }
+                if unsafe { !GetShellWindow().is_invalid() }
+                    && xhim_tsf::unelevated_token(TOKEN_QUERY)?.is_some()
                     && engine.is_file()
                     && !endpoint.starting()?
                     && endpoint.connect().is_err()

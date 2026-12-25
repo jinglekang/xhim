@@ -13,8 +13,10 @@ xhim-model = { path = "../xhim-model" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"
+time = { version = "0.3", features = ["formatting"] }
 
 [dev-dependencies]
+rusqlite = { version = "0.40.2", features = ["hooks"] }
 tempfile = "3"
 
 [target.'cfg(windows)'.dev-dependencies]

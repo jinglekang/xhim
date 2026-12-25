@@ -16,6 +16,8 @@ pub(crate) fn now() -> i64 {
         .as_secs() as i64
 }
 
+// A delayed selection from another writer may arrive a few seconds out of order.
+pub(crate) const CLOCK_TOLERANCE: i64 = 60;
 const HALF_LIFE: f64 = 90. * 86400.;
 
 #[derive(Default, Debug, Clone, Copy)]
@@ -32,7 +34,11 @@ impl Weight {
     pub fn selected(self, time: i64) -> Self {
         Self {
             mass: self.at(time) + 1.,
-            last: time.max(self.last),
+            last: if self.last > time.saturating_add(CLOCK_TOLERANCE) {
+                time
+            } else {
+                time.max(self.last)
+            },
         }
     }
 
@@ -43,7 +49,7 @@ impl Weight {
 
 // Eight ASCII keys followed by up to four BMP Han characters. No per-entry
 // strings or per-candidate allocations on the typing path.
-#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Pair([u8; 8], [u16; 4]);
 
 impl Pair {
@@ -70,6 +76,7 @@ pub(crate) struct Counts {
     pub entries: HashMap<Pair, Weight>,
     // A different process can commit while our updates are still queued.
     pub pending: HashMap<Pair, usize>,
+    pub pending_total: usize,
 }
 
 #[derive(Default)]
@@ -85,14 +92,6 @@ impl Frequencies {
 
     pub fn changed(&self) {
         self.revision.fetch_add(1, Ordering::Release);
-    }
-
-    pub fn record(&self, pair: Pair, time: i64) {
-        let mut counts = self.counts.write().unwrap();
-        let weight = counts.entries.entry(pair).or_default();
-        *weight = weight.selected(time);
-        *counts.pending.entry(pair).or_default() += 1;
-        self.changed();
     }
 
     pub fn adjust(&self, code: &str, rows: &mut [Candidate]) {
@@ -125,6 +124,17 @@ pub(crate) struct Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clock_rollback_restarts_decay_but_short_reordering_is_harmless() {
+        let time = 1_000;
+        let weight = Weight::default().selected(time + 365 * 86400);
+        let reset = weight.selected(time);
+        assert_eq!(reset.last, time);
+        assert_eq!(reset.mass, 2.);
+        assert_eq!(reset.at(time + HALF_LIFE as i64), 1.);
+        assert_eq!(reset.selected(time - CLOCK_TOLERANCE).last, time);
+    }
 
     #[test]
     fn bounded_bonus_fades_and_does_not_reactivate_old_counts() {

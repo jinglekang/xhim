@@ -65,7 +65,7 @@
     <CustomAction Id="MarkForResume" Property="ResumeEngine" Value="1" />
     <CustomAction Id="ResumeOnCancel" BinaryRef="Setup" ExeCommand="start" Return="ignore" />
     <CustomAction Id="ResumeOnError" BinaryRef="Setup" ExeCommand="start" Return="ignore" />
-    <CustomAction Id="FinishRemoval" BinaryRef="Setup" ExeCommand="finish-remove" Execute="immediate" />
+    <CustomAction Id="FinishRemoval" BinaryRef="Setup" ExeCommand="finish-remove" Execute="immediate" Return="ignore" />
     <CustomAction Id="StartEngine" BinaryRef="Setup" ExeCommand="start" Execute="immediate" Return="ignore" />
     <CustomAction Id="CheckModel" FileRef="Engine" ExeCommand="--check" Execute="deferred" />
     <CustomAction Id="UndoModule" BinaryRef="Setup" ExeCommand="restore" Execute="rollback" Impersonate="no" Return="ignore" />

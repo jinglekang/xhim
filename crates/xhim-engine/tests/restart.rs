@@ -147,6 +147,85 @@ fn install() -> Installation {
     }
 }
 
+fn status(exe: &Path) -> String {
+    // Query the server's state, even if the caller sees a different data directory.
+    let caller = tempfile::tempdir().unwrap();
+    let output = Command::new(exe)
+        .env("LOCALAPPDATA", caller.path())
+        .arg("--status")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    assert!(!caller.path().join("xhim").exists());
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn broken_database_keeps_typing_and_status_available_even_when_logging_fails() {
+    let install = install();
+    let root = install.exe.parent().unwrap().join("xhim");
+    fs::create_dir(&root).unwrap();
+    let db = root.join("user.db");
+    let marker = "sensitive-value";
+    fs::write(&db, marker).unwrap();
+    let logs = root.join("logs");
+    let run = || {
+        let _engine = launch(&install.exe, &install.endpoint);
+        assert_eq!(first(&install.endpoint, "nihc"), "你好");
+        let report = status(&install.exe);
+        assert!(report.contains("数据库已损坏或格式无效"));
+        assert!(report.contains("自定义词和调频已停用"));
+        assert!(!report.contains(marker));
+        assert!(!report.contains(root.to_str().unwrap()));
+        install.endpoint.stop_installed().unwrap();
+        assert_eq!(fs::read_to_string(&db).unwrap(), marker);
+    };
+    run();
+    let log = fs::read_to_string(logs.join("xhim.log")).unwrap();
+    assert!(log.contains("打开 user.db 数据库已损坏或格式无效"));
+    for private in [marker, "nihc", "你好", root.to_str().unwrap()] {
+        assert!(!log.contains(private));
+    }
+    fs::rename(&logs, root.join("saved-logs")).unwrap();
+    fs::write(&logs, "occupied").unwrap();
+    run();
+    assert_eq!(fs::read_to_string(logs).unwrap(), "occupied");
+}
+
+#[test]
+fn setup_waits_for_a_blocked_final_frequency_write() {
+    let install = install();
+    let endpoint = &install.endpoint;
+    let mut engine = launch(&install.exe, endpoint);
+    let file = install.exe.parent().unwrap().join("xhim/user.db");
+    let db = rusqlite::Connection::open(file).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    select_alternative(endpoint, 3, false, true);
+    thread::scope(|scope| {
+        let stop = scope.spawn(|| endpoint.pause_for_setup());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !endpoint.maintenance().unwrap() {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+        // Hold the writer past the worker's short timeout, then allow its final flush.
+        thread::sleep(Duration::from_millis(200));
+        assert!(!stop.is_finished());
+        db.execute_batch("COMMIT").unwrap();
+        stop.join().unwrap().unwrap();
+    });
+    assert!(engine.0.wait().unwrap().success());
+    let uses: i64 = db
+        .query_row(
+            "SELECT uses FROM frequency WHERE code='buzdxm' AND word='不在线'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(uses, 1);
+}
+
 #[test]
 fn replace_engine_in_place_and_reconnect() {
     let install = install();
@@ -155,6 +234,7 @@ fn replace_engine_in_place_and_reconnect() {
     let build = env!("CARGO_BIN_EXE_xhim-engine");
     let endpoint = install.endpoint.clone();
     let mut old = launch(exe, &endpoint);
+    assert!(status(exe).contains("个人词库 user.db 已启用"));
     assert_eq!(first(&endpoint, "ciku"), "词库");
     let personal = Personal::open(&root.join("xhim")).unwrap();
     let original = first(&endpoint, "xkheuurufa");
@@ -197,6 +277,35 @@ fn replace_engine_in_place_and_reconnect() {
     assert_eq!(first(&endpoint, "aidamoxk"), "AI大模型");
 }
 
+fn duplicate_exit(exe: &Path) -> std::process::ExitStatus {
+    let mut other = Process(
+        Command::new(exe)
+            .env("LOCALAPPDATA", exe.parent().unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(6);
+    loop {
+        if let Some(status) = other.0.try_wait().unwrap() {
+            return status;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn occupied_marker_without_a_decoder_is_not_a_successful_launch() {
+    let installation = install();
+    let endpoint = &installation.endpoint;
+    let marker = endpoint.claim_engine().unwrap().unwrap();
+    assert!(!duplicate_exit(&installation.exe).success());
+    assert!(endpoint.connect().is_err());
+    drop(marker);
+    let _engine = launch(&installation.exe, endpoint);
+    assert_eq!(first(endpoint, "nihc"), "你好");
+}
+
 #[test]
 fn activation_login_crash_and_setup_share_one_decoder() {
     let install = install();
@@ -211,21 +320,7 @@ fn activation_login_crash_and_setup_share_one_decoder() {
 
     // A late Windows Run entry must exit before loading the model or resetting
     // the active client. The same holds if Run fires while MSI is replacing it.
-    let late_login = || {
-        let mut other = Process(
-            Command::new(exe)
-                .env("LOCALAPPDATA", exe.parent().unwrap())
-                .spawn()
-                .unwrap(),
-        );
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while other.0.try_wait().unwrap().is_none() {
-            assert!(Instant::now() < deadline);
-            thread::sleep(Duration::from_millis(10));
-        }
-        assert!(other.0.wait().unwrap().success());
-    };
-    late_login();
+    assert!(duplicate_exit(exe).success());
     session.send(&Request::Key(Key::Confirm)).unwrap();
     assert!(matches!(session.receive::<Reply>(None).unwrap(),
         Reply::Commit { text, .. } if text == "你好"));
@@ -240,7 +335,7 @@ fn activation_login_crash_and_setup_share_one_decoder() {
     endpoint.pause_for_setup().unwrap();
     assert!(replacement.0.wait().unwrap().success());
     assert!(endpoint.claim_launch().unwrap().is_none());
-    late_login();
+    assert!(duplicate_exit(exe).success());
     assert!(!endpoint.starting().unwrap());
     assert!(endpoint.connect().is_err());
     endpoint.set_maintenance(false).unwrap();

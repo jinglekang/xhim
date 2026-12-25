@@ -21,14 +21,18 @@ use windows::Win32::{
     },
     UI::WindowsAndMessaging::{GetWindowThreadProcessId, PostMessageW},
 };
-use xhim_core::{ChinesePunctuation, Engine, words::Personal};
+use xhim_core::{
+    ChinesePunctuation, Engine,
+    words::{Personal, PersonalError},
+};
 use xhim_ipc::{
-    ACTION, Connection, Endpoint, Key, Listener, NEXT, PREVIOUS, Preview, Reply, Request, Stop,
+    ACTION, Connection, Endpoint, Key, Listener, NEXT, PREVIOUS, Preview, Reply, Request, Status,
+    Stop,
 };
 
 struct Runtime {
     model: Mutex<Arc<Engine>>,
-    personal: Option<Arc<Personal>>,
+    personal: Result<Arc<Personal>, PersonalError>,
     word_update: Box<dyn Fn(bool) + Send + Sync>,
 }
 
@@ -43,7 +47,7 @@ impl Server {
     pub fn start(
         endpoint: Endpoint,
         model: Arc<Engine>,
-        personal: Option<Arc<Personal>>,
+        personal: Result<Arc<Personal>, PersonalError>,
         word_update: impl Fn(bool) + Send + Sync + 'static,
     ) -> io::Result<Self> {
         let (mut listener, stop) = Listener::bind(endpoint.clone())?;
@@ -96,7 +100,12 @@ impl Server {
         personal: Option<Arc<Personal>>,
         word_update: impl Fn(bool) + Send + Sync + 'static,
     ) -> io::Result<Self> {
-        Self::start(Endpoint::local()?, model, personal, word_update)
+        Self::start(
+            Endpoint::local()?,
+            model,
+            personal.ok_or(PersonalError::DISABLED),
+            word_update,
+        )
     }
 
     pub fn endpoint(&self) -> Endpoint {
@@ -128,6 +137,11 @@ impl Drop for Server {
 impl Runtime {
     fn serve(&self, mut pipe: Connection, stop: Stop, installed: bool) -> io::Result<()> {
         let (context, mut key, target) = match pipe.receive(Some(&stop))? {
+            Request::Status if installed => {
+                return pipe.send(&Status {
+                    personal_error: self.personal.as_ref().err().map(ToString::to_string),
+                });
+            }
             Request::Shutdown if installed => {
                 stop.signal();
                 return Ok(());
@@ -182,14 +196,14 @@ impl Runtime {
                         explicit && input.edit.assembled_word(&model, &input.candidates, &text);
                     let alternative =
                         explicit && input.edit.alternative(&model, &input.candidates, &text);
-                    let learn = self.personal.is_some() && (assembled || alternative);
+                    let learn = self.personal.is_ok() && (assembled || alternative);
                     pipe.send(&Reply::Commit {
                         text: text.clone(),
                         learn,
                     })?;
                     // Only learn after the application accepted the commit.
                     if learn
-                        && let Some(personal) = &self.personal
+                        && let Ok(personal) = &self.personal
                         && matches!(pipe.receive(Some(&stop))?, Request::Learn)
                     {
                         let keys = input.edit.keys().to_owned();
@@ -283,11 +297,13 @@ fn candidate_window(target: isize, client: u32, revision: Rc<Cell<usize>>) -> io
 }
 
 #[test]
-fn shutdown_request_cannot_stop_the_embedded_editor() {
+fn embedded_editor_rejects_installed_engine_control_requests() {
     let server = Server::local(shared_model().unwrap(), None, |_| {}).unwrap();
-    let mut control = server.endpoint().connect().unwrap();
-    control.send(&Request::Shutdown).unwrap();
-    assert!(control.receive::<Reply>(None).is_err());
+    for request in [Request::Shutdown, Request::Status] {
+        let mut control = server.endpoint().connect().unwrap();
+        control.send(&request).unwrap();
+        assert!(control.receive::<Status>(None).is_err());
+    }
     let mut editor = server.endpoint().connect().unwrap();
     editor
         .send(&Request::Begin {

@@ -1,5 +1,7 @@
 //! Local custom words and frequency learning shared by native clients.
 mod database;
+mod error;
+pub use error::PersonalError;
 #[cfg(test)]
 mod tests;
 use crate::{
@@ -18,13 +20,15 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-pub fn user_dir() -> Result<PathBuf> {
+pub fn user_dir() -> Result<PathBuf, PersonalError> {
     let root = PathBuf::from(
         std::env::var_os("LOCALAPPDATA")
             .or_else(|| std::env::var_os("HOME"))
-            .context("无法定位本地数据目录")?,
+            .ok_or(PersonalError::DIRECTORY)?,
     );
-    ensure!(root.is_absolute(), "本地数据目录需要绝对路径");
+    if !root.is_absolute() {
+        return Err(PersonalError::DIRECTORY);
+    }
     Ok(root.join("xhim"))
 }
 
@@ -73,6 +77,9 @@ struct Word {
     learned: bool,
 }
 
+// Includes both the channel and batches held by the SQLite worker.
+const MAX_PENDING_SELECTIONS: usize = 1024;
+
 struct Selection {
     code: String,
     text: String,
@@ -82,7 +89,7 @@ struct Selection {
 
 enum Command {
     Select(Selection),
-    // Both None is a barrier: flush earlier selections and read external edits.
+    // Both None requests a dictionary refresh, even during a frequency retry.
     Edit(Option<Word>, Option<Word>, Sender<Result<bool>>),
 }
 
@@ -93,7 +100,7 @@ struct Index {
 }
 
 /// One worker owns the database connection. Composition threads only take
-/// in-memory snapshots. The last owner drains accepted selections on exit.
+/// in-memory snapshots. The last owner retries outstanding writes once on exit.
 pub struct Personal {
     index: Arc<Index>,
     queue: Option<Sender<Command>>,
@@ -101,13 +108,22 @@ pub struct Personal {
 }
 
 impl Personal {
-    pub fn open(root: &Path) -> Result<Arc<Self>> {
+    pub fn open(root: &Path) -> Result<Arc<Self>, PersonalError> {
+        Self::try_open(root).map_err(|error| {
+            let fault = PersonalError::classify(&error);
+            crate::diagnostics::record(root, "打开 user.db", Some(fault.0));
+            fault
+        })
+    }
+
+    fn try_open(root: &Path) -> Result<Arc<Self>> {
         let index = Arc::new(Index::default());
         let database = Database::open(root, index.clone())?;
         let (tx, rx) = mpsc::channel();
         let worker = thread::Builder::new()
             .name("xhim-personal".into())
-            .spawn(move || database.run(rx))?;
+            .spawn(move || database.run(rx))
+            .map_err(|_| PersonalError("无法启动个人词库工作线程"))?;
         Ok(Arc::new(Self {
             index,
             queue: Some(tx),
@@ -133,6 +149,7 @@ impl Personal {
         rx.recv().context("个人词库不可用")?
     }
 
+    /// Read external word edits. Success does not guarantee frequency durability.
     pub fn refresh(&self) -> Result<Dictionary> {
         self.edit(None, None)?;
         Ok(self.words())
@@ -180,18 +197,29 @@ impl Personal {
         let Some(pair) = Pair::new(code, text) else {
             return;
         };
+        // Reserve space before allocating or changing the local ranking. The worker
+        // takes this same lock after commit, so it cannot acknowledge a send early.
+        let scores = &self.index.scores;
+        let mut counts = scores.counts.write().unwrap();
+        if counts.pending_total >= MAX_PENDING_SELECTIONS {
+            return;
+        }
         let time = now();
-        self.index.scores.record(pair, time);
-        let _ = self
-            .queue
-            .as_ref()
-            .unwrap()
-            .send(Command::Select(Selection {
-                code: code.into(),
-                text: text.into(),
-                pair,
-                time,
-            }));
+        let event = Selection {
+            code: code.into(),
+            text: text.into(),
+            pair,
+            time,
+        };
+        let queue = self.queue.as_ref().unwrap();
+        if queue.send(Command::Select(event)).is_err() {
+            return;
+        }
+        let weight = counts.entries.entry(pair).or_default();
+        *weight = weight.selected(time);
+        *counts.pending.entry(pair).or_default() += 1;
+        counts.pending_total += 1;
+        scores.changed();
     }
 }
 

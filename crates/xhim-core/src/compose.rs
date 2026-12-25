@@ -127,6 +127,7 @@ pub struct Composition {
     suffix_syllables: Vec<Range<usize>>,
     pub prefix_cost: f64,
     personal_prefix: Option<WordPrefix>,
+    promoted_pin: bool,
 }
 
 fn context_tail(prefix: &str, context: &str) -> String {
@@ -255,9 +256,16 @@ impl Composition {
     }
 }
 
+#[derive(Clone)]
+struct Decoded {
+    rows: Arc<[Candidate]>,
+    // A pin equal to the original first choice replaces it without shifting the others.
+    promoted_pin: bool,
+}
+
 #[derive(Default)]
 pub struct Session {
-    cache: HashMap<(String, String, bool), Arc<[Candidate]>>,
+    cache: HashMap<(String, String, bool), Decoded>,
     version: String,
     preferences: crate::frequency::Preferences,
     pins: Arc<BTreeMap<String, String>>,
@@ -387,7 +395,7 @@ impl Session {
                 },
                 options.correct,
             );
-            let rows = self
+            let decoded = self
                 .cache
                 .get(&key)
                 .or_else(|| prev.get(&key))
@@ -401,7 +409,9 @@ impl Session {
                         Some(&self.preferences),
                         (!self.pins.is_empty()).then_some(self.pins.as_ref()),
                     );
+                    let mut promoted_pin = false;
                     if let Some(pin) = self.pins.get(&lower) {
+                        promoted_pin = items.first().is_some_and(|row| &row.text != pin);
                         items.retain(|r| &r.text != pin);
                         items.insert(
                             0,
@@ -418,10 +428,15 @@ impl Session {
                             },
                         );
                     }
-                    items.into()
+                    Decoded {
+                        rows: items.into(),
+                        promoted_pin,
+                    }
                 });
-            self.cache.insert(key, rows.clone());
+            self.cache.insert(key, decoded.clone());
+            let Decoded { rows, promoted_pin } = decoded;
             if Some(i) == active {
+                result.promoted_pin = promoted_pin;
                 before = false;
                 result.active = chunk.range;
                 result.code = s.into();

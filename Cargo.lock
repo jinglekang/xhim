@@ -3296,6 +3296,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "time",
  "windows-sys 0.61.2",
  "xhim-model",
 ]
@@ -3305,6 +3306,7 @@ name = "xhim-engine"
 version = "0.1.1"
 dependencies = [
  "embed-resource",
+ "rusqlite",
  "tempfile",
  "windows",
  "xhim-core",
@@ -3317,6 +3319,7 @@ version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
+ "sha2",
  "windows-sys 0.61.2",
 ]
 

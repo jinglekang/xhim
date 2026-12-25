@@ -1,5 +1,6 @@
 //! Offline decoding for XHIM. Share an Engine, keep one Session per input context.
 mod compose;
+pub mod diagnostics;
 mod frequency;
 mod lexicon;
 mod ranking;

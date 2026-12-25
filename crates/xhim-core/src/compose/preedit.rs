@@ -144,7 +144,7 @@ impl Preedit {
             && result
                 .items
                 .iter()
-                .skip(1)
+                .skip(1 + usize::from(result.promoted_pin))
                 .any(|row| row.kind == "exact" && row.text == text)
             && engine.matches_word(&self.keys, text)
     }
