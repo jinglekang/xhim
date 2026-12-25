@@ -1,6 +1,7 @@
 //! Offline decoding for XHIM. Share an Engine, keep one Session per input context.
 mod compose;
 mod lexicon;
+mod ranking;
 pub mod words;
 use anyhow::{Context, Result, ensure};
 pub use compose::{
@@ -8,6 +9,7 @@ pub use compose::{
 };
 use indexmap::IndexMap;
 use lexicon::Lexicon;
+use ranking::Ranker;
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, fs, path::Path, sync::LazyLock};
@@ -16,7 +18,7 @@ use xhim_model::{Model, Scorer, State};
 pub struct Engine {
     lex: Lexicon,
     lm: Option<Model>,
-    rank: Option<Features>,
+    rank: Option<Ranker>,
     pub fingerprint: String,
 }
 
@@ -70,109 +72,6 @@ struct Route {
     state: State,
     lm: f64,
     lex: f64,
-}
-
-fn is_full_chinese(row: &Candidate, len: usize) -> bool {
-    row.kind == "exact" && row.syllables.len() * 2 == len
-}
-
-fn best_chinese(rows: &[Candidate], len: usize) -> Option<&Candidate> {
-    rows.iter()
-        .min_by(|a, b| a.cost.total_cmp(&b.cost))
-        .filter(|first| is_full_chinese(first, len))
-}
-
-// Both spans must be plausible. A strong first word cannot lend all of its
-// evidence to an arbitrary ending. Compare this split with the whole word
-// as alternatives, never summing their overlapping evidence.
-fn pair_evidence(lm: &Model, raw: &str, text: &str) -> Option<f64> {
-    let mut positions = text.char_indices().rev();
-    let (mid, _) = positions.nth(1)?;
-    let (start, _) = positions.nth(1)?;
-    let (a, b) = raw[raw.len() - 8..].split_at(4);
-    let left = lm.word_score(a, &text[start..mid])?;
-    let right = lm.word_score(b, &text[mid..])?;
-    let weaker = left.min(right);
-    if weaker < 6. {
-        return None;
-    }
-    // Do not split a stronger word across the proposed boundary.
-    let (i, _) = text[start..].char_indices().nth(1)?;
-    let (j, _) = text[mid..].char_indices().nth(1)?;
-    let cross = lm.word_score(
-        &raw[raw.len() - 6..raw.len() - 2],
-        &text[start + i..mid + j],
-    )?;
-    (cross < weaker).then(|| (weaker - 3.).min(5.))
-}
-
-fn rerank_chinese(lm: &Model, raw: &str, context: &str, rows: &mut [Candidate], unsegmented: bool) {
-    let score_whole = raw.len() <= 8 && (unsegmented || raw.len() == 4);
-    let whole_bonus = |row: &Candidate| {
-        if !score_whole {
-            return 0.;
-        }
-        let floor = if unsegmented { 4. } else { 8. };
-        (lm.word_score(raw, &row.text).unwrap_or_default() - floor).clamp(0., 8.)
-    };
-    if score_whole {
-        for row in rows.iter_mut().filter(|r| is_full_chinese(r, raw.len())) {
-            row.cost -= whole_bonus(row);
-        }
-    }
-    let Some(first) = best_chinese(rows, raw.len()) else {
-        return;
-    };
-    // Keep recognized longer words intact, including names and idioms.
-    if raw.len() > 4 && lm.word_score(raw, &first.text).is_some_and(|s| s >= 6.) {
-        return;
-    }
-    let split_tail = raw.len() >= 8 && first.parts.iter().rev().take(2).all(|p| p.len() == 2);
-    if raw.len() == 4 {
-        if !context.is_empty() {
-            rerank_homophones(lm, raw, context, rows);
-        }
-        return;
-    }
-    // A local match at the end is weak evidence for a low-ranked sentence.
-    // Restrict suffix scoring to the strongest complete paths.
-    const RERANK_LIMIT: usize = 5;
-    rows.sort_by(|a, b| a.cost.total_cmp(&b.cost));
-    let n = rows.len().min(RERANK_LIMIT);
-    let rows = &mut rows[..n];
-    if split_tail {
-        for row in rows.iter_mut().filter(|r| is_full_chinese(r, raw.len())) {
-            if let Some(phrase) = pair_evidence(lm, raw, &row.text) {
-                row.cost -= (phrase - whole_bonus(row)).max(0.);
-            }
-        }
-    }
-    rerank_homophones(lm, raw, context, rows);
-}
-
-fn rerank_homophones(lm: &Model, raw: &str, context: &str, rows: &mut [Candidate]) {
-    let Some(first) = best_chinese(rows, raw.len()) else {
-        return;
-    };
-    let Some((mid, _)) = first.text.char_indices().rev().nth(1) else {
-        return;
-    };
-    let (prefix, ending) = first.text.split_at(mid);
-    let scores = lm.homophone_scores(&raw[raw.len() - 4..], context, prefix);
-    let score = |text: &str| scores.iter().find(|(w, _)| *w == text).map(|(_, v)| *v);
-    let Some(reference) = score(ending) else {
-        return;
-    };
-    // Conditional logits are comparable only for identical left contexts.
-    let prefix = prefix.to_owned();
-    for row in rows {
-        if is_full_chinese(row, raw.len())
-            && let Some(tail) = row.text.strip_prefix(&prefix)
-            && let Some(logit) = score(tail)
-        {
-            row.cost -= (logit - reference).clamp(0., 8.);
-        }
-    }
 }
 
 const BEAM: usize = 8;
@@ -234,7 +133,10 @@ impl Engine {
         };
         let lex = Lexicon::read(&read("lexicon.json")?)?;
         let rank = if mode == Mode::Ranked {
-            Some(serde_json::from_slice(&read("rank.json")?)?)
+            Some(
+                Ranker::read(&read("rank.json")?)
+                    .context("rank.json 无效，请使用与当前程序配套的排序模型")?,
+            )
         } else {
             None
         };
@@ -427,6 +329,14 @@ impl Engine {
             if grid[i].is_empty() {
                 continue;
             }
+            if i == 6
+                && n.is_multiple_of(2)
+                && raw.bytes().all(|b| b.is_ascii_lowercase())
+                && self.rank.is_some()
+                && let Some(lm) = &self.lm
+            {
+                ranking::retain_prefix(lm, &raw[..i], &mut grid[i]);
+            }
             let prev = shortlist(std::mem::take(&mut grid[i]), BEAM, two_syllables && i == 2);
             let saved = terms[i]
                 .take()
@@ -497,12 +407,12 @@ impl Engine {
         let mut rows = Vec::new();
         for mut r in pool {
             if r.row.kind == "exact"
-                && let Some((weights, lm)) = rank
+                && let Some((ranker, lm)) = rank
             {
                 let pred: f64 = self
                     .features(&r, lm)
                     .iter()
-                    .zip(weights)
+                    .zip(&ranker.weights)
                     .map(|(x, w)| x * w)
                     .sum();
                 r.row.cost = pred + *offset.get_or_insert(r.row.cost - pred);
@@ -527,13 +437,8 @@ impl Engine {
         if raw == k {
             self.restore_case(&mut rows, context);
         }
-        if let Some((_, lm)) = rank
-            && raw.len() >= 4
-            && raw.len().is_multiple_of(2)
-            && let Some(first) = best_chinese(&rows, raw.len())
-        {
-            let unsegmented = first.parts.len() == first.syllables.len();
-            rerank_chinese(lm, raw, context, &mut rows, unsegmented);
+        if let Some((ranker, lm)) = rank {
+            ranker.rerank(lm, raw, context, &mut rows);
         }
         for r in &mut rows {
             if Some(&r.text) == preferred && r.kind == "exact" {

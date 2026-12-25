@@ -50,6 +50,61 @@ fn ranked_words_reach_the_first_slot_and_commit_while_typing() {
 }
 
 #[test]
+fn continuing_and_erasing_a_clause_reconsiders_the_last_syllable() {
+    let engine = shared_model().unwrap();
+    let mut input = type_keys(&engine, "uiuiba");
+    assert_eq!(input.choice_text(0), Some("试试吧"));
+    assert_eq!(input.choice_text(1), Some("试试把"));
+
+    let continuation = "ufmenagold";
+    for ch in continuation.chars() {
+        assert!(matches!(
+            input.apply(Key::Type(ch), &engine),
+            Outcome::Preview
+        ));
+    }
+    assert_eq!(input.choice_text(0), Some("试试把什么拿过来"));
+    for _ in continuation.chars() {
+        assert!(matches!(
+            input.apply(Key::Erase(true), &engine),
+            Outcome::Preview
+        ));
+    }
+    assert_eq!(input.choice_text(0), Some("试试吧"));
+    assert!(matches!(input.apply(Key::Confirm, &engine), Outcome::Commit(s) if s == "试试吧"));
+}
+
+#[test]
+fn particles_and_long_words_preserve_real_homophones() {
+    let engine = shared_model().unwrap();
+    for (keys, goal) in [
+        ("nihcya", "你好呀"),
+        ("keyiya", "可以呀"),
+        ("uiuiya", "试试呀"),
+        ("vfdema", "真的吗"),
+        ("niuone", "你说呢"),
+        ("keyiaa", "可以啊"),
+        ("zdjmla", "再见啦"),
+        ("zfmela", "怎么啦"),
+        ("yuqici", "语气词"),
+        ("yuqiciyznaxp", "语气词有哪些"),
+        ("yuqiciuiufme", "语气词是什么"),
+        ("baufmenagold", "把什么拿过来"),
+        ("uiuibamfgruh", "试试把门关上"),
+        ("yiba", "一把"),
+        ("xxba", "下巴"),
+        ("hcma", "号码"),
+        ("rfvgma", "认证码"),
+        ("icuiksvi", "超时控制"),
+        ("uuziuivs", "数字时钟"),
+    ] {
+        let mut input = type_keys(&engine, keys);
+        assert_eq!(input.choice_text(0), Some(goal), "{keys}");
+        assert!(matches!(input.apply(Key::Confirm, &engine), Outcome::Commit(s) if s == goal));
+    }
+}
+
+#[test]
 fn short_words_and_prefixes_are_ranked_before_paging() {
     let engine = shared_model().unwrap();
     let mut input = type_keys(&engine, "ciku");

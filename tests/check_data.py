@@ -10,6 +10,24 @@ from contexts import CASES, EVAL, TRAIN, MIN_SUPPORT, readings
 from flypy import encode,syllable
 from adapt_terms import dictionary_examples, examples
 from prepare import document_split
+from rank import ending_scores
+
+
+def check_endings():
+    assert ending_scores([]) == {}
+    # Discard initials, isolated letters, sparse endings and ordinary
+    # characters that occur at many interior positions too.
+    assert not ending_scores(["快走啦"] * 23 + ["啦"] * 100)
+    assert "啦" not in ending_scores(["大家啦"] * 24 + ["快啦走"] * 5)
+    sample = ["试试吧"] * 24 + ["呀呀"] * 23 + ["呀呀X"] * 20
+    sample += ["哦一起走"] * 50 + ["把它拿过来"] * 50
+    scores = ending_scores(sample)
+    assert 0 < scores["吧"] <= 5
+    assert not {"把", "试", "呀", "哦", "X"} & scores.keys()
+
+
+check_endings()
+
 for py,key in {"a":"aa","ang":"ah","an":"an","er":"er","eng":"eg","ai":"ai","e":"ee","xiao":"xn",
                "shi":"ui","shuang":"ul","liu":"lq","xiong":"xs","nv":"nv","lüe":"lt","zhui":"vv",
                "chong":"is","xue":"xt","qiu":"qq","cuo":"co","cou":"cz"}.items():

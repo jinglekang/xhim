@@ -1,6 +1,6 @@
 """Train a small listwise reranker against alternatives actually returned by the decoder."""
-import json,random,re,subprocess
-import torch
+import argparse, json, math, random, re, subprocess
+from collections import Counter
 from flypy import encode
 from paths import MODEL, PROCESSED as DATA, REPORTS, ROOT
 
@@ -24,7 +24,38 @@ def keys():
     (DATA/"pairs.json").write_text(json.dumps(pairs,ensure_ascii=False),encoding="utf8")
     subprocess.run(["cargo","xhim","features"],cwd=ROOT,check=True)
     return len(pairs)
-if __name__=="__main__":
+
+def ending_scores(lines):
+    """Log odds of a clause ending, relative to an ordinary Han position."""
+    totals, ends = Counter(), Counter()
+    for line in lines:
+        text = line.strip().replace(" ", "")
+        if len(text) < 2:
+            continue
+        # Exclude isolated characters and initials. The decoder uses this
+        # evidence only for a final syllable following Chinese text.
+        totals.update(ch for ch in text[1:] if "一" <= ch <= "鿿")
+        if "一" <= text[-1] <= "鿿":
+            ends[text[-1]] += 1
+    prior = math.log((ends.total()+1) / (totals.total()-ends.total()+1))
+    result = {}
+    for ch, n in totals.items():
+        if n >= 24 and ends[ch] >= .9*n:
+            odds = math.log((ends[ch]+1) / (n-ends[ch]+1))
+            result[ch] = round(min(5., max(0., odds-prior)), 6)
+    return result
+
+
+def export_rank(weights):
+    if len(weights) != 10 or not all(math.isfinite(x) for x in weights):
+        raise ValueError("Expected ten finite ranking weights")
+    with (DATA/"talk.txt").open(encoding="utf8") as lines:
+        rank = {"weights": weights, "endings": ending_scores(lines)}
+    (MODEL/"rank.json").write_text(json.dumps(rank, ensure_ascii=False, allow_nan=False)+"\n", encoding="utf8")
+
+
+def train():
+    import torch
     n=keys()
     rows=json.loads((DATA/"features.json").read_text())
     torch.set_num_threads(4)
@@ -48,7 +79,18 @@ if __name__=="__main__":
             w[0].clamp_(.25,1.5)
             w[1].clamp_(.08,.65)
     weights=[round(t,6) for t in w.tolist()]
-    (MODEL/"rank.json").write_text(json.dumps(weights,allow_nan=False)+"\n",encoding="utf8")
     info={"samples":n,"rankable":len(rows),"loss_with_penalty":round(loss.item(),6),"weights":weights}
     (REPORTS/"rank.json").write_text(json.dumps(info,indent=2),encoding="utf8")
     print(info)
+    return weights
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--export-only", action="store_true",
+                        help="Reuse fitted coefficients from data/reports/rank.json and recompute clause endings")
+    if parser.parse_args().export_only:
+        weights = json.loads((REPORTS/"rank.json").read_text(encoding="utf8"))["weights"]
+    else:
+        weights = train()
+    export_rank(weights)

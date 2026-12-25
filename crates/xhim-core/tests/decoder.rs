@@ -31,6 +31,29 @@ fn changing_context_reorders_the_same_keys_without_overriding_personal_words() {
 }
 
 #[test]
+fn final_particles_use_only_the_current_clause_and_respect_personal_entries() {
+    let mut session = Session::default();
+    for (before, expected) in [
+        ("", "把"),
+        ("试试", "吧"),
+        ("试试。", "把"),
+        ("我们", "把"),
+        ("试试", "吧"),
+    ] {
+        assert_eq!(
+            session.compose(&ENGINE, "ba", before, false).text(0),
+            expected,
+            "{before}"
+        );
+    }
+    session.set_dictionary([("uiuiba".into(), "试试把".into())]);
+    assert_eq!(
+        session.compose(&ENGINE, "uiuiba", "", false).text(0),
+        "试试把"
+    );
+}
+
+#[test]
 fn chinese_punctuation_and_quotes_follow_the_current_document() {
     use xhim_core::ChinesePunctuation;
     let mut marks = ChinesePunctuation::default();

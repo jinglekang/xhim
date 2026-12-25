@@ -44,5 +44,20 @@
     "correct": true,
     "steps": [{"keys":"nihv"},{"pick":"你好"},{"keys":",aidamoxk!"}],
     "expected": "你好，AI大模型！"
+  },
+  {
+    "name": "句末语气词遇到标点",
+    "steps": [{"keys":"uiuiba"},{"keys":","},{"keys":"nihcya!"}],
+    "expected": "试试吧，你好呀！"
+  },
+  {
+    "name": "句尾继续输入改为动词",
+    "steps": [{"keys":"uiuiba"},{"keys":"ufme"},{"keys":"nagold"}],
+    "expected": "试试把什么拿过来"
+  },
+  {
+    "name": "回删恢复语气词",
+    "steps": [{"keys":"uiuibaufme"},"backspace","backspace","backspace","backspace"],
+    "expected": "试试吧"
   }
 ]

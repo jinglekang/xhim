@@ -58,7 +58,7 @@ python -m venv .venv
 
 训练脚本在基础训练完成后调用一次 [export.py](../training/export.py)，用量化后的模型采集排序器训练候选。术语补训后再次导出，得到最终的部署权重。中间检查点只写入本机训练目录。
 
-已有 同一轮训练的 `lm.pt`、`words.pt` 和 `context.pt` 三份检查点 时，可在安装了训练依赖的环境中重新导出部署权重。这一步不读取原始语料，也不修改词典或排序器。
+已有同一轮训练的 `lm.pt`、`words.pt` 和 `context.pt` 三份检查点时，可在安装了训练依赖的环境中重新导出部署权重。这一步不读取原始语料，也不修改词典或排序器。
 
 ```powershell
 .\.venv\Scripts\python.exe training/export.py
@@ -68,7 +68,17 @@ python -m venv .venv
 |---|---|---|
 |`model/lm.int8.safetensors`|[export.py](../training/export.py)|语言模型、组词和同音词打分权重，约 25.7 MB|
 |`model/lexicon.json`|[lexicon.py](../training/lexicon.py)|双拼索引 `cn`、英文词表 `en`、术语列表 `pinned`、备选写法 `variants` 和上下文提示 `caseHints`|
-|`model/rank.json`|[rank.py](../training/rank.py)|按 [解码器](../crates/xhim-core/src/lib.rs) 特征顺序排列的 10 个系数|
+|`model/rank.json`|[rank.py](../training/rank.py)|`weights` 为 [解码器](../crates/xhim-core/src/lib.rs) 的 10 个排序系数，`endings` 为句末单字的权重表|
+
+若已保留同一轮的 `data/reports/rank.json` 与 `data/processed/talk.txt`，可复用拟合好的系数，只重算句末统计并导出 `model/rank.json`。缺少系数时按完整训练流程执行。更新程序时需一同更新排序文件。
+
+```powershell
+.\.venv\Scripts\python.exe training/rank.py --export-only
+```
+
+[排序器](../crates/xhim-core/src/ranking.rs)把当前分句末尾视为可能的句尾。训练时只统计普通话训练片段中的非首位汉字，要求出现至少 24 次且至少 90% 位于末尾。以加一平滑后的句末对数几率减去全体汉字的对应值，权重限制在 0 到 5。当前语料选出了「啊、吗、吧、哦、呢、啦、呀、喔」。运行时只给一条受支持的完整中文路径加分，且最多领先原首选 1 个代价单位。已识别的强整词和单独输入的无上文单字保持原排序。续打从原始按键重新计算，搜索过程不累积句末分。
+
+三音节整词与「一字加二字」「二字加一字」竞争时，结合词典路径与组词模型评分。在长串搜索中，首个三字词获得的补偿最多抵消它与当前最佳前缀的差距。整句重排保留已有的词边界，切分相同的前五条路径可用句中二字词的成词证据打破接近的分数。
 
 [加载器](../crates/xhim-model/src/lib.rs) 读取型号为 `xhim-neural-5gram-v3` 的 SafeTensors。元数据 `vocab` 按 ID 顺序存储词表，前四项固定为 `<s>`、`<unk>`、`<en>`、`<num>`。元数据 `logz` 保存自归一化常量，`quantization` 为 `symmetric-int8-per-row`。更新时保持程序与模型版本一致。
 
