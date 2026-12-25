@@ -11,6 +11,8 @@ pub enum Key {
     Type(char),
     Punctuation(char),
     Pick(usize),
+    Confirm,
+    Step(bool),
     Page(bool),
     Move(usize, bool),
     Erase(bool),
@@ -23,6 +25,8 @@ pub enum Key {
 
 #[derive(Serialize, Deserialize)]
 pub enum Request {
+    /// A separate control connection to the installed engine, never a composition.
+    Shutdown,
     Begin {
         context: String,
         key: Key,

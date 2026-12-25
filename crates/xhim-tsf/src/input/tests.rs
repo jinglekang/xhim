@@ -8,11 +8,11 @@ fn pass_through_and_number_row() {
         ..plain()
     };
     for vk in [
-        VK_1, VK_ESCAPE, VK_BACK, VK_SPACE, VK_F2, VK_F3, VK_DECIMAL, VK_HOME,
+        VK_1, VK_ESCAPE, VK_BACK, VK_SPACE, VK_F2, VK_F3, VK_DECIMAL, VK_HOME, VK_UP, VK_DOWN,
     ] {
         assert_eq!(key(vk, plain(), None), None);
     }
-    for vk in [VK_A, VK_C, VK_V, VK_TAB, VK_LEFT, VK_DELETE] {
+    for vk in [VK_A, VK_C, VK_V, VK_TAB, VK_LEFT, VK_UP, VK_DOWN, VK_DELETE] {
         assert_eq!(
             key(
                 vk,
@@ -49,6 +49,14 @@ fn pass_through_and_number_row() {
     );
     assert_eq!(key(VK_A, shift(), None), Some(Key::Type('A')));
     assert_eq!(key(VK_1, shift(), Some(false)), Some(Key::Type('!')));
+    for (vk, next) in [(VK_UP, false), (VK_DOWN, true)] {
+        assert_eq!(key(vk, plain(), Some(false)), Some(Key::Step(next)));
+        assert_eq!(key(vk, plain(), Some(true)), Some(Key::Step(next)));
+        assert_eq!(key(vk, shift(), Some(false)), None);
+        assert_eq!(translate(vk.0 as usize, plain(), false, Some(false)), None);
+    }
+    assert_eq!(key(VK_SPACE, plain(), Some(false)), Some(Key::Confirm));
+    assert_eq!(key(VK_1, plain(), Some(false)), Some(Key::Pick(0)));
     assert_eq!(key(VK_5, plain(), Some(false)), Some(Key::Pick(4)));
     assert_eq!(key(VK_NUMPAD1, plain(), Some(false)), Some(Key::Type('1')));
     assert_eq!(key(VK_OEM_2, shift(), Some(false)), Some(Key::Type('?')));

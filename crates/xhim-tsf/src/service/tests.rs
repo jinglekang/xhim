@@ -12,6 +12,9 @@ struct Document {
     selection: Cell<TS_SELECTION_ACP>,
     sink: RefCell<Option<ITextStoreACPSink>>,
     readonly: Cell<bool>,
+    hwnd: Cell<HWND>,
+    glyph: Cell<Option<RECT>>,
+    field: Cell<Option<RECT>>,
 }
 
 impl Document {
@@ -176,13 +179,30 @@ impl ITextStoreACP_Impl for Store_Impl {
         Ok(1)
     }
     fn GetWnd(&self, _: u32) -> Result<HWND> {
-        Ok(HWND::default())
+        Ok(self.0.hwnd.get())
     }
-    fn GetTextExt(&self, _: u32, _: i32, _: i32, _: *mut RECT, _: *mut BOOL) -> Result<()> {
-        Err(TS_E_NOLAYOUT.into())
+    fn GetTextExt(
+        &self,
+        _: u32,
+        start: i32,
+        end: i32,
+        rect: *mut RECT,
+        clipped: *mut BOOL,
+    ) -> Result<()> {
+        let glyph = self
+            .0
+            .glyph
+            .get()
+            .filter(|_| end - start == 1)
+            .ok_or(TS_E_NOLAYOUT)?;
+        unsafe {
+            *rect = glyph;
+            *clipped = false.into();
+        }
+        Ok(())
     }
     fn GetScreenExt(&self, _: u32) -> Result<RECT> {
-        Err(TS_E_NOLAYOUT.into())
+        self.0.field.get().ok_or_else(|| TS_E_NOLAYOUT.into())
     }
     fn GetACPFromPoint(&self, _: u32, _: *const POINT, _: u32) -> Result<i32> {
         Err(E_NOTIMPL.into())
@@ -270,6 +290,25 @@ thread_local! {
 
 #[test]
 fn windows_tsf_composition_and_focus() -> Result<()> {
+    use windows::{Win32::System::StationsAndDesktops::*, core::HSTRING};
+    // Give the hidden input child real focus without touching the user's desktop.
+    let name = HSTRING::from(format!("XHIM.Tsf.{}", std::process::id()));
+    let access = DESKTOP_CREATEWINDOW.0
+        | DESKTOP_CREATEMENU.0
+        | DESKTOP_READOBJECTS.0
+        | DESKTOP_WRITEOBJECTS.0;
+    let desktop = unsafe { CreateDesktopW(&name, None, None, Default::default(), access, None)? };
+    let handle = desktop.0 as isize;
+    let result = std::thread::spawn(move || {
+        unsafe { SetThreadDesktop(HDESK(handle as _))? };
+        exercise_tsf()
+    })
+    .join();
+    unsafe { CloseDesktop(desktop)? };
+    result.unwrap()
+}
+
+fn exercise_tsf() -> Result<()> {
     let engine = Arc::new(
         xhim_core::Engine::load(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../model"),
@@ -426,6 +465,36 @@ fn windows_tsf_composition_and_focus() -> Result<()> {
             type_letters("uurufa")?;
             assert_eq!(data.text(), "uu'ru'fa");
             assert_eq!(data.selection.get().acpStart, 8);
+            // No HWND or native caret. First only the search field is laid out,
+            // then only nonempty ranges have coordinates on the second monitor.
+            let context = ctx.clone();
+            let store = data.clone();
+            edit::request(&ctx, tid, TF_ES_SYNC | TF_ES_READ, move |ec| {
+                let end = context.GetEnd(ec)?;
+                store.field.set(Some(RECT {
+                    left: -600,
+                    right: -200,
+                    top: 55,
+                    bottom: 115,
+                }));
+                let anchor = caret::locate(&context, ec, &end).ok_or(E_FAIL)?;
+                assert!(anchor.approximate);
+                assert_eq!((anchor.rect.left, anchor.rect.top), (-600, 55));
+                store.glyph.set(Some(RECT {
+                    left: -443,
+                    right: -432,
+                    top: 61,
+                    bottom: 80,
+                }));
+                let anchor = caret::locate(&context, ec, &end).ok_or(E_FAIL)?;
+                assert!(!anchor.approximate);
+                assert_eq!((anchor.rect.left, anchor.rect.bottom), (-432, 80));
+                assert!(end.IsEmpty(ec)?.as_bool());
+                store.field.set(None);
+                store.glyph.set(None);
+                Ok(())
+            })?;
+            assert_eq!(data.selection.get().acpStart, 8);
             press(VK_LEFT)?;
             assert_eq!(data.selection.get().acpStart, 7);
             press(VK_LEFT)?;
@@ -568,6 +637,7 @@ fn windows_tsf_composition_and_focus() -> Result<()> {
             sink.OnStatusChange(TS_SD_READONLY)?;
             assert!(!accepts(&ctx3, VK_A)?);
             assert!(!accepts(&ctx3, VK_OEM_COMMA)?);
+            exercise_hidden_site(&mgr, tid, press)?;
             mgr.SetFocus(None)?;
             doc3.Pop(TF_POPF_ALL)?;
             doc2.Pop(TF_POPF_ALL)?;
@@ -586,4 +656,132 @@ fn windows_tsf_composition_and_focus() -> Result<()> {
         assert_eq!(crate::DllCanUnloadNow(), S_OK);
     }
     Ok(())
+}
+
+// Explorer's XAML search box focuses an invisible, zero-size child.
+fn exercise_hidden_site(
+    mgr: &ITfThreadMgr,
+    tid: u32,
+    press: impl Fn(windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) -> Result<()>,
+) -> Result<()> {
+    use windows::{
+        Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        core::w,
+    };
+    unsafe {
+        let frame = CreateWindowExW(
+            Default::default(),
+            w!("STATIC"),
+            None,
+            WS_POPUP | WS_VISIBLE,
+            10,
+            10,
+            800,
+            420,
+            None,
+            None,
+            None,
+            None,
+        )?;
+        let site = CreateWindowExW(
+            Default::default(),
+            w!("STATIC"),
+            None,
+            WS_CHILD,
+            0,
+            0,
+            0,
+            0,
+            Some(frame),
+            None,
+            None,
+            None,
+        )?;
+        let _ = SetFocus(Some(site));
+        assert_eq!(GetFocus(), site);
+        assert!(!IsWindowVisible(site).as_bool());
+        let (data, doc, ctx) = test_document(mgr, tid)?;
+        data.hwnd.set(site);
+        data.field.set(Some(RECT {
+            left: 310,
+            top: 50,
+            right: 570,
+            bottom: 82,
+        }));
+        let type_hello = || -> Result<()> {
+            for key in [VK_N, VK_I, VK_H, VK_C] {
+                press(key)?;
+            }
+            Ok(())
+        };
+        type_hello()?;
+        assert_eq!(data.text(), "ni'hc");
+        let wait_popup = |left: i32| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            let mut rect = RECT::default();
+            loop {
+                if let Ok(hwnd) = FindWindowW(None, w!("行鹤候选"))
+                    && IsWindowVisible(hwnd).as_bool()
+                    && GetWindowRect(hwnd, &mut rect).is_ok()
+                    && rect.left == left
+                    && (70..110).contains(&rect.top)
+                {
+                    return;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "expected popup at {left}, got {rect:?}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        wait_popup(310);
+        data.glyph.set(Some(RECT {
+            left: 347,
+            top: 55,
+            right: 356,
+            bottom: 75,
+        }));
+        press(VK_LEFT)?;
+        wait_popup(356);
+        assert_eq!(GetFocus(), site);
+        press(VK_ESCAPE)?;
+        assert_eq!(data.text(), "");
+        // A windowless TSF view can report no HWND at all.
+        data.hwnd.set(HWND::default());
+        type_hello()?;
+        wait_popup(356);
+        press(VK_DOWN)?;
+        press(VK_UP)?;
+        assert_eq!(data.text(), "ni'hc");
+        press(VK_SPACE)?;
+        assert_eq!(data.text(), "你好");
+
+        // Never anchor a hidden document to a different focused window.
+        let foreign = CreateWindowExW(
+            Default::default(),
+            w!("STATIC"),
+            None,
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            None,
+            None,
+        )?;
+        data.hwnd.set(foreign);
+        let context = ctx.clone();
+        edit::request(&ctx, tid, TF_ES_SYNC | TF_ES_READ, move |ec| {
+            assert!(caret::locate(&context, ec, &context.GetEnd(ec)?).is_none());
+            Ok(())
+        })?;
+        mgr.SetFocus(None)?;
+        doc.Pop(TF_POPF_ALL)?;
+        DestroyWindow(foreign)?;
+        DestroyWindow(frame)?;
+        Ok(())
+    }
 }

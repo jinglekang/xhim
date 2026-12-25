@@ -112,16 +112,28 @@ fn exercise(frame: HWND) -> Result<()> {
     drain()?;
     assert_eq!(unsafe { GetFocus() }, edit);
     type_keys("ciku")?;
-    // The engine window runs on another thread. Click its first row and pump
-    // the editor until the posted action commits on the original TSF thread.
+    // An earlier keystroke may already have shown the panel. Wait for it to
+    // reach the final caret before clicking, or the revision guard rejects it.
+    assert_eq!(text(edit), "ci'ku");
+    let mut caret = POINT::default();
+    unsafe {
+        GetCaretPos(&mut caret)?;
+        ClientToScreen(edit, &mut caret).ok()?;
+    }
+    let mut bounds = RECT::default();
     let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
     let popup = loop {
         if let Ok(hwnd) = unsafe { FindWindowW(None, w!("行鹤候选")) }
             && unsafe { IsWindowVisible(hwnd) }.as_bool()
+            && unsafe { GetWindowRect(hwnd, &mut bounds) }.is_ok()
+            && bounds.left.abs_diff(caret.x) <= 2
         {
             break hwnd;
         }
-        assert!(std::time::Instant::now() < until, "missing engine popup");
+        assert!(
+            std::time::Instant::now() < until,
+            "popup {bounds:?} did not reach {caret:?}"
+        );
         drain()?;
         thread::sleep(std::time::Duration::from_millis(1));
     };
@@ -145,6 +157,13 @@ fn exercise(frame: HWND) -> Result<()> {
     unsafe {
         SetWindowTextW(edit, w!(""))?;
     }
+    type_keys("ciku")?;
+    tap(VK_DOWN)?;
+    assert_eq!(text(edit), "ci'ku");
+    tap(VK_SPACE)?;
+    assert_eq!(text(edit), "词ku");
+    tap(VK_ESCAPE)?;
+    assert_eq!(text(edit), "");
     let (first, last) = spelling_keys("xkhe", "行", "鹤");
     type_keys("xkhe")?;
     tap(first)?;
@@ -157,8 +176,12 @@ fn exercise(frame: HWND) -> Result<()> {
     assert!(changes.try_recv().is_err());
     assert!(!file.exists());
     type_keys("xkhe")?;
-    tap(first)?;
-    tap(last)?;
+    for choice in [first, last] {
+        for _ in VK_1.0..choice.0 {
+            tap(VK_DOWN)?;
+        }
+        tap(VK_SPACE)?;
+    }
     assert_eq!(text(edit), "行鹤");
     assert_eq!(changes.try_recv(), Ok(true));
     let saved = xhim_core::words::Dictionary::load(&file).unwrap();

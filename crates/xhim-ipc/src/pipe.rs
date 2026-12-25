@@ -116,7 +116,7 @@ impl Endpoint {
     }
 
     // Never send keys or context to an arbitrary process that claimed the pipe name.
-    fn verify(&self, pipe: HANDLE) -> Result<()> {
+    fn verify(&self, pipe: HANDLE, access: PROCESS_ACCESS_RIGHTS) -> Result<Option<OwnedHandle>> {
         unsafe {
             let mut pid = 0;
             let mut session = 0;
@@ -126,7 +126,11 @@ impl Endpoint {
                 return Err(ErrorKind::PermissionDenied.into());
             }
             if let Some(path) = &self.executable {
-                let process = owned(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid))?;
+                let process = owned(OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | access,
+                    0,
+                    pid,
+                ))?;
                 let mut buf = vec![0; 32768];
                 let mut len = buf.len() as u32;
                 check(QueryFullProcessImageNameW(
@@ -141,14 +145,45 @@ impl Endpoint {
                 {
                     return Err(ErrorKind::PermissionDenied.into());
                 }
+                return Ok(Some(process));
             } else if pid != std::process::id() {
                 return Err(ErrorKind::PermissionDenied.into());
             }
         }
-        Ok(())
+        Ok(None)
     }
 
-    pub fn connect(&self) -> Result<Connection> {
+    pub fn is_installed(&self) -> bool {
+        self.executable.is_some()
+    }
+
+    /// Only the installed engine that owns this user's verified pipe may be stopped.
+    /// Never search for processes by executable name or target a local editor.
+    pub fn stop_installed(&self) -> Result<()> {
+        if self.executable.as_deref().and_then(|p| p.file_name())
+            != Some("xhim-engine.exe".as_ref())
+        {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        let pipe = match self.open_pipe() {
+            Ok(pipe) => pipe,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let process = self
+            .verify(pipe.as_raw_handle(), PROCESS_SYNCHRONIZE)?
+            .ok_or(ErrorKind::PermissionDenied)?;
+        // Keep the client open until the server has consumed the first message.
+        let mut control = Connection::new(pipe)?;
+        control.send(&crate::Request::Shutdown)?;
+        match unsafe { WaitForSingleObject(process.as_raw_handle(), 5000) } {
+            WAIT_OBJECT_0 => Ok(()),
+            WAIT_TIMEOUT => Err(ErrorKind::TimedOut.into()),
+            _ => Err(Error::last_os_error()),
+        }
+    }
+
+    fn open_pipe(&self) -> Result<OwnedHandle> {
         unsafe {
             let open = || {
                 owned(CreateFileW(
@@ -161,14 +196,20 @@ impl Endpoint {
                     null_mut(),
                 ))
             };
-            let pipe = match open() {
+            match open() {
                 Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
                     check(WaitNamedPipeW(self.name.as_ptr(), 20))?;
-                    open()?
+                    open()
                 }
-                result => result?,
-            };
-            self.verify(pipe.as_raw_handle())?;
+                result => result,
+            }
+        }
+    }
+
+    pub fn connect(&self) -> Result<Connection> {
+        let pipe = self.open_pipe()?;
+        self.verify(pipe.as_raw_handle(), 0)?;
+        unsafe {
             check(SetNamedPipeHandleState(
                 pipe.as_raw_handle(),
                 &PIPE_READMODE_MESSAGE,
@@ -336,8 +377,11 @@ impl Connection {
                         check(GetOverlappedResult(pipe, op, &mut transferred, 0))?;
                         return Ok(transferred);
                     }
-                    if result != WAIT_OBJECT_0 + 2 {
+                    if result == WAIT_OBJECT_0 + 1 {
                         break Error::from(ErrorKind::Interrupted);
+                    }
+                    if result != WAIT_OBJECT_0 + 2 {
+                        break Error::last_os_error();
                     }
                     let mut msg = MSG::default();
                     while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
@@ -436,9 +480,35 @@ mod tests {
     fn a_different_executable_cannot_receive_the_composition() {
         let exe = std::env::current_exe()
             .unwrap()
-            .with_file_name("unexpected.exe");
+            .with_file_name("xhim-engine.exe");
         let endpoint = Endpoint::installed(exe).unwrap();
+        {
+            let _listener = Listener::bind(endpoint.clone()).unwrap();
+            assert!(
+                matches!(endpoint.connect(), Err(e) if e.kind() == ErrorKind::PermissionDenied)
+            );
+        }
         let _listener = Listener::bind(endpoint.clone()).unwrap();
-        assert!(matches!(endpoint.connect(), Err(e) if e.kind() == ErrorKind::PermissionDenied));
+        assert_eq!(
+            endpoint.stop_installed().unwrap_err().kind(),
+            ErrorKind::PermissionDenied
+        );
+    }
+
+    #[test]
+    fn setup_cannot_stop_the_local_editor_and_tolerates_an_absent_engine() {
+        let local = Endpoint::local().unwrap();
+        let _listener = Listener::bind(local.clone()).unwrap();
+        assert_eq!(
+            local.stop_installed().unwrap_err().kind(),
+            ErrorKind::InvalidInput
+        );
+        let isolated = std::env::temp_dir()
+            .join(format!("xhim-absent-{}", std::process::id()))
+            .join("xhim-engine.exe");
+        Endpoint::installed(isolated)
+            .unwrap()
+            .stop_installed()
+            .unwrap();
     }
 }

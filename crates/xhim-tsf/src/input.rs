@@ -76,7 +76,8 @@ pub fn translate(vk: usize, m: Modifiers, enabled: bool, active: Option<bool>) -
     Some(match key {
         VK_ESCAPE => Cancel,
         VK_RETURN => Literal,
-        VK_SPACE => Pick(0),
+        VK_SPACE => Confirm,
+        VK_UP | VK_DOWN if !m.shift => Step(key == VK_DOWN),
         VK_BACK => Erase(true),
         VK_DELETE => Erase(false),
         VK_LEFT | VK_RIGHT | VK_HOME | VK_END => Move(vk, m.shift),

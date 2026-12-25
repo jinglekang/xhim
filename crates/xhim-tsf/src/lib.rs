@@ -2,7 +2,6 @@
 #![cfg(windows)]
 
 mod input;
-mod registration;
 mod service;
 
 pub use service::TextSession;
@@ -33,9 +32,9 @@ use windows::{
 };
 use xhim_ipc::Endpoint;
 
-const CLASS: GUID = GUID::from_u128(0x78dcc8e0_dd29_44ea_b07d_26b711d00079);
-const PROFILE: GUID = GUID::from_u128(0xd2946c64_5025_4233_b5a0_aaa5aae4002c);
-const LANG: u16 = 0x0804;
+pub const CLASS: GUID = GUID::from_u128(0x78dcc8e0_dd29_44ea_b07d_26b711d00079);
+pub const PROFILE: GUID = GUID::from_u128(0xd2946c64_5025_4233_b5a0_aaa5aae4002c);
+pub const LANG: u16 = 0x0804;
 
 // Resolve the service, never the host executable or its current directory.
 fn module() -> Result<HMODULE> {

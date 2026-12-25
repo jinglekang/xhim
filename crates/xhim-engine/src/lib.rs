@@ -60,18 +60,30 @@ impl Server {
             .0 as isize;
         let shared = runtime.clone();
         let shutdown = stop.clone();
+        let installed = endpoint.is_installed();
         let handle = thread::Builder::new().spawn(move || {
-            loop {
-                let pipe = listener.accept()?;
-                let runtime = shared.clone();
-                let stop = shutdown.clone();
-                // A blocked client must not block the other editors or own their UI.
-                thread::Builder::new().spawn(move || {
-                    if unsafe { SetThreadDesktop(HDESK(desktop as _)) }.is_ok() {
-                        let _ = runtime.serve(pipe, stop);
+            // Drain outstanding compositions (including dictionary writes) before exit.
+            thread::scope(|scope| {
+                let result = loop {
+                    let pipe = match listener.accept() {
+                        Ok(pipe) => pipe,
+                        Err(e) if e.kind() == ErrorKind::Interrupted => break Ok(()),
+                        Err(e) => break Err(e),
+                    };
+                    let runtime = shared.clone();
+                    let stop = shutdown.clone();
+                    // A blocked client must not block the other editors or own their UI.
+                    if let Err(e) = thread::Builder::new().spawn_scoped(scope, move || {
+                        if unsafe { SetThreadDesktop(HDESK(desktop as _)) }.is_ok() {
+                            let _ = runtime.serve(pipe, stop, installed);
+                        }
+                    }) {
+                        break Err(e);
                     }
-                })?;
-            }
+                };
+                shutdown.signal();
+                result
+            })
         })?;
         Ok(Self {
             endpoint,
@@ -116,14 +128,18 @@ impl Drop for Server {
 }
 
 impl Runtime {
-    fn serve(&self, mut pipe: Connection, stop: Stop) -> io::Result<()> {
-        let Request::Begin {
-            context,
-            mut key,
-            target,
-        } = pipe.receive(Some(&stop))?
-        else {
-            return Err(ErrorKind::InvalidData.into());
+    fn serve(&self, mut pipe: Connection, stop: Stop, installed: bool) -> io::Result<()> {
+        let (context, mut key, target) = match pipe.receive(Some(&stop))? {
+            Request::Shutdown if installed => {
+                stop.signal();
+                return Ok(());
+            }
+            Request::Begin {
+                context,
+                key,
+                target,
+            } => (context, key, target),
+            _ => return Err(ErrorKind::InvalidData.into()),
         };
         if context.encode_utf16().count() > 128 {
             return Err(ErrorKind::InvalidData.into());
@@ -158,7 +174,7 @@ impl Runtime {
             match input.apply(key, &model) {
                 Outcome::Cancel => return pipe.send(&Reply::Cancel),
                 Outcome::Commit(text) => {
-                    let learn = matches!(key, Key::Pick(_))
+                    let learn = matches!(key, Key::Pick(_) | Key::Confirm)
                         && input.edit.assembled_word(&model, &input.candidates, &text);
                     pipe.send(&Reply::Commit {
                         text: text.clone(),
@@ -252,6 +268,26 @@ fn candidate_window(target: isize, client: u32, revision: Rc<Cell<usize>>) -> io
         }
     })
     .map_err(io::Error::other)
+}
+
+#[test]
+fn shutdown_request_cannot_stop_the_embedded_editor() {
+    let server = Server::local(shared_model().unwrap(), None, |_| {}).unwrap();
+    let mut control = server.endpoint().connect().unwrap();
+    control.send(&Request::Shutdown).unwrap();
+    assert!(control.receive::<Reply>(None).is_err());
+    let mut editor = server.endpoint().connect().unwrap();
+    editor
+        .send(&Request::Begin {
+            context: String::new(),
+            key: Key::Punctuation(','),
+            target: 0,
+        })
+        .unwrap();
+    assert!(matches!(
+        editor.receive(None).unwrap(),
+        Reply::Commit { .. }
+    ));
 }
 
 #[cfg(test)]

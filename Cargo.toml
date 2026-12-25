@@ -11,6 +11,9 @@ members = [
 default-members = ["crates/xhim-model", "crates/xhim-core"]
 resolver = "3"
 
+[workspace.package]
+version = "0.1.0"
+
 [profile.workbench]
 inherits = "release"
 strip = true

@@ -16,8 +16,8 @@ fn pick(input: &mut Input, engine: &Engine, text: &str) -> Outcome {
     let index = (0..input.choices.len())
         .find(|&i| input.choice_text(i) == Some(text))
         .unwrap_or_else(|| panic!("missing {text} for {}", input.candidates.code));
-    while input.page != index / PAGE {
-        input.apply(Key::Page(input.page < index / PAGE), engine);
+    while input.page() != index / PAGE {
+        input.apply(Key::Page(input.page() < index / PAGE), engine);
     }
     input.apply(Key::Pick(index % PAGE), engine)
 }
@@ -144,7 +144,7 @@ fn prefix_choices_follow_pages_and_do_not_replace_complete_candidates() {
     assert!(last_prefix >= PAGE);
     let last = input.choice_text(last_prefix).unwrap().to_owned();
     assert!(matches!(pick(&mut input, &engine, &last), Outcome::Preview));
-    assert_eq!(input.page, 0);
+    assert_eq!(input.page(), 0);
     assert_eq!(input.candidates.prefix, format!("你好，{last}"));
     assert_eq!(input.candidates.code, "he");
     input.apply(Key::Lock(true), &engine);
@@ -233,6 +233,63 @@ fn locking_an_english_choice_removes_only_its_internal_separator() {
 }
 
 #[test]
+fn arrows_cross_pages_without_changing_rank_or_editing_keys() {
+    let engine = shared_model().unwrap();
+    let mut input = type_keys(&engine, "ai");
+    let ranked: Vec<_> = (0..input.choices.len())
+        .map(|i| input.choice_text(i).unwrap().to_owned())
+        .collect();
+    assert!(ranked.len() > PAGE);
+    let last = ranked.len() - 1;
+    for (next, expected) in (0..=last)
+        .map(|i| (true, (i + 1).min(last)))
+        .chain((0..=last).rev().map(|i| (false, i.saturating_sub(1))))
+    {
+        assert!(matches!(
+            input.apply(Key::Step(next), &engine),
+            Outcome::Preview
+        ));
+        assert_eq!(input.highlighted, expected);
+        assert_eq!(input.page(), expected / PAGE);
+        assert_eq!(input.cursor, 2);
+        assert_eq!(input.edit.keys(), "ai");
+        assert!(
+            matches!(input.apply(Key::Confirm, &engine), Outcome::Commit(s) if s == ranked[expected])
+        );
+        assert!(
+            matches!(input.apply(Key::Pick(0), &engine), Outcome::Commit(s) if s == ranked[expected/PAGE*PAGE])
+        );
+    }
+    input.apply(Key::Step(true), &engine);
+    input.apply(Key::Page(true), &engine);
+    assert_eq!(input.highlighted, PAGE);
+    input.apply(Key::Step(false), &engine);
+    input.apply(Key::Lock(false), &engine);
+    assert_eq!(input.candidates.text(0), ranked[PAGE - 1]);
+    assert_eq!(input.highlighted, 0);
+}
+
+#[test]
+fn highlighted_prefix_can_be_confirmed_and_undone() {
+    let engine = shared_model().unwrap();
+    let mut input = type_keys(&engine, "ciku");
+    input.apply(Key::Step(true), &engine);
+    assert_eq!(input.display.text, "ci'ku");
+    assert!(matches!(
+        input.apply(Key::Confirm, &engine),
+        Outcome::Preview
+    ));
+    assert_eq!(input.display.text, "词ku");
+    assert_eq!(input.highlighted, 0);
+    input.apply(Key::Erase(true), &engine);
+    assert_eq!(input.display.text, "ci'ku");
+    input.apply(Key::Step(true), &engine);
+    assert!(matches!(input.apply(Key::Literal, &engine), Outcome::Commit(s) if s == "ciku"));
+    input.apply(Key::Type('a'), &engine);
+    assert_eq!(input.highlighted, 0);
+}
+
+#[test]
 fn page_navigation_lock_and_commit() {
     let engine = shared_model().unwrap();
     let mut input = Input::default();
@@ -242,20 +299,20 @@ fn page_navigation_lock_and_commit() {
     let sixth = input.candidates.text(PAGE);
     assert!(!sixth.is_empty());
     input.apply(Key::Page(false), &engine);
-    assert_eq!(input.page, 0);
+    assert_eq!(input.page(), 0);
     input.apply(Key::Page(true), &engine);
-    assert_eq!(input.page, 1);
+    assert_eq!(input.page(), 1);
     assert!(matches!(input.apply(Key::Pick(0),&engine),Outcome::Commit(s) if s==sixth));
     input.apply(Key::Lock(false), &engine);
     assert_eq!(input.candidates.text(0), sixth);
-    assert_eq!(input.page, 0);
+    assert_eq!(input.page(), 0);
     assert_eq!(input.edit.locked().len(), 1);
     input.apply(Key::Lock(true), &engine);
     assert_eq!(input.edit.locked().len(), 0);
     for _ in 0..input.candidates.items.len() {
         input.apply(Key::Page(true), &engine);
     }
-    assert_eq!(input.page, (input.candidates.items.len() - 1) / PAGE);
+    assert_eq!(input.page(), (input.candidates.items.len() - 1) / PAGE);
 }
 
 #[test]

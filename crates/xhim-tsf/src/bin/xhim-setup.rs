@@ -1,0 +1,241 @@
+//! Native MSI actions. MSI owns the COM class, engine, model and logon entry.
+//! The profile APIs must run separately for the machine and the interactive user.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+#[cfg(not(windows))]
+fn main() {}
+
+#[cfg(windows)]
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    actions::run()
+}
+
+#[cfg(windows)]
+#[path = "xhim-setup/module.rs"]
+mod module;
+
+#[cfg(windows)]
+mod actions {
+    use std::{
+        env,
+        os::windows::ffi::OsStrExt,
+        path::{Path, PathBuf},
+        process::Command,
+    };
+    use windows::{
+        Win32::{
+            Foundation::*,
+            System::{Com::*, LibraryLoader::*},
+            UI::{
+                Input::KeyboardAndMouse::HKL, Shell::*, TextServices::*,
+                WindowsAndMessaging::GetShellWindow,
+            },
+        },
+        core::{BOOL, HSTRING, PCWSTR, Result, s, w},
+    };
+    use xhim_ipc::Endpoint;
+    use xhim_tsf::{CLASS, LANG, PROFILE};
+
+    fn install_dir() -> Result<PathBuf> {
+        unsafe {
+            let folder = SHGetKnownFolderPath(&FOLDERID_ProgramFilesX64, KF_FLAG_DEFAULT, None)?;
+            let root = folder.to_string();
+            CoTaskMemFree(Some(folder.0.cast()));
+            Ok(PathBuf::from(root?).join("XHIM"))
+        }
+    }
+
+    fn is_xhim(p: &TF_INPUTPROCESSORPROFILE) -> bool {
+        p.clsid == CLASS && p.guidProfile == PROFILE
+    }
+
+    fn available_keyboard(p: &TF_INPUTPROCESSORPROFILE) -> bool {
+        p.dwFlags & TF_IPP_FLAG_ENABLED != 0
+            && p.dwFlags & TF_IPP_FLAG_SUBSTITUTEDBYINPUTPROCESSOR == 0
+            && !is_xhim(p)
+            && match p.dwProfileType {
+                TF_PROFILETYPE_INPUTPROCESSOR => p.catid == GUID_TFCAT_TIP_KEYBOARD,
+                TF_PROFILETYPE_KEYBOARDLAYOUT => !p.hkl.0.is_null(),
+                _ => false,
+            }
+    }
+
+    // Prefer an enabled keyboard in the same language. Do not enable another
+    // profile or change the default if there is no alternative on this desktop.
+    fn switch_away() -> Result<()> {
+        unsafe {
+            let profiles: ITfInputProcessorProfileMgr =
+                CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)?;
+            let mut active = TF_INPUTPROCESSORPROFILE::default();
+            profiles.GetActiveProfile(&GUID_TFCAT_TIP_KEYBOARD, &mut active)?;
+            if !is_xhim(&active) {
+                return Ok(());
+            }
+            let list = profiles.EnumProfiles(0)?;
+            let mut keyboards = Vec::new();
+            let mut item = [TF_INPUTPROCESSORPROFILE::default()];
+            let mut count = 0;
+            loop {
+                list.Next(&mut item, &mut count)?;
+                if count == 0 {
+                    break;
+                }
+                if available_keyboard(&item[0]) {
+                    keyboards.push(item[0]);
+                }
+            }
+            keyboards.sort_by_key(|p| p.langid != active.langid);
+            for p in keyboards {
+                let mut flags = TF_IPPMF_FORSESSION;
+                if p.langid != active.langid {
+                    flags |= TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE;
+                }
+                if profiles
+                    .ActivateProfile(
+                        p.dwProfileType,
+                        p.langid,
+                        &p.clsid,
+                        &p.guidProfile,
+                        p.hkl,
+                        flags,
+                    )
+                    .is_ok()
+                {
+                    break;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    // Install only this profile for the invoking user. Never replace the default layout.
+    fn set_enabled(enabled: bool) -> Result<()> {
+        let spec = HSTRING::from(format!("0x{LANG:04X}:{{{CLASS:?}}}{{{PROFILE:?}}}"));
+        unsafe {
+            let dll = LoadLibraryExW(w!("input.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
+            let result = if let Some(proc) = GetProcAddress(dll, s!("InstallLayoutOrTip")) {
+                let enable: unsafe extern "system" fn(PCWSTR, u32) -> BOOL =
+                    std::mem::transmute(proc);
+                if enable(PCWSTR(spec.as_ptr()), u32::from(!enabled)).as_bool() {
+                    Ok(())
+                } else {
+                    Err(E_FAIL.into())
+                }
+            } else {
+                Err(E_NOTIMPL.into())
+            };
+            let _ = FreeLibrary(dll);
+            result
+        }
+    }
+
+    fn configure(module: &Path, install: bool) -> Result<()> {
+        unsafe {
+            let profiles: ITfInputProcessorProfileMgr =
+                CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)?;
+            let categories: ITfCategoryMgr =
+                CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)?;
+            let supported = [
+                GUID_TFCAT_TIP_KEYBOARD,
+                GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+                GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
+            ];
+            if !install {
+                profiles.UnregisterProfile(&CLASS, LANG, &PROFILE, 0)?;
+                for id in supported.iter().rev() {
+                    categories.UnregisterCategory(&CLASS, id, &CLASS)?;
+                }
+                return Ok(());
+            }
+            for id in &supported {
+                categories.RegisterCategory(&CLASS, id, &CLASS)?;
+            }
+            let name: Vec<_> = "行鹤输入法".encode_utf16().collect();
+            let icon: Vec<_> = module.as_os_str().encode_wide().collect();
+            profiles.RegisterProfile(
+                &CLASS,
+                LANG,
+                &PROFILE,
+                &name,
+                &icon,
+                (-101i32) as u32,
+                HKL::default(),
+                0,
+                false,
+                0,
+            )
+        }
+    }
+
+    #[test]
+    fn only_enabled_alternative_keyboards_can_replace_xhim() {
+        let mut p = TF_INPUTPROCESSORPROFILE {
+            clsid: CLASS,
+            guidProfile: PROFILE,
+            langid: LANG,
+            dwFlags: TF_IPP_FLAG_ENABLED,
+            dwProfileType: TF_PROFILETYPE_INPUTPROCESSOR,
+            catid: GUID_TFCAT_TIP_KEYBOARD,
+            ..Default::default()
+        };
+        assert!(is_xhim(&p));
+        assert!(!available_keyboard(&p));
+        p.clsid = CLSID_TF_InputProcessorProfiles;
+        assert!(available_keyboard(&p));
+        p.dwFlags = 0;
+        assert!(!available_keyboard(&p));
+        p.dwFlags = TF_IPP_FLAG_ENABLED;
+        p.catid = GUID_TFCAT_TIP_HANDWRITING;
+        assert!(!available_keyboard(&p));
+        p.dwProfileType = TF_PROFILETYPE_KEYBOARDLAYOUT;
+        assert!(!available_keyboard(&p));
+        p.hkl = HKL(1usize as _);
+        assert!(available_keyboard(&p));
+        p.dwFlags |= TF_IPP_FLAG_SUBSTITUTEDBYINPUTPROCESSOR;
+        assert!(!available_keyboard(&p));
+    }
+
+    pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let action = env::args().nth(1).ok_or("missing action")?;
+        #[cfg(xhim_bundle)]
+        if action == "check-payload" {
+            let source = env::args_os().nth(2).ok_or("missing TSF DLL")?;
+            return Ok(super::module::check_payload(Path::new(&source))?);
+        }
+        let root = install_dir()?;
+        let engine = root.join("xhim-engine.exe");
+        match action.as_str() {
+            "register" | "unregister" | "enable" | "disable" | "remove" => unsafe {
+                CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+                let result = match action.as_str() {
+                    "remove" => {
+                        // A missing TSF desktop must not prevent removing the layout.
+                        let _ = switch_away();
+                        set_enabled(false)
+                    }
+                    "enable" | "disable" => set_enabled(action == "enable"),
+                    _ => configure(&root.join("xhim_tsf.dll"), action == "register"),
+                };
+                CoUninitialize();
+                result?;
+            },
+            #[cfg(xhim_bundle)]
+            "deploy" | "repair" => super::module::install(&root, action == "repair")?,
+            "restore" => super::module::restore(&root)?,
+            "finish" => super::module::finish(&root)?,
+            "retire" => super::module::remove(&root)?,
+            "stop" => Endpoint::installed(engine)?.stop_installed()?,
+            "start" => {
+                // Never leave an elevated or session-zero decoder behind after setup.
+                if unsafe { !GetShellWindow().is_invalid() && !IsUserAnAdmin().as_bool() }
+                    && engine.is_file()
+                    && Endpoint::installed(engine.clone())?.connect().is_err()
+                {
+                    Command::new(engine).current_dir(root).spawn()?;
+                }
+            }
+            _ => return Err("unknown action".into()),
+        }
+        Ok(())
+    }
+}

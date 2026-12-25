@@ -71,12 +71,31 @@ fn replace_engine_in_place_and_reconnect() {
     let endpoint = Endpoint::installed(exe.clone()).unwrap();
     let build = env!("CARGO_BIN_EXE_xhim-engine");
     fs::copy(build, &exe).unwrap();
-    let old = launch(&exe, &endpoint);
+    let mut old = launch(&exe, &endpoint);
     assert_eq!(first(&endpoint, "ciku"), "词库");
     fs::create_dir(root.join("xhim")).unwrap();
     fs::write(root.join("xhim/user.tsv"), "xkhe\t行鹤\n").unwrap();
     assert_eq!(first(&endpoint, "xkhe"), "行鹤");
+    let begin = || {
+        let mut pipe = endpoint.connect().unwrap();
+        pipe.send(&Request::Begin {
+            context: String::new(),
+            key: Key::Type('a'),
+            target: 0,
+        })
+        .unwrap();
+        assert!(matches!(pipe.receive(None).unwrap(), Reply::Preview(_)));
+        pipe
+    };
+    let mut invalid = begin();
+    invalid.send(&Request::Shutdown).unwrap();
+    assert!(invalid.receive::<Reply>(None).is_err());
+    let mut pending = begin();
+    endpoint.stop_installed().unwrap();
+    assert!(pending.receive::<Reply>(None).is_err());
+    assert!(old.0.try_wait().unwrap().unwrap().success());
     drop(old);
+    endpoint.stop_installed().unwrap();
     assert!(endpoint.connect().is_err());
     fs::copy(build, &exe).unwrap();
     let _replacement = launch(&exe, &endpoint);

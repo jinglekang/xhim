@@ -1,8 +1,11 @@
 [package]
 name = "xhim-engine"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 publish = false
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3.0"
 
 [target.'cfg(windows)'.dependencies]
 xhim-core = { path = "../xhim-core" }

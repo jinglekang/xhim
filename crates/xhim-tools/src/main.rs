@@ -2,6 +2,8 @@ mod check;
 mod eval;
 mod features;
 mod metrics;
+#[cfg(windows)]
+mod package;
 mod replay;
 
 use anyhow::{Result, bail, ensure};
@@ -18,7 +20,8 @@ cargo xhim features [按键样本.json] [输出特征.json]
 cargo xhim eval dev|test [--sweep]
 cargo xhim eval words
 cargo xhim replay
-cargo xhim check [--dev | --strict]";
+cargo xhim check [--dev | --strict]
+cargo xhim package  (Windows x64 MSI)";
 
 fn main() -> Result<()> {
     let mut args = Arguments::from_env();
@@ -55,6 +58,13 @@ fn main() -> Result<()> {
             finish(args)?;
             replay::run()?;
             Ok(())
+        }
+        Some("package") => {
+            finish(args)?;
+            #[cfg(windows)]
+            return package::run();
+            #[cfg(not(windows))]
+            bail!("请在 Windows x64 上构建 MSI 安装包")
         }
         Some("check") => {
             let dev = args.contains("--dev");

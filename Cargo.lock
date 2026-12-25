@@ -3217,6 +3217,7 @@ dependencies = [
 name = "xhim-engine"
 version = "0.1.0"
 dependencies = [
+ "embed-resource",
  "tempfile",
  "windows",
  "xhim-core",
@@ -3252,7 +3253,9 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "time",
+ "windows",
  "xhim-core",
 ]
 
@@ -3261,6 +3264,7 @@ name = "xhim-tsf"
 version = "0.1.0"
 dependencies = [
  "embed-resource",
+ "tempfile",
  "windows",
  "windows-core",
  "xhim-core",

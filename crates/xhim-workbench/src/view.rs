@@ -287,7 +287,8 @@ impl Workbench {
             });
             ui.row().w_fill().items_center().gap(22).children(|ui| {
                 for (key, action) in [
-                    ("空格", "选首项"),
+                    ("↑ ↓", "切换候选"),
+                    ("空格", "确认"),
                     ("1–5", "选词"),
                     ("Enter", "原样输入"),
                     ("Esc", "取消组合"),
@@ -308,7 +309,8 @@ impl Workbench {
                 let keys = if self.tab == Tab::Typing {
                     &[
                         ("Shift / Ctrl + 空格", "切换中英"),
-                        ("空格 / 1–5", "选择候选"),
+                        ("↑ / ↓", "逐项切换候选"),
+                        ("空格 / 1–5", "确认高亮项 / 按编号选词"),
                         ("- / = 或 PageUp / PageDown", "切换候选页"),
                         ("Enter", "原样输入按键"),
                         ("Esc", "取消组合"),

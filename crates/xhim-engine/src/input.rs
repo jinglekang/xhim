@@ -90,7 +90,8 @@ pub struct Input {
     pub choices: Vec<RankedChoice>,
     undo_step: bool,
     pub display: Display,
-    pub page: usize,
+    // Absolute rank. Paging and the highlighted row always refer to the same choice.
+    pub highlighted: usize,
     pub cursor: usize,
     pub digits: bool,
     pub context: String,
@@ -112,15 +113,23 @@ impl Input {
         })
     }
 
-    pub fn page_head(&self) -> Option<usize> {
-        match &self.choices.get(self.page * PAGE)?.target {
+    pub fn page(&self) -> usize {
+        self.highlighted / PAGE
+    }
+
+    pub fn highlighted_whole(&self) -> Option<usize> {
+        match &self.choices.get(self.highlighted)?.target {
             Choice::Whole(index) => Some(*index),
             Choice::Prefix(_) => None,
         }
     }
 
     fn update_display(&mut self) {
-        self.display = Display::new(&self.edit, &self.candidates, self.page_head().unwrap_or(0));
+        self.display = Display::new(
+            &self.edit,
+            &self.candidates,
+            self.highlighted_whole().unwrap_or(0),
+        );
     }
 
     pub fn apply(&mut self, key: Key, engine: &Engine) -> Outcome {
@@ -134,17 +143,30 @@ impl Input {
             }
             Cancel => return Outcome::Cancel,
             Literal | Toggle => return Outcome::Commit(self.edit.keys().into()),
-            Page(next) => {
-                self.page = self
-                    .page
-                    .saturating_add_signed(if next { 1 } else { -1 })
-                    .min(self.choices.len().saturating_sub(1) / PAGE);
-                self.update_display();
+            Step(next) | Page(next) => {
+                let delta = if next { 1 } else { -1 };
+                let last = self.choices.len().saturating_sub(1);
+                let next = if matches!(key, Step(_)) {
+                    self.highlighted.saturating_add_signed(delta).min(last)
+                } else {
+                    let page = self.page().saturating_add_signed(delta).min(last / PAGE);
+                    if page == self.page() {
+                        return Outcome::Preview;
+                    }
+                    page * PAGE
+                };
+                if next != self.highlighted {
+                    self.highlighted = next;
+                    self.update_display();
+                }
                 return Outcome::Preview;
             }
-            Pick(_) | Lock(false) => {
-                let index = if let Pick(index) = key { index } else { 0 };
-                let Some(choice) = self.choices.get(self.page * PAGE + index) else {
+            Pick(_) | Confirm | Lock(false) => {
+                let index = match key {
+                    Pick(row) => self.page() * PAGE + row,
+                    _ => self.highlighted,
+                };
+                let Some(choice) = self.choices.get(index) else {
                     return Outcome::Preview;
                 };
                 if !self.edit.can_target(&self.candidates) {
@@ -154,7 +176,9 @@ impl Input {
                     Choice::Prefix(prefix) => {
                         self.undo_step = self.edit.lock_prefix(&self.candidates, prefix);
                     }
-                    Choice::Whole(i) if matches!(key, Pick(_)) && !self.edit.is_local() => {
+                    Choice::Whole(i)
+                        if matches!(key, Pick(_) | Confirm) && !self.edit.is_local() =>
+                    {
                         return Outcome::Commit(self.candidates.text(*i));
                     }
                     Choice::Whole(i) => {
@@ -219,7 +243,7 @@ impl Input {
         self.candidates = self
             .session
             .compose_edit(engine, &self.edit, &self.context, false);
-        self.page = 0;
+        self.highlighted = 0;
         self.choices = engine.choices(&self.edit, &self.candidates);
         self.update_display();
         Outcome::Preview

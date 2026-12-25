@@ -73,15 +73,16 @@ pub(super) struct Panel {
     full_preview: Option<HSTRING>,
     width: i32,
     rows: Vec<Row>,
+    highlighted: usize,
     dpi: i32,
 }
 
 impl Panel {
     pub(super) fn from_input(input: &Input) -> Self {
-        let start = input.page * PAGE;
+        let start = input.page() * PAGE;
         let mut preview = String::new();
         if (!input.candidates.prefix.is_empty() || !input.candidates.suffix.is_empty())
-            && let Some(index) = input.page_head()
+            && let Some(index) = input.highlighted_whole()
         {
             let text = input.candidates.text(index);
             if text != input.display.text && text != input.edit.keys() {
@@ -90,6 +91,7 @@ impl Panel {
         }
         Self {
             digits: input.digits,
+            highlighted: input.highlighted % PAGE,
             preview,
             full_preview: None,
             width: MIN_WIDTH,
@@ -271,7 +273,8 @@ impl Panel {
             }
             for (i, row) in self.rows.iter().enumerate() {
                 let y = top + i as i32 * ROW;
-                let background = match (i == 0, hovered == Some(i)) {
+                let selected = i == self.highlighted;
+                let background = match (selected, hovered == Some(i)) {
                     (true, true) => Some(PRIMARY_HOVER),
                     (true, false) => Some(PRIMARY),
                     (false, true) => Some(HOVER),
@@ -285,7 +288,7 @@ impl Panel {
                     label(
                         &(i + 1).to_string(),
                         rect(8, y, 26, ROW),
-                        if i == 0 { RED } else { MUTED },
+                        if selected { RED } else { MUTED },
                         DT_CENTER,
                     );
                 }
@@ -295,11 +298,11 @@ impl Panel {
                 label(
                     &row.text,
                     rect(x, y, meta - x - TEXT_GAP, ROW),
-                    if i == 0 { RED } else { INK },
+                    if selected { RED } else { INK },
                     DT_LEFT,
                 );
                 SelectObject(dc, small.into());
-                let tint = if i == 0 { RED } else { MUTED };
+                let tint = if selected { RED } else { MUTED };
                 label(
                     tooltip::legend(row.kind).0,
                     rect(meta, y, TYPE_WIDTH, ROW),

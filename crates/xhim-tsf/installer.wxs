@@ -1,0 +1,155 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <?define UpgradeId = "B5EB3C93-6E3C-4B45-A1A2-1A8B9E287150" ?>
+  <?define ClassId = "{78DCC8E0-DD29-44EA-B07D-26B711D00079}" ?>
+  <?define ServerKey = "SOFTWARE\Classes\CLSID\$(var.ClassId)\InprocServer32" ?>
+  <Package Name="行鹤输入法" Manufacturer="行鹤" Language="2052" Codepage="936"
+           Version="$(var.Version)" UpgradeCode="$(var.UpgradeId)"
+           Scope="perMachine" InstallerVersion="500">
+    <SummaryInformation Description="行鹤输入法 (x64)" Codepage="936" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <!-- Remove the old registration inside the rollback boundary. The active
+         DLL is managed separately so a mapped module never enters FileCost. -->
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="已安装较新版本的行鹤输入法。" />
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPPRODUCTICON" Value="Crane.ico" />
+    <Icon Id="Crane.ico" SourceFile="$(var.Icon)" />
+    <Upgrade Id="$(var.UpgradeId)">
+      <UpgradeVersion Minimum="$(var.Version)" IncludeMinimum="yes" Maximum="$(var.Version)"
+                      IncludeMaximum="yes" OnlyDetect="yes" Property="SAMEVERSION" />
+    </Upgrade>
+    <Launch Condition="NOT RollbackDisabled" Message="行鹤需要 Windows Installer 的回滚功能来安全更新和移除输入法文件。请启用回滚后重试。" />
+    <Launch Condition="Installed OR NOT SAMEVERSION" Message="此版本已安装。请在 Windows 设置中修复或卸载行鹤输入法。" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="XhimFolder" Name="XHIM">
+        <Directory Id="ModelFolder" Name="model" />
+      </Directory>
+    </StandardDirectory>
+    <Property Id="EXISTINGSERVER" Secure="yes">
+      <RegistrySearch Id="FindServer" Root="HKLM" Key="$(var.ServerKey)" Type="raw" Bitness="always64" />
+    </Property>
+    <SetProperty Id="ExpectedServer" Value="[ProgramFiles64Folder]XHIM\xhim_tsf.dll"
+                 Before="LaunchConditions" Sequence="both" />
+    <Launch Condition="NOT EXISTINGSERVER OR EXISTINGSERVER ~= ExpectedServer"
+            Message="行鹤输入法已注册在另一个目录，请先卸载该版本。" />
+
+    <Feature Id="Xhim" Title="行鹤输入法" Level="1">
+      <Component Id="TextService" Directory="XhimFolder" Guid="*">
+        <RegistryKey Root="HKLM" Key="$(var.ServerKey)">
+          <RegistryValue Type="string" Value="[XhimFolder]xhim_tsf.dll" KeyPath="yes" />
+          <RegistryValue Name="ThreadingModel" Type="string" Value="Apartment" />
+        </RegistryKey>
+      </Component>
+      <Component Id="Decoder" Directory="XhimFolder" Guid="*">
+        <File Id="Engine" Source="$(var.Bin)\xhim-engine.exe" KeyPath="yes" />
+        <RemoveFile Id="RemoveScript" Name="setup.ps1" On="install" />
+      </Component>
+      <Component Id="Logon" Directory="XhimFolder" Guid="*">
+        <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run"
+                       Name="XHIM" Type="string" Value="&quot;[XhimFolder]xhim-engine.exe&quot;" KeyPath="yes" />
+      </Component>
+      <?foreach Name in lm.int8.safetensors;lexicon.json;rank.json;jieba-LICENSE.txt;pypinyin-LICENSE.txt;wanxiang-LICENSE.txt ?>
+      <Component Directory="ModelFolder" Guid="*">
+        <File Source="$(var.Model)\$(var.Name)" KeyPath="yes" />
+      </Component>
+      <?endforeach?>
+    </Feature>
+
+    <!-- Only machine-wide TSF and DLL actions run as SYSTEM. Windows Installer extracts
+         the helper from the Binary table for the duration of setup. -->
+    <Binary Id="Setup" SourceFile="$(var.Bin)\xhim-setup.exe" />
+    <CustomAction Id="StopEngine" BinaryRef="Setup" ExeCommand="stop" Execute="immediate" />
+    <CustomAction Id="MarkForResume" Property="ResumeEngine" Value="1" />
+    <CustomAction Id="ResumeOnCancel" BinaryRef="Setup" ExeCommand="start" Return="ignore" />
+    <CustomAction Id="ResumeOnError" BinaryRef="Setup" ExeCommand="start" Return="ignore" />
+    <CustomAction Id="StartEngine" BinaryRef="Setup" ExeCommand="start" Execute="immediate" Return="ignore" />
+    <CustomAction Id="CheckModel" FileRef="Engine" ExeCommand="--check" Execute="deferred" />
+    <CustomAction Id="UndoModule" BinaryRef="Setup" ExeCommand="restore" Execute="rollback" Impersonate="no" Return="ignore" />
+    <CustomAction Id="InstallModule" BinaryRef="Setup" ExeCommand="deploy" Execute="deferred" Impersonate="no" />
+    <CustomAction Id="RepairModule" BinaryRef="Setup" ExeCommand="repair" Execute="deferred" Impersonate="no" />
+    <CustomAction Id="FinishModule" BinaryRef="Setup" ExeCommand="finish" Execute="commit" Impersonate="no" />
+    <CustomAction Id="RemoveModule" BinaryRef="Setup" ExeCommand="retire" Execute="commit" Impersonate="no" />
+    <CustomAction Id="RegisterTip" BinaryRef="Setup" ExeCommand="register" Execute="deferred" Impersonate="no" />
+    <CustomAction Id="UndoRegister" BinaryRef="Setup" ExeCommand="unregister" Execute="rollback" Impersonate="no" Return="ignore" />
+    <CustomAction Id="UnregisterTip" BinaryRef="Setup" ExeCommand="unregister" Execute="deferred" Impersonate="no" />
+    <CustomAction Id="UndoUnregister" BinaryRef="Setup" ExeCommand="register" Execute="rollback" Impersonate="no" Return="ignore" />
+    <CustomAction Id="EnableTip" BinaryRef="Setup" ExeCommand="enable" Execute="deferred" />
+    <CustomAction Id="UndoEnable" BinaryRef="Setup" ExeCommand="disable" Execute="rollback" Return="ignore" />
+    <CustomAction Id="DisableTip" BinaryRef="Setup" ExeCommand="remove" Execute="deferred" Return="ignore" />
+    <CustomAction Id="UndoDisable" BinaryRef="Setup" ExeCommand="enable" Execute="rollback" Return="ignore" />
+
+    <InstallExecuteSequence>
+      <!-- The execute sequence starts after the user confirms installation.
+           Stop before file costing. Cancellation can precede InstallInitialize. -->
+      <?define HasEngine = "(Installed OR EXISTINGSERVER OR WIX_UPGRADE_DETECTED) AND NOT UPGRADINGPRODUCTCODE" ?>
+      <Custom Action="MarkForResume" Before="StopEngine" Condition="$(var.HasEngine)" />
+      <Custom Action="StopEngine" Before="CostInitialize" Condition="$(var.HasEngine)" />
+      <Custom Action="ResumeOnCancel" OnExit="cancel" Condition="ResumeEngine" />
+      <Custom Action="ResumeOnError" OnExit="error" Condition="ResumeEngine" />
+      <?define Removing = 'REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE' ?>
+      <Custom Action="UndoDisable" After="InstallInitialize" Condition="$(var.Removing)" />
+      <Custom Action="DisableTip" After="UndoDisable" Condition="$(var.Removing)" />
+      <Custom Action="UndoUnregister" After="DisableTip" Condition="$(var.Removing)" />
+      <Custom Action="UnregisterTip" After="UndoUnregister" Condition="$(var.Removing)" />
+      <Custom Action="UndoModule" After="InstallFiles" Condition="NOT REMOVE" />
+      <Custom Action="InstallModule" After="UndoModule" Condition="NOT REMOVE AND NOT REINSTALL" />
+      <Custom Action="RepairModule" After="InstallModule" Condition="NOT REMOVE AND REINSTALL" />
+      <Custom Action="CheckModel" After="WriteRegistryValues" Condition="NOT REMOVE" />
+      <Custom Action="UndoRegister" After="CheckModel" Condition="NOT REMOVE AND NOT EXISTINGSERVER" />
+      <Custom Action="RegisterTip" After="UndoRegister" Condition="NOT REMOVE AND (NOT EXISTINGSERVER OR REINSTALL)" />
+      <Custom Action="UndoEnable" After="RegisterTip" Condition="NOT REMOVE AND NOT EXISTINGSERVER" />
+      <Custom Action="EnableTip" After="UndoEnable" Condition="NOT REMOVE AND NOT EXISTINGSERVER" />
+      <Custom Action="FinishModule" Before="RemoveModule" Condition="NOT REMOVE" />
+      <Custom Action="RemoveModule" Before="InstallFinalize" Condition="$(var.Removing)" />
+      <Custom Action="StartEngine" After="InstallFinalize" Condition="NOT REMOVE AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+
+    <UI>
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Microsoft YaHei UI" Size="9" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Microsoft YaHei UI" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Microsoft YaHei UI" Size="9" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <!-- The stock progress dialog clips Chinese text in its 10-unit status row. -->
+      <Dialog Id="XhimProgress" Width="370" Height="270" Modeless="yes" Title="!(loc.ProgressDlg_Title)">
+        <Control Id="Cancel" Type="PushButton" X="304" Y="242" Width="56" Height="19"
+                 Default="yes" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+        <Control Id="Title" Type="Text" X="20" Y="18" Width="330" Height="24"
+                 Text="{\WixUI_Font_Bigger}[ProductName]" />
+        <Control Id="HeaderLine" Type="Line" X="0" Y="50" Width="370" Height="1" />
+        <Control Id="StatusLabel" Type="Text" X="20" Y="95" Width="48" Height="22" Text="!(loc.ProgressDlgStatusLabel)" />
+        <Control Id="ActionText" Type="Text" X="68" Y="95" Width="282" Height="32" NoPrefix="yes">
+          <Subscribe Event="ActionText" Attribute="Text" />
+        </Control>
+        <Control Id="ProgressBar" Type="ProgressBar" X="20" Y="130" Width="330" Height="12"
+                 Text="!(loc.ProgressDlgProgressBar)">
+          <Subscribe Event="SetProgress" Attribute="Progress" />
+        </Control>
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="1" />
+      </Dialog>
+      <InstallUISequence>
+        <Show Dialog="override ProgressDlg" Before="XhimProgress" Condition="0" />
+        <Show Dialog="XhimProgress" Before="ExecuteAction" />
+      </InstallUISequence>
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Condition="NOT Installed" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2" Condition="Installed" />
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
+    </UI>
+    <UIRef Id="WixUI_Common" />
+  </Package>
+</Wix>

@@ -3,6 +3,7 @@ use std::{cell::Cell, ptr};
 
 fn sample(dpi: i32) -> Panel {
     Panel {
+        highlighted: 0,
         preview: String::new(),
         full_preview: None,
         width: MIN_WIDTH,
@@ -240,6 +241,25 @@ fn candidate_click_does_not_activate_the_window() -> Result<()> {
         assert!(!IsWindowVisible(hwnd).as_bool());
     }
     Ok(())
+}
+
+#[test]
+fn arrow_highlight_follows_the_ranked_rows_across_pages() {
+    let engine = crate::shared_model().unwrap();
+    let mut input = Input::default();
+    for ch in "nihcya".chars() {
+        input.apply(Key::Type(ch), &engine);
+    }
+    assert!(input.choices.len() > PAGE);
+    for i in 0..=PAGE {
+        let panel = Panel::from_input(&input);
+        assert_eq!(panel.highlighted, i % PAGE);
+        assert_eq!(
+            panel.rows[panel.highlighted].text,
+            input.choice_text(i).unwrap()
+        );
+        input.apply(Key::Step(true), &engine);
+    }
 }
 
 #[test]

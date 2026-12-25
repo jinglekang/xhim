@@ -1,3 +1,25 @@
 101 ICON "resources/xhim.ico"
 102 ICON "resources/chinese.ico"
 103 ICON "resources/english.ico"
+
+1 VERSIONINFO
+FILEVERSION XHIM_FILE_VERSION
+PRODUCTVERSION XHIM_FILE_VERSION
+FILEOS 0x40004
+FILETYPE 2
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404B0"
+        BEGIN
+            VALUE "FileDescription", "XHIM Text Service"
+            VALUE "FileVersion", XHIM_VERSION_STRING
+            VALUE "ProductName", "XHIM"
+            VALUE "ProductVersion", XHIM_PRODUCT_VERSION
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200
+    END
+END

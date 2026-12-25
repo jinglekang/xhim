@@ -1,4 +1,5 @@
 mod actions;
+mod caret;
 mod edit;
 mod mode;
 #[cfg(test)]
@@ -36,7 +37,7 @@ struct State {
     pending: RefCell<Option<Pending>>,
     actions: OnceCell<actions::Actions>,
     revision: Cell<usize>,
-    location: Cell<Option<(RECT, HWND)>>,
+    location: Cell<Option<caret::Anchor>>,
     _lifetime: Lifetime,
 }
 
@@ -169,7 +170,14 @@ impl State {
         self.busy.set(true);
         let result = self.process(ctx, key);
         self.busy.set(false);
-        if result.is_err() {
+        if result.is_ok() && self.pending.borrow().is_some() {
+            let retry = self.location.get().is_none_or(|a| a.approximate);
+            self.present();
+            if retry {
+                // Do not queue speculative reads ahead of a later commit or cancel.
+                self.refresh_location(ctx, TF_ES_SYNC | TF_ES_READ);
+            }
+        } else if result.is_err() {
             // The old pipe may have gone away during an update. Restore raw
             // keys and let the application handle the unprocessed keystroke.
             self.dismiss();
@@ -237,7 +245,6 @@ impl State {
             }
         } else if self.pending.borrow().is_some() && self.serial.get() == serial {
             self.pipe.replace(Some(pipe));
-            self.present();
         }
         Ok(())
     }
@@ -249,13 +256,11 @@ impl State {
             .as_ref()
             .and_then(|p| Some((p.ctx.clone(), p.selection.clone()?)));
         let Some((ctx, range)) = location else { return };
-        if let Some((caret, hwnd)) = edit::caret_rect(&ctx, ec, &range) {
-            self.location.set(Some((caret, hwnd)));
-        }
+        self.location.set(caret::locate(&ctx, ec, &range));
     }
 
     fn present(&self) {
-        if let Some((r, hwnd)) = self.location.take()
+        if let Some(caret::Anchor { rect: r, hwnd, .. }) = self.location.take()
             && let Some(pipe) = self.pipe.borrow_mut().as_mut()
         {
             let _ = pipe.send(&Request::Show {
@@ -266,9 +271,25 @@ impl State {
         }
     }
 
-    fn show(&self, ec: u32) {
-        self.locate(ec);
-        self.present();
+    // Some hosts lay out the updated composition only after releasing the write lock.
+    // Never apply an old position to a newer keystroke or another document.
+    fn refresh_location(self: &Rc<Self>, ctx: &ITfContext, flags: TF_CONTEXT_EDIT_CONTEXT_FLAGS) {
+        let serial = self.serial.get();
+        let revision = self.revision.get();
+        let owner = Rc::downgrade(self);
+        let _ = edit::request(ctx, self.client, flags, move |ec| {
+            if let Some(owner) = owner.upgrade()
+                && owner.serial.get() == serial
+                && owner.revision.get() == revision
+                && !owner.busy.get()
+            {
+                owner.busy.set(true);
+                owner.locate(ec);
+                owner.busy.set(false);
+                owner.present();
+            }
+            Ok(())
+        });
     }
 }
 

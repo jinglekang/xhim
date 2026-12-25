@@ -8,11 +8,10 @@ use std::{
 use windows::{
     Win32::{
         Foundation::*,
-        Graphics::Gdi::ClientToScreen,
         System::Com::CoTaskMemFree,
         UI::{Input::KeyboardAndMouse::GetFocus, TextServices::*, WindowsAndMessaging::*},
     },
-    core::{BOOL, IUnknown, Interface, Ref, Result, implement},
+    core::{IUnknown, Interface, Ref, Result, implement},
 };
 use xhim_ipc::{Preview, Reply};
 
@@ -172,43 +171,6 @@ pub(super) fn punctuation(ctx: &ITfContext, ec: u32, text: &str) -> Result<()> {
     }
 }
 
-pub(super) fn caret_rect(ctx: &ITfContext, ec: u32, range: &ITfRange) -> Option<(RECT, HWND)> {
-    unsafe {
-        let view = ctx.GetActiveView().ok()?;
-        let hwnd = view.GetWnd().unwrap_or_else(|_| GetFocus());
-        // A hidden document can still receive composition updates. Its topmost
-        // candidate window must not appear over an unrelated foreground app.
-        if !hwnd.is_invalid() && !IsWindowVisible(hwnd).as_bool() {
-            return None;
-        }
-        let mut rect = RECT::default();
-        let mut clipped = BOOL::default();
-        if view.GetTextExt(ec, range, &mut rect, &mut clipped).is_ok() && rect.bottom > rect.top {
-            return Some((rect, hwnd));
-        }
-        let mut pt = POINT::default();
-        if GetCaretPos(&mut pt).is_ok() && ClientToScreen(GetFocus(), &mut pt).as_bool() {
-            return Some((
-                RECT {
-                    left: pt.x,
-                    right: pt.x,
-                    top: pt.y,
-                    bottom: pt.y + 20,
-                },
-                hwnd,
-            ));
-        }
-        let bounds = view.GetScreenExt().ok()?;
-        Some((
-            RECT {
-                bottom: bounds.top + 22,
-                ..bounds
-            },
-            hwnd,
-        ))
-    }
-}
-
 #[implement(ITfCompositionSink, ITfTextEditSink, ITfTextLayoutSink)]
 struct Watch {
     owner: Weak<State>,
@@ -242,18 +204,7 @@ impl ITfTextLayoutSink_Impl for Watch_Impl {
         if code != TF_LC_CHANGE || owner.serial.get() != serial || owner.busy.get() {
             return Ok(());
         }
-        // Some hosts only know the caret rectangle after the write lock is released.
-        let _ = request(
-            ctx.ok()?,
-            owner.client,
-            TF_ES_READ | TF_ES_ASYNC,
-            move |ec| {
-                if owner.serial.get() == serial && !owner.busy.get() {
-                    owner.show(ec);
-                }
-                Ok(())
-            },
-        );
+        owner.refresh_location(ctx.ok()?, TF_ES_READ | TF_ES_ASYNC);
         Ok(())
     }
 }

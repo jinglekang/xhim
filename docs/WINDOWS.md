@@ -6,19 +6,10 @@
 
 ## 安装
 
-已有 `xhim-windows-x64.zip` 时，将其完整解压到本地目录。使用当前账户以管理员身份打开 **x64 PowerShell**，进入解压目录后执行以下命令。
+1. 在要使用行鹤的 Windows 账户里，双击可信来源的 `xhim-版本号-x64.msi`，按中文向导安装并确认管理员提示。安装包已包含模型，可离线安装。
+2. 打开记事本，按 **Win + 空格** 选择「行鹤输入法」。在中文模式输入 `uurufa`，按空格应得到「输入法」。
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -Action Install
-```
-
-安装脚本将运行文件复制到 `%ProgramFiles%\XHIM`，注册系统文本服务，为执行安装的账户启用简体中文配置，保留原默认输入法。安装时启动后台，并在当前账户的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下添加 `XHIM`，以后登录时自动启动。只对自己构建或确认来源的包运行上述命令。执行策略参数只用于本次 PowerShell 进程。
-
-打开记事本，按 **Win + 空格** 选择「行鹤输入法」。可在解压目录用以下命令检查 DLL 注册路径、运行文件、后台连接和登录启动项，查询无需管理员权限。
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -Action Status
-```
+程序安装在 `%ProgramFiles%\XHIM`。首次安装为当前账户启用简体中文输入配置，保留原默认输入法。后台通过当前账户的登录启动项 `XHIM` 启动。若安装后后台未运行，可双击安装目录中的 `xhim-engine.exe`，或注销后重新登录。
 
 ## 输入
 
@@ -27,9 +18,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -Action Stat
 - **中**　小鹤双拼和英文混输。无论正在组合还是已经上屏，逗号、句号、问号、引号等常用标点都按中文输入。独立输入数字后紧跟的点和冒号保留半角，方便输入 `3.14` 和 `12:30`。
 - **英**　字母、数字和标点直接交给应用，不弹候选窗。组合期间切到英文会把已敲的按键原样上屏。只想临时输入一段英文时，按 Enter 原样上屏即可，模式保持不变。
 
-输入 `uurufa` 时，应用内显示 `uu'ru'fa`，按空格上屏「输入法」。分隔符由当前页首选的解码结果决定。输入 `ysgittijn` 时，首选「用Git提交」对应 `ys'git'ti'jn`。光标移动、选区和退格按实际按键计算，按 Enter 只提交原始按键。
+输入 `uurufa` 时，应用内显示 `uu'ru'fa`，按空格上屏「输入法」。切换完整候选时，分隔符跟随高亮项的解码结果变化。输入 `ysgittijn` 时，首选「用Git提交」对应 `ys'git'ti'jn`。光标移动、选区和退格按实际按键计算，按 Enter 只提交原始按键。
 
-分音节的按键串只在应用输入框内显示。整串和可分步选择的词、字一起排序，每五项一页。点击或按数字选中对应项，空格选本页首项。分段选词时，顶部预览本页首项拼成的整句。
+分音节的按键串只在应用输入框内显示。整串和可分步选择的词、字一起排序，每五项一页。按 ↑ / ↓ 逐项移动高亮，按空格确认。数字键和鼠标直接选择对应项。分段改选时，顶部预览高亮候选拼成的整句。
+
+候选窗跟随光标。文件资源管理器搜索框等使用隐藏窗口接收按键的控件，由所属窗口提供显示比例，输入位置由 TSF 提供。编辑框暂时无法报告光标位置时，行鹤会查询前一个字符或系统光标的位置，必要时先贴近输入框显示，排版完成后再定位。
 
 候选窗按当前页最长候选和整句预览自动加宽，靠近屏幕右侧时向左移动。超过当前显示器工作区宽度的内容会显示省略号，鼠标悬停可查看全文。测试台的「输入体验」使用相同的候选窗。
 
@@ -45,11 +38,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -Action Stat
 
 |按键|操作|
 |---|---|
-|空格、主键盘 1–5、点击候选|选本页首项或指定项。选短词或单字时保留剩余按键，选完整候选时上屏。局部改选时锁定该段并将光标移回末尾|
-|PageUp / PageDown、减号 / 等号、滚轮|翻页|
+|↑ / ↓|逐项切换高亮候选，跨页连续移动，到第一项或最后一项时停下|
+|空格、主键盘 1–5、点击候选|空格确认高亮项，数字键和鼠标选指定项。选短词或单字时保留剩余按键，选完整候选时上屏。局部改选时锁定该段并将光标移回末尾|
+|PageUp / PageDown、减号 / 等号、滚轮|翻页后高亮新一页的第一项|
 |← / →、Home / End|在按键串内移动，按住 Shift 可选中一段|
 |Backspace / Delete|分步选词后立即按退格可逐步撤销选择。编辑时删除前后按键或选区，删空后取消组合|
-|F2 / Shift + F2|锁定当前页第一项 / 解除整段锁定|
+|F2 / Shift + F2|锁定高亮项 / 解除整段锁定|
 |F3|在本次组合里切换数字直输。左上角显示「数字」时，主键盘 1–5 也输入数字。小键盘数字始终直输|
 |Enter / Esc|按原始按键上屏 / 取消组合并恢复被替换的文字|
 
@@ -75,32 +69,24 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -Action Stat
 
 ## 更新与卸载
 
-日常更新模型、词库、解码器和候选窗时，解压新包，在新包目录用管理员 PowerShell 执行以下命令。应用可以保持打开。
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -Action Update
-```
-
-脚本先用新后台检查随包模型。检查通过后，停止安装目录中的后台，原地覆盖 `xhim-engine.exe`、`model/` 和安装脚本，再启动后台并检查连接。更新保留已注册的 DLL 和个人词库。后台暂不可用时，按键交给应用处理。恢复后，下一次输入会自动连接。如果覆盖中断，请从完整解压的新包重新执行更新。
-
-如果安装目录尚无 `xhim-engine.exe`，首次切换到拆分版需要完整重装。修改了 DLL、注册信息或不兼容的通信协议时也需要完整重装。先切换到其他输入法，保存文档并退出使用过行鹤的应用。用原安装目录中的脚本卸载，再按[安装](#安装)步骤安装新包。
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:ProgramFiles\XHIM\setup.ps1" -Action Uninstall
-```
-
-若 DLL 被占用，注销再登录后重新执行卸载。若注册路径与当前安装目录不一致，脚本会停止，避免误删其他安装。注册失败时检查账户权限、DLL 路径及系统的应用控制策略。
+- **升级**　完成当前输入后，双击更高版本的 MSI。安装程序通过本机管道通知当前账户的行鹤后台退出，等待退出后更新文件并重新启动后台。同版本 DLL 保持原样。更新 DLL 后，已经加载旧版的应用可在下次打开时使用新版。
+- **卸载**　在 Windows「设置 → 应用 → 已安装的应用」中卸载「行鹤输入法」。若正在使用行鹤，卸载程序会尝试切到已启用的其他键盘，优先选择同语言输入法。个人词库保留在本机的 `%LOCALAPPDATA%\xhim\user.tsv`。
+- **文件占用**　Chrome 等应用仍加载 DLL 时，可以保持应用打开。卸载成功时先尝试删除 DLL。如果文件仍被加载，将它改为唯一的临时文件名，在下次系统重启时清理。可以在重启前重装。若其他程序禁止重命名，卸载会报错并尝试回滚。
+- **修复**　重新打开已安装版本的 MSI，选择修复。安装、修复和卸载需要启用 Windows Installer 回滚。若后台未在 5 秒内退出，本次操作中止。早期预览版后台不支持退出请求，升级前可在任务管理器中结束当前账户的 `xhim-engine.exe`。旧版卸载程序仍可能显示文件占用提示，选「忽略」可保留应用。
 
 ## 从源码打包
 
-在 Windows x64 准备 Rust MSVC 工具链、Visual Studio C++ 构建工具、Windows SDK 和 [README](../README.md#快速开始) 列出的三个运行文件。在仓库根目录执行以下命令，无需管理员权限。
+在 Windows x64 准备 Rust MSVC 工具链、Visual Studio C++ 构建工具、Windows SDK 和 [README](../README.md#快速开始) 列出的三个模型文件。在仓库根目录执行以下命令，无需管理员权限。
 
 ```powershell
-cargo test --locked --profile workbench -p xhim-ipc -p xhim-engine -p xhim-tsf
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\crates\xhim-tsf\package.ps1
+cargo xhim package
 ```
 
-输出为 `release/xhim-windows-x64.zip`，包含 `setup.ps1`、`xhim_tsf.dll`、`xhim-engine.exe`、三个模型运行文件和三份词典许可。打包不会注册输入法。分发前请核对[语料与许可](SOURCES.md)。
+生成 `release/xhim-版本号-x64.msi`。首次打包由 Windows 自带的 `curl.exe` 从 NuGet 下载 WiX Toolset 5.0.2 的 SDK 和 UI 扩展，缓存到 Cargo 构建目录的 `wix/5.0.2/`。每次使用前按 [固定的 SHA-256](../crates/xhim-tools/src/package/wix.rs) 校验，再调用 `tar.exe` 解包。
+
+打包命令校验内嵌的 TSF DLL、后台版本和 MSI，再解包并用随包后台检查模型。全部通过后才更新输出文件。这个过程不会注册输入法。正式包包含 DLL、后台、模型和三份词典许可。DLL 嵌入安装操作程序，单独执行 MSI 管理解包只能看到后台、模型和许可文件。分发前请核对[语料与许可](SOURCES.md)。
+
+发布新版时递增根目录 `Cargo.toml` 中的 `[workspace.package].version`。安装包使用 `cargo metadata` 读取的 `xhim-engine` 版本。仅在进程内服务或图标发生变化时，另行递增 `crates/xhim-tsf/Cargo.toml` 的版本号，安装程序会保留同版本 DLL。已安装相同或更高版本时，安装程序会提示并停止。
 
 ## 当前限制
 
