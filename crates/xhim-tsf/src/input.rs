@@ -1,6 +1,6 @@
 use std::ops::Range;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use xhim_core::{ChinesePunctuation, Composition, Engine, Preedit, Session, WordPrefix};
+use xhim_core::{ChinesePunctuation, Choice, Composition, Engine, Preedit, RankedChoice, Session};
 #[cfg(test)]
 mod tests;
 
@@ -184,17 +184,12 @@ impl Display {
     }
 }
 
-enum Choice {
-    Whole(usize),
-    Prefix(WordPrefix),
-}
-
 #[derive(Default)]
 pub struct Input {
     session: Session,
     pub edit: Preedit,
     pub candidates: Composition,
-    choices: Vec<Choice>,
+    pub choices: Vec<RankedChoice>,
     undo_step: bool,
     pub display: Display,
     pub page: usize,
@@ -212,38 +207,15 @@ impl Input {
         }
     }
 
-    fn rebuild_choices(&mut self, engine: &Engine) {
-        let prefixes = if self.edit.can_lock_prefix(&self.candidates) {
-            engine.word_prefixes(&self.candidates.code)
-        } else {
-            vec![]
-        };
-        let mut whole = (0..self.candidates.items.len()).map(Choice::Whole);
-        let mut short = prefixes.into_iter().map(Choice::Prefix);
-        self.choices.clear();
-        // Keep whole-word choices first on every page, without forcing the
-        // user to skip every complete suggestion to reach uncommon characters.
-        while whole.len() > 0 || short.len() > 0 {
-            let n = (PAGE - 2).max(PAGE.saturating_sub(short.len()));
-            let count = whole.len().min(n);
-            self.choices.extend(whole.by_ref().take(count));
-            self.choices.extend(short.by_ref().take(PAGE - count));
-        }
-    }
-
-    pub fn choice_count(&self) -> usize {
-        self.choices.len()
-    }
-
     pub fn choice_text(&self, i: usize) -> Option<&str> {
-        Some(match self.choices.get(i)? {
+        Some(match &self.choices.get(i)?.target {
             Choice::Whole(i) => &self.candidates.items[*i].text,
             Choice::Prefix(prefix) => &prefix.text,
         })
     }
 
     pub fn page_head(&self) -> Option<usize> {
-        match self.choices.get(self.page * PAGE)? {
+        match &self.choices.get(self.page * PAGE)?.target {
             Choice::Whole(index) => Some(*index),
             Choice::Prefix(_) => None,
         }
@@ -280,7 +252,7 @@ impl Input {
                 if !self.edit.can_target(&self.candidates) {
                     return Outcome::Preview;
                 }
-                match choice {
+                match &choice.target {
                     Choice::Prefix(prefix) => {
                         self.undo_step = self.edit.lock_prefix(&self.candidates, prefix);
                     }
@@ -350,7 +322,7 @@ impl Input {
             .session
             .compose_edit(engine, &self.edit, &self.context, false);
         self.page = 0;
-        self.rebuild_choices(engine);
+        self.choices = engine.choices(&self.edit, &self.candidates);
         self.update_display();
         Outcome::Preview
     }

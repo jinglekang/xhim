@@ -10,6 +10,85 @@ pub struct Model {
     input: Vec<f32>,
     output: Vec<f32>,
     bias: Vec<f32>,
+    words: WordModel,
+}
+
+// One embedding per (position, spelling, character). The training dictionary
+// itself is never mapped into the host process.
+struct WordModel {
+    readings: HashMap<([u8; 2], char), usize>,
+    dim: usize,
+    weights: Vec<u8>,
+    scales: Vec<f32>,
+}
+
+impl WordModel {
+    fn read(t: &SafeTensors, metadata: &str) -> Result<Self> {
+        let labels: Vec<String> = serde_json::from_str(metadata)?;
+        let mut readings = HashMap::with_capacity(labels.len());
+        for (i, label) in labels.iter().enumerate() {
+            let (keys, text) = label.split_at_checked(2).context("Invalid reading")?;
+            ensure!(
+                keys.bytes().all(|b| b.is_ascii_lowercase()) && text.chars().count() == 1,
+                "Invalid reading"
+            );
+            let key = (keys.as_bytes().try_into()?, text.chars().next().unwrap());
+            ensure!(readings.insert(key, i).is_none(), "Duplicate reading");
+        }
+        let rows = 4 * readings.len();
+        let tensor = t.tensor("word.weight")?;
+        let dim = *tensor.shape().get(1).context("Missing word dimension")?;
+        ensure!(
+            rows > 0
+                && (1..=4096).contains(&dim)
+                && tensor.dtype() == Dtype::I8
+                && tensor.shape() == [rows, dim],
+            "Invalid word weights"
+        );
+        let scales = floats(t, "word.scale", rows)?;
+        ensure!(
+            scales.iter().all(|s| *s > 0. && *s <= 1.),
+            "Invalid word scale"
+        );
+        Ok(Self {
+            readings,
+            dim,
+            weights: tensor.data().to_vec(),
+            scales,
+        })
+    }
+
+    fn score(&self, keys: &str, text: &str) -> Option<f64> {
+        let n = keys.len() / 2;
+        if !matches!(keys.len(), 4 | 6 | 8) || text.chars().count() != n {
+            return None;
+        }
+        let mut slices: [&[u8]; 4] = [&[]; 4];
+        let mut scale = 1.;
+        for (i, (&key, ch)) in keys
+            .as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(text.chars())
+            .enumerate()
+        {
+            let row = i * self.readings.len() + self.readings.get(&(key, ch))?;
+            let offset = row * self.dim;
+            slices[i] = &self.weights[offset..offset + self.dim];
+            scale *= self.scales[row] as f64;
+        }
+        // Four signed bytes fit in an i32 product, but summing them needs i64.
+        let mut total = 0i64;
+        for j in 0..self.dim {
+            let mut product = 1i32;
+            for row in &slices[..n] {
+                product *= row[j] as i8 as i32;
+            }
+            total += product as i64;
+        }
+        Some(total as f64 * scale)
+    }
 }
 
 fn floats(tensors: &SafeTensors, key: &str, rows: usize) -> Result<Vec<f32>> {
@@ -59,7 +138,7 @@ impl Model {
                 .with_context(|| format!("Missing model field {k}"))
         };
         ensure!(
-            field("format")? == "xhim-neural-5gram-v1"
+            field("format")? == "xhim-neural-5gram-v2"
                 && field("quantization")? == "symmetric-int8-per-row",
             "Unsupported XHIM model"
         );
@@ -87,7 +166,12 @@ impl Model {
             input: matrix(&t, "context", 4 * n, dim)?,
             output: matrix(&t, "output", n, dim)?,
             bias: floats(&t, "output.bias", n)?,
+            words: WordModel::read(&t, field("readings")?)?,
         })
+    }
+    /// Evidence for a complete 2–4 syllable word, independent of sentence context.
+    pub fn word_score(&self, keys: &str, text: &str) -> Option<f64> {
+        self.words.score(keys, text)
     }
     pub fn id(&self, s: &str) -> usize {
         let fallback = match s.as_bytes().first() {

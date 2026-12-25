@@ -82,6 +82,7 @@ pub fn run(dev_only: bool, strict: bool) -> Result<()> {
         checks["passed"], checks["tests"], checks["passRate"]
     );
     checks["editing"] = crate::replay::run()?;
+    checks["wordCoverage"] = crate::eval::word_coverage()?;
     let mut passed_baseline = evaluate("dev", false, Some(&checks))?;
     if !dev_only {
         passed_baseline &= evaluate("test", false, Some(&checks))?;

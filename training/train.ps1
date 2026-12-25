@@ -18,6 +18,7 @@ try {
     Invoke-XhimStep $python @("training/prepare.py")
     Invoke-XhimStep $python @("training/lexicon.py")
     Invoke-XhimStep $python @("tests/check_data.py")
+    Invoke-XhimStep $python @("-u","training/train_words.py")
     Invoke-XhimStep $python @("-u","training/train.py")
     # Train the ranker against candidates from the base quantized model.
     Invoke-XhimStep $python @("training/export.py")

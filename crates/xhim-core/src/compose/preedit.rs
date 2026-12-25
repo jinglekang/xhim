@@ -6,35 +6,7 @@ use std::ops::Range;
 #[derive(Debug)]
 pub struct WordPrefix {
     pub text: String,
-    code: String,
-}
-
-impl Engine {
-    pub fn word_prefixes(&self, code: &str) -> Vec<WordPrefix> {
-        if code.len() < 4 || !code.bytes().all(|b| b.is_ascii_lowercase()) {
-            return Vec::new();
-        }
-        let mut prefixes = Vec::new();
-        // One common multi-character word, then every homophone of the first
-        // syllable, including characters outside the normal beam.
-        let max = (code.len() - 1).min(crate::lexicon::MAX_CN_KEYS);
-        for len in (4..max + 1).step_by(2).rev() {
-            if let Some((text, _)) = self.lex.cn.get(&code[..len]).and_then(|v| v.first()) {
-                prefixes.push(WordPrefix {
-                    text: text.clone(),
-                    code: code[..len].into(),
-                });
-                break;
-            }
-        }
-        if let Some(entries) = self.lex.cn.get(&code[..2]) {
-            prefixes.extend(entries.iter().map(|(text, _)| WordPrefix {
-                text: text.clone(),
-                code: code[..2].into(),
-            }));
-        }
-        prefixes
-    }
+    pub(super) code: String,
 }
 
 /// One uncommitted input. All offsets are UTF-8 byte positions in the original keys.

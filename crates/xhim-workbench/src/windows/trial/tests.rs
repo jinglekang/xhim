@@ -73,18 +73,24 @@ fn exercise() -> Result<()> {
         Ok(())
     };
     drain()?;
+    type_keys("ciku")?;
+    tap(VK_SPACE)?;
+    assert_eq!(text(edit), "词库");
+    unsafe {
+        SetWindowTextW(edit, w!(""))?;
+    }
     type_keys("xkhe")?;
-    tap(VK_4)?;
+    tap(VK_3)?;
     assert_eq!(text(edit), "行he");
     tap(VK_BACK)?;
     assert_eq!(text(edit), "xk'he");
-    tap(VK_4)?;
+    tap(VK_3)?;
     tap(VK_ESCAPE)?;
     assert_eq!(text(edit), "");
     assert!(changes.try_recv().is_err());
     assert!(!file.exists());
     type_keys("xkhe")?;
-    tap(VK_4)?;
+    tap(VK_3)?;
     tap(VK_5)?;
     assert_eq!(text(edit), "行鹤");
     assert_eq!(changes.try_recv(), Ok(true));

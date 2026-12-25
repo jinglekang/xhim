@@ -10,7 +10,7 @@ $files = [ordered]@{
     'setup.ps1' = Join-Path $PSScriptRoot 'setup.ps1'
     'xhim_tsf.dll' = Join-Path $target "$arch\release\xhim_tsf.dll"
 }
-foreach ($name in 'lm.int8.safetensors', 'lexicon.json', 'rank.json', 'jieba-LICENSE.txt', 'pypinyin-LICENSE.txt') {
+foreach ($name in 'lm.int8.safetensors', 'lexicon.json', 'rank.json', 'jieba-LICENSE.txt', 'pypinyin-LICENSE.txt', 'wanxiang-LICENSE.txt') {
     $path = Join-Path $root "model\$name"
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing $path. See docs/TRAINING.md." }
     $files["model/$name"] = $path

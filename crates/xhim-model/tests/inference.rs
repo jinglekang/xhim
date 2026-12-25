@@ -5,7 +5,8 @@ use xhim_model::{Model, Scorer};
 // One hidden unit and five words keep the expected scores hand-checkable.
 fn weights(scale: f32) -> Vec<u8> {
     let meta = HashMap::from([
-        ("format".into(), "xhim-neural-5gram-v1".into()),
+        ("format".into(), "xhim-neural-5gram-v2".into()),
+        ("readings".into(), r#"["ci词","ku库"]"#.into()),
         ("quantization".into(), "symmetric-int8-per-row".into()),
         (
             "vocab".into(),
@@ -16,6 +17,14 @@ fn weights(scale: f32) -> Vec<u8> {
     let scales = scale.to_le_bytes().repeat(20);
     let bias = 0.5f32.to_le_bytes().repeat(5);
     let tensors = [
+        (
+            "word.weight",
+            TensorView::new(Dtype::I8, vec![8, 1], &[2, 0, 0, 254, 3, 0, 0, 6]).unwrap(),
+        ),
+        (
+            "word.scale",
+            TensorView::new(Dtype::F32, vec![8], &scales[..32]).unwrap(),
+        ),
         (
             "context.weight",
             TensorView::new(Dtype::I8, vec![20, 1], &[1; 20]).unwrap(),
@@ -38,6 +47,23 @@ fn weights(scale: f32) -> Vec<u8> {
         ),
     ];
     serialize(tensors, Some(meta)).unwrap()
+}
+
+#[test]
+fn scores_only_aligned_readings_using_signed_quantized_products() {
+    let model = Model::read(&weights(0.5)).unwrap();
+    assert_eq!(model.word_score("ciku", "词库"), Some(-1.0));
+    assert_eq!(model.word_score("cikuci", "词库词"), Some(-1.5));
+    assert_eq!(model.word_score("cikuciku", "词库词库"), Some(-4.5));
+    for (keys, text) in [
+        ("ci", "词"),
+        ("ciku", "库词"),
+        ("cik", "词库"),
+        ("ciku", "词"),
+        ("ciku", "词库词"),
+    ] {
+        assert_eq!(model.word_score(keys, text), None);
+    }
 }
 
 #[test]

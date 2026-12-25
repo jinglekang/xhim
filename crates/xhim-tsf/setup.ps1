@@ -9,7 +9,7 @@ if (![Environment]::Is64BitProcess -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') 
 $dest = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'XHIM'
 $dll = Join-Path $dest 'xhim_tsf.dll'
 $key = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{78DCC8E0-DD29-44EA-B07D-26B711D00079}\InprocServer32'
-$models = 'lm.int8.safetensors', 'lexicon.json', 'rank.json', 'jieba-LICENSE.txt', 'pypinyin-LICENSE.txt'
+$models = 'lm.int8.safetensors', 'lexicon.json', 'rank.json', 'jieba-LICENSE.txt', 'pypinyin-LICENSE.txt', 'wanxiang-LICENSE.txt'
 $registered = if (Test-Path -LiteralPath $key) { (Get-Item -LiteralPath $key).GetValue('') }
 
 if ($Action -eq 'Status') {

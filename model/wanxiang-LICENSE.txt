@@ -1,0 +1,9 @@
+万象拼音基础词库 · amzxyz 与 rime-wanxiang 贡献者
+https://github.com/amzxyz/rime-wanxiang/blob/1cfd0b0aef6f1be3cdf31b9240370135eb77ebc0/dicts/jichu.dict.yaml
+
+Creative Commons Attribution 4.0 International (CC BY 4.0)
+https://creativecommons.org/licenses/by/4.0/
+https://github.com/amzxyz/rime-wanxiang/blob/1cfd0b0aef6f1be3cdf31b9240370135eb77ebc0/LICENSE
+
+行鹤将部分词条按词频筛选，转换为小鹤双拼读音，构造同音负例并训练量化组词权重。
+本包不含原始词库。

@@ -9,6 +9,10 @@
     "sha256": "4fef516c4967d22a691a605ebc6e80b1c2a69451b8a5528f4e8ab6eb5fa3a593",
     "baseline_sha256": "35878ceb06d53511cc0137aa7fb6e8c3e31abafa8bdc1fe24ca43800a64d59c3"
   },
+  "jichu.dict.yaml": {
+    "url": "https://raw.githubusercontent.com/amzxyz/rime-wanxiang/1cfd0b0aef6f1be3cdf31b9240370135eb77ebc0/dicts/jichu.dict.yaml",
+    "sha256": "ba5766d03b06f07d5b938aaa57461c6d50c06e06de47c536bb43862091feb6d6"
+  },
   "wiki.parquet": {
     "url": "https://huggingface.co/datasets/wikimedia/wikipedia/resolve/b04c8d1ceb2f5cd4588862100d08de323dccfbaa/20231101.zh/train-00001-of-00006.parquet",
     "sha256": "038b08e5aae38b5a1671794cee3fa0d4952c0d00fa0890a903d2de3f3fe5f703"

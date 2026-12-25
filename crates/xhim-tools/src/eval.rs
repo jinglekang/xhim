@@ -30,6 +30,7 @@ fn fingerprint() -> Result<String> {
         include_str!("../../xhim-core/src/lexicon.rs"),
         include_str!("../../xhim-core/src/compose.rs"),
         include_str!("../../xhim-core/src/compose/preedit.rs"),
+        include_str!("../../xhim-core/src/compose/choices.rs"),
     ] {
         hash.update(source.replace("\r\n", "\n"));
     }
@@ -164,6 +165,23 @@ fn write_report(path: &Path, value: &impl serde::Serialize) -> Result<()> {
     bytes.push(b'\n');
     fs::write(path, bytes)?;
     Ok(())
+}
+
+/// Training-set coverage is separate from held-out accuracy and its fixed baseline.
+pub fn word_coverage() -> Result<Value> {
+    let buf = fs::read("data/processed/word_keys.json")?;
+    let data: Samples = serde_json::from_slice(&buf)?;
+    let engine = Engine::load("model")?;
+    let result = Results::measure(&engine, &data, QueryOptions::default(), false, false)?;
+    let overall = result.total.scores()?;
+    println!("公开词库训练样本覆盖（不计入独立评测）");
+    println!("              样本     首选      前五      前十     忽略大小写   MRR@10");
+    for (group, scores) in &result.scores {
+        show_scores(group, scores);
+    }
+    show_scores("words", &overall);
+    Ok(json!({"keysSha256":format!("{:x}", Sha256::digest(&buf)),
+              "groups":result.scores, "overall":overall}))
 }
 
 pub fn evaluate(split: &str, sweep: bool, checks: Option<&Value>) -> Result<bool> {

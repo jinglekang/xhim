@@ -4,6 +4,7 @@ use super::{
 };
 #[cfg(test)]
 mod tests;
+mod tooltip;
 use std::{
     cell::{Cell, RefCell},
     mem::size_of,
@@ -16,7 +17,7 @@ use windows::{
         Graphics::Gdi::*,
         UI::{
             Accessibility::NotifyWinEvent,
-            Controls::WM_MOUSELEAVE,
+            Controls::{WM_MOUSEHOVER, WM_MOUSELEAVE},
             HiDpi::GetDpiForWindow,
             Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent},
             WindowsAndMessaging::*,
@@ -30,7 +31,7 @@ const HEADER: i32 = 33;
 const ROW: i32 = 32;
 const PAD: i32 = 5;
 const RADIUS: i32 = 10;
-const PAGE_WIDTH: i32 = 60;
+const META_WIDTH: i32 = 48;
 const INK: u32 = 0x1b2636;
 const MUTED: u32 = 0x596575;
 const RED: u32 = 0xab372d;
@@ -56,19 +57,23 @@ fn rounded(area: RECT, radius: i32) -> HRGN {
     }
 }
 
+struct Row {
+    text: String,
+    kind: xhim_core::ChoiceKind,
+    score: u8,
+}
+
 #[derive(Default)]
 pub(super) struct Panel {
     digits: bool,
     preview: String,
-    page: String,
-    rows: Vec<String>,
+    rows: Vec<Row>,
     dpi: i32,
 }
 
 impl Panel {
     pub(super) fn from_input(input: &Input) -> Self {
         let start = input.page * PAGE;
-        let pages = input.choice_count().div_ceil(PAGE);
         let mut preview = String::new();
         if (!input.candidates.prefix.is_empty() || !input.candidates.suffix.is_empty())
             && let Some(index) = input.page_head()
@@ -81,13 +86,12 @@ impl Panel {
         Self {
             digits: input.digits,
             preview,
-            page: if pages > 1 {
-                format!("{} / {pages}", input.page + 1)
-            } else {
-                String::new()
-            },
-            rows: (start..start + PAGE)
-                .filter_map(|i| input.choice_text(i).map(str::to_owned))
+            rows: (start..(start + PAGE).min(input.choices.len()))
+                .map(|i| Row {
+                    text: input.choice_text(i).unwrap().into(),
+                    kind: input.choices[i].kind,
+                    score: input.choices[i].score,
+                })
                 .collect(),
             dpi: 96,
         }
@@ -181,7 +185,6 @@ impl Panel {
         unsafe {
             let old = SelectObject(dc, small.into());
             let bg = SetBkMode(dc, TRANSPARENT);
-            let page_width = if self.page.is_empty() { 0 } else { PAGE_WIDTH };
             let top = self.rows_top();
             if self.digits {
                 label("数字", rect(13, 0, 33, HEADER), RED, DT_LEFT);
@@ -190,12 +193,12 @@ impl Panel {
                 let x = if self.digits { 52 } else { 13 };
                 label(
                     &self.preview,
-                    rect(x, 0, WIDTH - x - 14 - page_width, HEADER),
+                    rect(x, 0, WIDTH - x - 14, HEADER),
                     MUTED,
                     DT_LEFT,
                 );
             }
-            for (i, text) in self.rows.iter().enumerate() {
+            for (i, row) in self.rows.iter().enumerate() {
                 let y = top + i as i32 * ROW;
                 let background = match (i == 0, hovered == Some(i)) {
                     (true, true) => Some(PRIMARY_HOVER),
@@ -217,29 +220,25 @@ impl Panel {
                 }
                 SelectObject(dc, normal.into());
                 let x = if self.digits { 13 } else { 40 };
-                let right = if i == 0 && !self.has_header() {
-                    14 + page_width
-                } else {
-                    12
-                };
+                let meta = WIDTH - 14 - META_WIDTH;
                 label(
-                    text,
-                    rect(x, y, WIDTH - x - right, ROW),
+                    &row.text,
+                    rect(x, y, meta - x - 5, ROW),
                     if i == 0 { RED } else { INK },
                     DT_LEFT,
                 );
-            }
-            if !self.page.is_empty() {
-                let (y, h) = if self.has_header() {
-                    (0, HEADER)
-                } else {
-                    (top, ROW)
-                };
                 SelectObject(dc, small.into());
+                let tint = if i == 0 { RED } else { MUTED };
                 label(
-                    &self.page,
-                    rect(WIDTH - 14 - PAGE_WIDTH, y, PAGE_WIDTH, h),
-                    MUTED,
+                    tooltip::legend(row.kind).0,
+                    rect(meta, y, 20, ROW),
+                    tint,
+                    DT_CENTER,
+                );
+                label(
+                    &row.score.to_string(),
+                    rect(meta + 20, y, META_WIDTH - 20, ROW),
+                    tint,
                     DT_RIGHT,
                 );
             }
@@ -254,6 +253,7 @@ impl Panel {
 struct View {
     panel: RefCell<Panel>,
     hovered: Cell<Option<usize>>,
+    tip: tooltip::Hover,
     notify: Rc<dyn Fn(Key)>,
 }
 
@@ -303,13 +303,24 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 }
                 WM_MOUSEMOVE => {
                     view.hover(hwnd, view.hit(lp));
+                    if let Ok(panel) = view.panel.try_borrow() {
+                        view.tip.track(hwnd, &panel, lp);
+                    }
+                    return LRESULT(0);
+                }
+                WM_MOUSEHOVER => {
+                    if let Ok(panel) = view.panel.try_borrow() {
+                        view.tip.show(hwnd, &panel, lp);
+                    }
                     return LRESULT(0);
                 }
                 WM_MOUSELEAVE => {
+                    view.tip.clear();
                     view.hover(hwnd, None);
                     return LRESULT(0);
                 }
                 WM_LBUTTONUP | WM_MOUSEWHEEL => {
+                    view.tip.clear();
                     let action = if msg == WM_MOUSEWHEEL {
                         Some(Key::Page(((wp.0 >> 16) as i16) < 0))
                     } else {
@@ -359,6 +370,7 @@ impl Popup {
         let view = Box::new(View {
             panel: RefCell::default(),
             hovered: Cell::default(),
+            tip: tooltip::Hover::default(),
             notify: Rc::new(notify),
         });
         unsafe {
@@ -401,6 +413,7 @@ impl Popup {
     }
 
     fn set_panel(&self, panel: Panel) -> Result<()> {
+        self.view.tip.clear();
         let (right, bottom) = panel.size();
         if self.view.panel.borrow().size() != (right, bottom) {
             let region = rounded(
@@ -464,6 +477,7 @@ impl Popup {
     }
 
     pub fn hide(&self) {
+        self.view.tip.clear();
         self.view.hovered.set(None);
         unsafe {
             if ShowWindow(self.hwnd, SW_HIDE).as_bool() {
@@ -480,6 +494,7 @@ impl Popup {
 
 impl Drop for Popup {
     fn drop(&mut self) {
+        self.view.tip.clear();
         unsafe {
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
             let _ = DestroyWindow(self.hwnd);

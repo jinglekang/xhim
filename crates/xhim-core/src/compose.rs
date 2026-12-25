@@ -1,4 +1,6 @@
+mod choices;
 mod preedit;
+pub use choices::{Choice, ChoiceKind, RankedChoice};
 pub use preedit::{Preedit, WordPrefix};
 
 use super::{Candidate, Engine, QueryOptions, add_raw, is_code};

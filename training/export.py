@@ -8,7 +8,7 @@ from safetensors.numpy import save_file
 from paths import CHECKPOINTS, MODEL
 
 
-def export(checkpoint, destination):
+def export(checkpoint, words_checkpoint, destination):
     saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
     vocab, state = saved["vocab"], saved["state_dict"]
     n, dim = state["output.weight"].shape
@@ -19,17 +19,27 @@ def export(checkpoint, destination):
     tensors = {"output.bias": state["output.bias"].numpy()}
     if tensors["output.bias"].shape != (n,) or not np.isfinite(tensors["output.bias"]).all():
         raise ValueError("Invalid output bias")
-    for name, rows in [("context", 4*n), ("output", n)]:
-        matrix = state[name+".weight"].numpy()
-        if matrix.shape != (rows, dim) or not np.isfinite(matrix).all():
+    words = torch.load(words_checkpoint, map_location="cpu", weights_only=True)
+    readings = words["vocab"]
+    if not readings or readings != sorted(set(readings)):
+        raise ValueError("Invalid word vocabulary")
+    weights = words["weight"]
+    for name, tensor, rows, width in [
+        ("context", state["context.weight"], 4*n, dim),
+        ("output", state["output.weight"], n, dim),
+        ("word", weights, 4*len(readings), weights.shape[1]),
+    ]:
+        matrix = tensor.numpy()
+        if not width or matrix.shape != (rows, width) or not np.isfinite(matrix).all():
             raise ValueError(f"Invalid {name} weights")
         scale = np.maximum(np.abs(matrix).max(axis=1), 1e-6) / 127
         tensors[name+".scale"] = scale.astype("<f4")
         tensors[name+".weight"] = np.rint(matrix / scale[:, None]).astype("i1")
     metadata = {
-        "format": "xhim-neural-5gram-v1",
+        "format": "xhim-neural-5gram-v2",
         "quantization": "symmetric-int8-per-row",
         "vocab": json.dumps(vocab, ensure_ascii=False, separators=(",", ":")),
+        "readings": json.dumps(readings, ensure_ascii=False, separators=(",", ":")),
         "logz": json.dumps(saved["logz"], allow_nan=False),
     }
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -40,4 +50,4 @@ def export(checkpoint, destination):
 
 
 if __name__ == "__main__":
-    export(CHECKPOINTS / "lm.pt", MODEL / "lm.int8.safetensors")
+    export(CHECKPOINTS / "lm.pt", CHECKPOINTS / "words.pt", MODEL / "lm.int8.safetensors")

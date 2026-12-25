@@ -8,6 +8,7 @@
 |MDN 文档|translated-content 的 files/zh-cn 目录下的 index.md。正文清洗后用于训练，另从训练集原文（含代码和标记）统计英文标识符|[MDN 贡献者及修订记录](https://github.com/mdn/translated-content/tree/58184de02739b4908bb027ec8abab48a45b17dbf/files/zh-cn) · [正文 CC BY-SA 2.5](https://github.com/mdn/translated-content/blob/58184de02739b4908bb027ec8abab48a45b17dbf/LICENSE.md)|
 |中文维基百科|20231101.zh 的 train-00001-of-00006，取每篇开头至多 1,600 字，训练部分约 4,200 万字符|[维基百科贡献者](https://zh.wikipedia.org/) · [Wikimedia 数据卡与许可说明](https://huggingface.co/datasets/wikimedia/wikipedia) · [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) / GFDL|
 |词频和词条|jieba 0.42.1 的 dict.txt 中的中文词条，筛选长度和频率，转为双拼索引|[fxsjy/jieba](https://github.com/fxsjy/jieba) · MIT，许可文本见 model/jieba-LICENSE.txt|
+|短词与读音|[万象基础词库 jichu.dict.yaml](https://github.com/amzxyz/rime-wanxiang/blob/1cfd0b0aef6f1be3cdf31b9240370135eb77ebc0/dicts/jichu.dict.yaml)，筛选二至四字词，转为小鹤双拼读音并构造同音负例，训练组词权重|amzxyz 与万象拼音贡献者 · [CC BY 4.0](https://github.com/amzxyz/rime-wanxiang/blob/1cfd0b0aef6f1be3cdf31b9240370135eb77ebc0/LICENSE)，[随包署名和修改说明](../model/wanxiang-LICENSE.txt)|
 |词组读音与多音字|pypinyin 0.56.0，辅以人工常见读音表|[python-pinyin](https://github.com/mozillazg/python-pinyin) · MIT，许可文本见 model/pypinyin-LICENSE.txt|
 |繁简转换|OpenCC 1.4.2 的 t2s|[OpenCC](https://github.com/BYVoid/OpenCC) · Apache-2.0|
 |双拼键位依据|小鹤双拼，独立实现音节转换|[小鹤官网](https://flypy.cc/) · [Rime 小鹤规则](https://github.com/rime/rime-double-pinyin/blob/master/double_pinyin_flypy.schema.yaml)|

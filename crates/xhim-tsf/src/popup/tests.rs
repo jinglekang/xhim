@@ -4,9 +4,12 @@ use std::{cell::Cell, ptr};
 fn sample(dpi: i32) -> Panel {
     Panel {
         preview: String::new(),
-        page: "1 / 4".into(),
         rows: ["AI大模型", "爱大模型", "AI大漠行", "爱大漠行", "aidamoxk"]
-            .map(String::from)
+            .map(|text| Row {
+                text: text.into(),
+                kind: xhim_core::ChoiceKind::Word,
+                score: 100,
+            })
             .into(),
         dpi,
         digits: false,
@@ -145,6 +148,72 @@ fn hover_follows_rows_without_selecting_or_surviving_a_new_panel() -> Result<()>
 }
 
 #[test]
+fn symbols_follow_the_ranked_candidate_and_personal_dictionary() -> Result<()> {
+    let engine = crate::service::shared_model()?;
+    for (keys, expected, symbol) in [
+        ("ci", "此", "●"),
+        ("git", "Git", "A"),
+        ("ysgittijn", "用Git提交", "A+"),
+        ("xkhe", "行鹤", "★"),
+    ] {
+        let mut session = xhim_core::Session::default();
+        session.set_dictionary([("xkhe".into(), "行鹤".into())]);
+        let mut input = Input::new(session, String::new());
+        for ch in keys.chars() {
+            input.apply(Key::Type(ch), &engine);
+        }
+        let panel = Panel::from_input(&input);
+        let first = &panel.rows[0];
+        assert_eq!(first.text, expected);
+        assert_eq!(tooltip::legend(first.kind).0, symbol);
+        assert_eq!(first.score, 100);
+    }
+    Ok(())
+}
+
+#[test]
+fn metadata_hover_explains_the_current_target_and_preserves_focus() -> Result<()> {
+    let popup = Popup::new(|_| panic!("tooltip must not select a candidate"))?;
+    let mut panel = sample(144);
+    panel.rows[1].kind = xhim_core::ChoiceKind::Prefix;
+    let at = |x, y| LPARAM(((panel.px(y) as isize) << 16) | panel.px(x) as isize);
+    let text = at(64, PAD + ROW + 10);
+    let icon = at(WIDTH - 52, PAD + ROW + 10);
+    let score = at(WIDTH - 26, PAD + ROW + 10);
+    popup.set_panel(panel)?;
+    unsafe {
+        let focus = windows::Win32::UI::Input::KeyboardAndMouse::GetFocus();
+        let send = |msg, lp| {
+            SendMessageW(popup.hwnd, msg, None, Some(lp));
+        };
+        send(WM_MOUSEMOVE, text);
+        send(WM_MOUSEHOVER, text);
+        assert!(popup.view.tip.hwnd.get().is_invalid());
+        for (lp, description) in [(icon, "分步选字"), (score, "相对排序分")] {
+            send(WM_MOUSEMOVE, lp);
+            assert!(popup.view.tip.hwnd.get().is_invalid());
+            send(WM_MOUSEHOVER, lp);
+            let tip = popup.view.tip.hwnd.get();
+            assert!(!tip.is_invalid());
+            let mut buf = [0; 100];
+            let n = GetWindowTextW(tip, &mut buf);
+            assert!(String::from_utf16_lossy(&buf[..n as usize]).contains(description));
+            assert_eq!(
+                windows::Win32::UI::Input::KeyboardAndMouse::GetFocus(),
+                focus
+            );
+        }
+        send(WM_MOUSELEAVE, LPARAM(0));
+        assert!(popup.view.tip.hwnd.get().is_invalid());
+        send(WM_MOUSEMOVE, icon);
+        popup.set_panel(sample(144))?;
+        send(WM_MOUSEHOVER, icon);
+        assert!(popup.view.tip.hwnd.get().is_invalid());
+    }
+    Ok(())
+}
+
+#[test]
 fn candidate_click_does_not_activate_the_window() -> Result<()> {
     let received = Rc::new(Cell::new(None));
     let target = received.clone();
@@ -178,11 +247,14 @@ fn header_only_adds_information_missing_from_the_edit_field() {
     let panel = Panel::from_input(&input);
     assert!(!panel.has_header());
     assert_eq!(panel.size(), (282, 170));
-    assert!(panel.page.starts_with("1 / "));
+    assert_eq!(panel.rows[0].score, 100);
+    assert_eq!(tooltip::legend(panel.rows[0].kind).0, "◆");
+    let last = panel.rows.last().unwrap().score;
     input.apply(Key::Page(true), &engine);
     let panel = Panel::from_input(&input);
     assert!(!panel.has_header());
-    assert!(panel.page.starts_with("2 / "));
+    assert!(panel.rows[0].score <= last);
+    assert!(panel.rows[0].score < 100);
     input.apply(Key::Digits, &engine);
     let panel = Panel::from_input(&input);
     assert!(panel.has_header() && panel.preview.is_empty());
@@ -197,19 +269,21 @@ fn header_only_adds_information_missing_from_the_edit_field() {
         literal.apply(Key::Type(ch), &engine);
     }
     let panel = Panel::from_input(&literal);
-    assert!(panel.page.is_empty() && !panel.has_header());
+    assert!(!panel.has_header());
 }
 
 #[test]
 fn native_candidate_rendering() -> Result<()> {
     let engine = crate::service::shared_model()?;
     let mut input = Input::default();
-    for ch in "uurufa".chars() {
+    for ch in "ciku".chars() {
         input.apply(Key::Type(ch), &engine);
     }
     let panel = Panel::from_input(&input);
     assert!(panel.preview.is_empty());
-    assert_eq!(panel.rows.first().unwrap(), "输入法");
+    assert_eq!(panel.rows[0].text, "词库");
+    assert_eq!(tooltip::legend(panel.rows[0].kind).0, "◆");
+    assert_eq!(tooltip::legend(panel.rows[1].kind).0, "→");
     let (w, h) = panel.size();
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {

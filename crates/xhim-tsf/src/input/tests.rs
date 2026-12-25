@@ -13,7 +13,7 @@ fn type_keys(engine: &Engine, keys: &str) -> Input {
 }
 
 fn pick(input: &mut Input, engine: &Engine, text: &str) -> Outcome {
-    let index = (0..input.choice_count())
+    let index = (0..input.choices.len())
         .find(|&i| input.choice_text(i) == Some(text))
         .unwrap_or_else(|| panic!("missing {text} for {}", input.candidates.code));
     while input.page != index / PAGE {
@@ -23,16 +23,52 @@ fn pick(input: &mut Input, engine: &Engine, text: &str) -> Outcome {
 }
 
 #[test]
+fn short_words_and_prefixes_are_ranked_before_paging() {
+    let engine = shared_model().unwrap();
+    let mut input = type_keys(&engine, "ciku");
+    let page = std::array::from_fn(|i| input.choice_text(i).unwrap());
+    assert_eq!(page, ["词库", "词", "此", "次", "刺"]);
+    assert_eq!(input.choices[0].score, 100);
+    assert!(
+        input
+            .choices
+            .windows(2)
+            .all(|pair| pair[0].score >= pair[1].score)
+    );
+    assert!(
+        input.choices[1..PAGE]
+            .iter()
+            .all(|r| matches!(r.target, Choice::Prefix(_)))
+    );
+    let mut indices: Vec<_> = input
+        .choices
+        .iter()
+        .filter_map(|r| match r.target {
+            Choice::Whole(i) => Some(i),
+            _ => None,
+        })
+        .collect();
+    indices.sort_unstable();
+    assert_eq!(
+        indices,
+        (0..input.candidates.items.len()).collect::<Vec<_>>()
+    );
+    assert!(matches!(
+        input.apply(Key::Pick(1), &engine),
+        Outcome::Preview
+    ));
+    assert_eq!(input.display.text, "词ku");
+    input.apply(Key::Erase(true), &engine);
+    assert!(matches!(input.apply(Key::Pick(0), &engine), Outcome::Commit(s) if s=="词库"));
+}
+
+#[test]
 fn build_unlisted_word_with_a_prefix_and_keep_raw_keys_editable() {
     let engine = shared_model().unwrap();
     let mut input = type_keys(&engine, "xkhe");
-    assert_eq!(input.choice_text(3), Some("行"));
     let original = input.display.text.clone();
     let first = input.candidates.text(0);
-    assert!(matches!(
-        input.apply(Key::Pick(3), &engine),
-        Outcome::Preview
-    ));
+    assert!(matches!(pick(&mut input, &engine, "行"), Outcome::Preview));
     assert_eq!(input.candidates.code, "he");
     assert_eq!(input.display.text, "行he");
     assert_eq!(input.display.selection(4..4), 3..3);
@@ -100,10 +136,13 @@ fn prefix_choices_follow_pages_and_do_not_replace_complete_candidates() {
         input.choice_text(0),
         Some(input.candidates.items[0].text.as_str())
     );
-    let last = input
-        .choice_text(input.choice_count() - 1)
-        .unwrap()
-        .to_owned();
+    let last_prefix = input
+        .choices
+        .iter()
+        .rposition(|row| matches!(row.target, Choice::Prefix(_)))
+        .unwrap();
+    assert!(last_prefix >= PAGE);
+    let last = input.choice_text(last_prefix).unwrap().to_owned();
     assert!(matches!(pick(&mut input, &engine, &last), Outcome::Preview));
     assert_eq!(input.page, 0);
     assert_eq!(input.candidates.prefix, format!("你好，{last}"));
@@ -122,13 +161,13 @@ fn prefix_choices_leave_literals_numbers_and_explicit_selections_alone() {
     let engine = shared_model().unwrap();
     for code in ["ai", "GitHub", "user_name", "3.14", "wohxle100yr", "a@b.cn"] {
         let input = type_keys(&engine, code);
-        assert_eq!(input.choice_count(), input.candidates.items.len(), "{code}");
+        assert_eq!(input.choices.len(), input.candidates.items.len(), "{code}");
     }
     let mut input = type_keys(&engine, "xkhe");
     input.apply(Key::Move(VK_HOME.0.into(), false), &engine);
-    assert_eq!(input.choice_count(), input.candidates.items.len());
+    assert_eq!(input.choices.len(), input.candidates.items.len());
     input.apply(Key::Lock(false), &engine);
-    assert_eq!(input.choice_count(), input.candidates.items.len());
+    assert_eq!(input.choices.len(), input.candidates.items.len());
 }
 
 #[test]

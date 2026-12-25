@@ -3,7 +3,9 @@ mod compose;
 mod lexicon;
 pub mod words;
 use anyhow::{Context, Result, ensure};
-pub use compose::{ChinesePunctuation, Composition, Preedit, Session, WordPrefix};
+pub use compose::{
+    ChinesePunctuation, Choice, ChoiceKind, Composition, Preedit, RankedChoice, Session, WordPrefix,
+};
 use indexmap::IndexMap;
 use lexicon::Lexicon;
 use regex::Regex;
@@ -382,6 +384,26 @@ impl Engine {
         }
         if raw == k {
             self.restore_case(&mut rows, context);
+        }
+        if let Some((_, lm)) = rank
+            && matches!(raw.len(), 4 | 6 | 8)
+            && let Some(first) = rows.iter().min_by(|a, b| a.cost.total_cmp(&b.cost))
+            && first.kind == "exact"
+            && first.syllables.len() * 2 == raw.len()
+        {
+            // A short phrase can also be a sentence. Only replace an existing
+            // segmentation when the whole query is a single two-syllable word.
+            let unsegmented = first.parts.len() == first.syllables.len();
+            let floor = if unsegmented { 4.0 } else { 8.0 };
+            for row in &mut rows {
+                if (unsegmented || raw.len() == 4)
+                    && row.kind == "exact"
+                    && row.syllables.len() * 2 == raw.len()
+                    && let Some(score) = lm.word_score(raw, &row.text)
+                {
+                    row.cost -= (score - floor).clamp(0., 8.);
+                }
+            }
         }
         for r in &mut rows {
             if Some(&r.text) == preferred && r.kind == "exact" {
