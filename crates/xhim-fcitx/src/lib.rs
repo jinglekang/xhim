@@ -1,0 +1,249 @@
+//! Fcitx owns the input contexts. All calls run on its event thread.
+#![cfg(target_os = "linux")]
+
+use std::{
+    ffi::{CStr, c_char},
+    os::unix::ffi::OsStrExt,
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::Path,
+    sync::Arc,
+};
+use xhim_core::{Engine, words::Personal};
+use xhim_engine::input::{Direction, Input, Key, Learning, Outcome, PAGE, punctuation};
+
+unsafe extern "C" {
+    fn xhim_factory() -> *mut std::ffi::c_void;
+}
+
+// Fcitx 5.1.7 and newer share this factory entry point. C++ owns the singleton.
+#[unsafe(no_mangle)]
+extern "C" fn fcitx_addon_factory_instance() -> *mut std::ffi::c_void {
+    unsafe { xhim_factory() }
+}
+
+struct Model {
+    engine: Engine,
+    personal: Option<Arc<Personal>>,
+}
+
+#[derive(Default)]
+struct State {
+    input: Option<Input>,
+    choices: Vec<Bytes>,
+    commit: String,
+    learning: Option<Learning>,
+}
+
+// The caller copies these borrowed slices before updating the input panel.
+// Their backing strings live until the next key or destruction of this state.
+#[repr(C)]
+#[derive(Default)]
+struct Bytes {
+    data: *const u8,
+    len: usize,
+}
+
+impl From<&str> for Bytes {
+    fn from(text: &str) -> Self {
+        Self {
+            data: text.as_ptr(),
+            len: text.len(),
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct View {
+    preedit: Bytes,
+    commit: Bytes,
+    choices: *const Bytes,
+    count: usize,
+    page_size: usize,
+    highlighted: usize,
+    start: usize,
+    end: usize,
+    cursor: usize,
+    digits: bool,
+}
+
+// Fcitx supplies printable ASCII or the canonical key name. Shortcuts,
+// releases, secure fields and input method switching are handled by Fcitx.
+fn translate(symbol: &str, shift: bool, digits: Option<bool>) -> Option<Key> {
+    use Key::*;
+    if let [b] = symbol.as_bytes() {
+        let ch = *b as char;
+        if ch.is_ascii_alphabetic() {
+            return Some(Type(ch));
+        }
+        if digits.is_none() {
+            return punctuation("", ch).map(|_| Punctuation(ch));
+        }
+        return Some(match ch {
+            ' ' => Confirm,
+            '-' => Page(false),
+            '=' => Page(true),
+            '1'..='5' if digits == Some(false) => Pick((b - b'1') as usize),
+            _ if ch.is_ascii_graphic() => Type(ch),
+            _ => return None,
+        });
+    }
+    digits?;
+    Some(match symbol {
+        "Escape" => Cancel,
+        "Return" | "KP_Enter" => Literal,
+        "Up" | "Down" if !shift => Step(symbol == "Down"),
+        "BackSpace" => Erase(true),
+        "Delete" => Erase(false),
+        "Home" => Move(Direction::Home, shift),
+        "End" => Move(Direction::End, shift),
+        "Left" => Move(Direction::Left, shift),
+        "Right" => Move(Direction::Right, shift),
+        "F2" => Lock(shift),
+        "F3" if !shift => Digits,
+        "Page_Up" | "Prior" if !shift => Page(false),
+        "Page_Down" | "Next" if !shift => Page(true),
+        _ => match symbol.as_bytes() {
+            [b'K', b'P', b'_', b @ b'0'..=b'9'] => Type(*b as char),
+            _ => return None,
+        },
+    })
+}
+
+impl State {
+    fn step(&mut self, model: &Model, key: Key, context: &str, selected: i32) -> View {
+        if let Key::Punctuation(ch) = key {
+            self.commit = punctuation(context, ch).unwrap().into();
+            return View {
+                commit: self.commit.as_str().into(),
+                ..View::default()
+            };
+        }
+        let input = self.input.get_or_insert_with(|| {
+            let session = model
+                .personal
+                .as_ref()
+                .map(|p| p.session())
+                .unwrap_or_default();
+            Input::new(session, context.to_owned())
+        });
+        // Page buttons and mouse selection may move the native list independently.
+        if let Ok(index) = usize::try_from(selected) {
+            input.highlight(index);
+        }
+        match input.apply(key, &model.engine) {
+            Outcome::Cancel => View::default(),
+            Outcome::Commit(text) => {
+                self.learning = input.learning(key, &model.engine, &text);
+                self.commit = text;
+                View {
+                    commit: self.commit.as_str().into(),
+                    ..View::default()
+                }
+            }
+            Outcome::Preview => {
+                self.choices.clear();
+                self.choices.extend(
+                    (0..input.choices.len()).map(|i| Bytes::from(input.choice_text(i).unwrap())),
+                );
+                let raw = input.edit.selection();
+                let selection = input.display.byte_selection(raw.clone());
+                View {
+                    preedit: input.display.text.as_str().into(),
+                    choices: self.choices.as_ptr(),
+                    count: self.choices.len(),
+                    page_size: PAGE,
+                    highlighted: input.highlighted,
+                    start: selection.start,
+                    end: selection.end,
+                    cursor: if input.cursor == raw.start {
+                        selection.start
+                    } else {
+                        selection.end
+                    },
+                    digits: input.digits,
+                    ..View::default()
+                }
+            }
+        }
+    }
+}
+
+// Only called from addon.cpp. Paths are native NUL-terminated byte strings.
+// Each returned allocation has a single C++ owner with a matching deleter.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn xhim_load(model: *const c_char, user: *const c_char) -> *mut Model {
+    catch_unwind(|| {
+        let model = unsafe { CStr::from_ptr(model) };
+        let user = unsafe { CStr::from_ptr(user) };
+        let path = Path::new(std::ffi::OsStr::from_bytes(model.to_bytes()));
+        let data = Path::new(std::ffi::OsStr::from_bytes(user.to_bytes()));
+        if !path.is_absolute() {
+            return std::ptr::null_mut();
+        }
+        let Ok(engine) = Engine::load(path) else {
+            return std::ptr::null_mut();
+        };
+        let personal = if data.is_absolute() {
+            Personal::open(data).ok()
+        } else {
+            None
+        };
+        Box::into_raw(Box::new(Model { engine, personal }))
+    })
+    .unwrap_or_default()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn xhim_unload(model: *mut Model) {
+    let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(model) })));
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn xhim_create() -> *mut State {
+    Box::into_raw(Box::<State>::default())
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn xhim_destroy(state: *mut State) {
+    let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(state) })));
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn xhim_key(
+    model: &Model,
+    state: &mut State,
+    symbol: *const c_char,
+    shift: bool,
+    context: *const c_char,
+    selected: i32,
+    view: &mut View,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        let symbol = unsafe { CStr::from_ptr(symbol) }
+            .to_str()
+            .unwrap_or_default();
+        let Some(key) = translate(symbol, shift, state.input.as_ref().map(|i| i.digits)) else {
+            return false;
+        };
+        let context = unsafe { CStr::from_ptr(context) }
+            .to_str()
+            .unwrap_or_default();
+        *view = state.step(model, key, context, selected);
+        true
+    }))
+    .unwrap_or_else(|_| {
+        // Drop the failed composition without unwinding through Fcitx.
+        *view = View::default();
+        true
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn xhim_committed(model: &Model, state: &mut State) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if let (Some(learning), Some(personal)) = (state.learning.take(), &model.personal) {
+            learning.save(personal);
+        }
+    }));
+}

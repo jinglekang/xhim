@@ -1,0 +1,16 @@
+[package]
+name = "xhim-fcitx"
+version.workspace = true
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "linux")'.build-dependencies]
+cc = "1"
+pkg-config = "0.3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+xhim-core = { path = "../xhim-core" }
+xhim-engine = { path = "../xhim-engine" }

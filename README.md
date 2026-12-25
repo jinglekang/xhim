@@ -2,7 +2,7 @@
 
 行鹤（XHIM）是用 Rust 编写的离线输入法引擎，支持小鹤双拼和英文混打。输入 `woysaixpddma` 可以得到「我用AI写代码」。同一组按键 `ai`，接在「我」后面首选「爱」，接在「生成式」后面首选「AI」。
 
-Windows x64 可双击 MSI [安装原生输入法预览版](docs/WINDOWS.md#安装)。调试候选和复测错例可使用独立的[测试台](docs/WORKBENCH.md)。
+Windows x64 可通过 [MSI 安装行鹤](docs/WINDOWS.md#安装)，Linux 可使用 [Fcitx 5 原生插件](docs/FCITX.md)。两端共用 Rust 输入引擎，支持分步选词和本地学习。
 
 ## 快速开始
 
@@ -21,7 +21,7 @@ model/
 cargo xhim query woysaixpddma
 ```
 
-在 Windows x64 上运行 `cargo xhim package` 可[构建安装包](docs/WINDOWS.md#从源码打包)，生成的 MSI 位于 `release/`。
+运行 `cargo xhim package` 可构建当前平台的安装包，产物位于 `release/`。构建依赖和使用方法见 [Windows MSI](docs/WINDOWS.md#从源码打包) 和 [Linux Fcitx 5](docs/FCITX.md#构建)。
 
 Windows 测试台的「候选分析」页可查看候选排名、切分和解码耗时。「输入体验」页可直接试打，无需安装系统输入法。解码在本机完成，无需 Python 或网络连接。
 

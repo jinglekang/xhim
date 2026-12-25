@@ -1,0 +1,308 @@
+#include <fcitx-utils/utf8.h>
+#include <fcitx/addonfactory.h>
+#include <fcitx/addonmanager.h>
+#include <fcitx/candidatelist.h>
+#include <fcitx/inputcontext.h>
+#include <fcitx/inputcontextmanager.h>
+#include <fcitx/inputcontextproperty.h>
+#include <fcitx/inputmethodengine.h>
+#include <fcitx/inputpanel.h>
+#include <fcitx/instance.h>
+#include <fcitx/surroundingtext.h>
+
+#include <algorithm>
+#include <filesystem>
+#include <memory>
+#include <string>
+
+// Fcitx changed its XDG path API from strings to filesystem paths.
+#if __has_include(<fcitx-utils/standardpaths.h>)
+#include <fcitx-utils/standardpaths.h>
+using Paths = fcitx::StandardPaths;
+constexpr auto PackageData = fcitx::StandardPathsType::PkgData;
+#else
+#include <fcitx-utils/standardpath.h>
+using Paths = fcitx::StandardPath;
+constexpr auto PackageData = fcitx::StandardPath::Type::PkgData;
+#endif
+
+namespace {
+using namespace fcitx;
+
+// Borrowed until the next call on the same state. All text is UTF-8.
+struct Bytes {
+    const char *data;
+    size_t len;
+    std::string copy() const { return std::string(data, len); }
+};
+
+struct View {
+    Bytes preedit, commit;
+    const Bytes *choices;
+    size_t count, pageSize, highlighted, start, end, cursor;
+    bool digits;
+};
+
+struct Model;
+struct State;
+extern "C" {
+Model *xhim_load(const char *model, const char *user);
+void xhim_unload(Model *);
+State *xhim_create();
+void xhim_destroy(State *);
+bool xhim_key(const Model *, State *, const char *symbol, bool shift, const char *context,
+              int selected, View *);
+void xhim_committed(const Model *, State *);
+}
+
+using ModelPtr = std::unique_ptr<Model, decltype(&xhim_unload)>;
+using StatePtr = std::unique_ptr<State, decltype(&xhim_destroy)>;
+
+struct Session final : InputContextProperty {
+    StatePtr state{nullptr, xhim_destroy};
+};
+
+bool restricted(InputContext &ic) {
+    auto flags = ic.capabilityFlags();
+    return flags.testAny(CapabilityFlag::PasswordOrSensitive) ||
+           flags.test(CapabilityFlag::Disable);
+}
+
+std::string preceding(InputContext &ic) {
+    const auto &surrounding = ic.surroundingText();
+    if (!ic.capabilityFlags().test(CapabilityFlag::SurroundingText) || !surrounding.isValid() ||
+        surrounding.text().empty()) {
+        return {};
+    }
+    const auto end = std::min(surrounding.cursor(), surrounding.anchor());
+    const auto start = end > 64 ? end - 64 : 0;
+    if (!end) {
+        return {};
+    }
+    const auto &text = surrounding.text();
+    const auto offset = utf8::ncharByteLength(text.begin(), start);
+    return text.substr(offset, utf8::ncharByteLength(text.begin() + offset, end - start));
+}
+
+void update(InputContext &ic) {
+    const auto context = ic.watch();
+    ic.updatePreedit();
+    if (context.isValid()) {
+        ic.updateUserInterface(UserInterfaceComponent::InputPanel);
+    }
+}
+
+class Xhim;
+
+class Word final : public CandidateWord {
+public:
+    Word(Xhim &engine, CandidateList &list, int index, std::string text)
+        : CandidateWord(Text(std::move(text))), engine_(engine), list_(list), index_(index) {}
+    void select(InputContext *ic) const override;
+
+private:
+    Xhim &engine_;
+    CandidateList &list_;
+    int index_;
+};
+
+class Xhim final : public InputMethodEngineV2 {
+public:
+    explicit Xhim(ModelPtr model) : model_(std::move(model)) {}
+
+    bool attach(Instance &instance) {
+        if (!instance.inputContextManager().registerProperty("xhim", &sessions_)) {
+            return false;
+        }
+        privacy_ = instance.watchEvent(
+            EventType::InputContextCapabilityChanged, EventWatcherPhase::Default,
+            [this](Event &event) {
+                auto &ic = *static_cast<CapabilityChangedEvent &>(event).inputContext();
+                if (restricted(ic)) {
+                    clear(ic);
+                }
+            });
+        return true;
+    }
+
+    void reset(const InputMethodEntry &, InputContextEvent &event) override {
+        clear(*event.inputContext());
+    }
+
+    void keyEvent(const InputMethodEntry &, KeyEvent &event) override {
+        auto &ic = *event.inputContext();
+        if (restricted(ic)) {
+            clear(ic);
+            return;
+        }
+        const auto key = event.rawKey();
+        if (event.isRelease() || key.isModifier() ||
+            key.states().unset(KeyState::Shift).testAny(KeyState::SimpleMask)) {
+            return;
+        }
+        auto &state = ic.propertyFor(&sessions_)->state;
+        if (!state && key.states().test(KeyState::CapsLock)) {
+            return;
+        }
+        const auto sym = key.sym();
+        const auto ch = Key::keySymToUnicode(sym);
+        if (!state && (ch == ' ' || (ch >= '0' && ch <= '9'))) {
+            return;
+        }
+        const bool shift = key.states().test(KeyState::Shift);
+        std::string symbol;
+        if (sym >= FcitxKey_KP_0 && sym <= FcitxKey_KP_9) {
+            symbol = Key::keySymToString(sym);
+        } else if (ch >= 32 && ch <= 126) {
+            char c = static_cast<char>(ch);
+            if (shift && c >= 'a' && c <= 'z') {
+                c -= 'a' - 'A';
+            }
+            symbol += c;
+        } else if (state) {
+            symbol = Key::keySymToString(sym);
+        } else {
+            return;
+        }
+        int selected = -1;
+        if (state) {
+            const auto list = ic.inputPanel().candidateList();
+            if (auto *rows = dynamic_cast<CommonCandidateList *>(list.get())) {
+                selected = rows->globalCursorIndex();
+            }
+        }
+        if (process(ic, symbol, shift, selected)) {
+            event.filterAndAccept();
+        }
+    }
+
+    bool process(InputContext &ic, const std::string &symbol, bool shift, int selected) {
+        auto &state = ic.propertyFor(&sessions_)->state;
+        const bool fresh = !state;
+        if (fresh) {
+            state.reset(xhim_create());
+        }
+        View view{};
+        if (!xhim_key(model_.get(), state.get(), symbol.c_str(), shift,
+                      fresh ? preceding(ic).c_str() : "", selected, &view)) {
+            if (fresh) {
+                state.reset();
+            }
+            return false;
+        }
+
+        auto &panel = ic.inputPanel();
+        panel.reset();
+        if (view.preedit.len) {
+            render(ic, view);
+        } else {
+            // Detach before a client callback can reset or destroy this context.
+            auto finished = std::move(state);
+            if (view.commit.len) {
+                const auto context = ic.watch();
+                ic.commitString(view.commit.copy());
+                xhim_committed(model_.get(), finished.get());
+                if (!context.isValid()) {
+                    return true;
+                }
+            }
+        }
+        update(ic);
+        return true;
+    }
+
+private:
+    void clear(InputContext &ic) {
+        auto &state = ic.propertyFor(&sessions_)->state;
+        if (state) {
+            state.reset();
+            ic.inputPanel().reset();
+            update(ic);
+        }
+    }
+
+    void render(InputContext &ic, const View &view) {
+        auto &panel = ic.inputPanel();
+        auto value = view.preedit.copy();
+        Text preedit;
+        const auto base = TextFormatFlags(TextFormatFlag::Underline) | TextFormatFlag::DontCommit;
+        preedit.append(value.substr(0, view.start), base);
+        if (view.start < view.end) {
+            preedit.append(value.substr(view.start, view.end - view.start),
+                           base | TextFormatFlag::HighLight);
+        }
+        preedit.append(value.substr(view.end), base);
+        preedit.setCursor(static_cast<int>(view.cursor));
+        if (ic.isPreeditEnabled() && ic.capabilityFlags().test(CapabilityFlag::Preedit)) {
+            panel.setClientPreedit(preedit);
+        } else {
+            panel.setPreedit(preedit);
+        }
+        if (view.digits) {
+            panel.setAuxUp(Text("123"));
+        }
+        if (!view.count) {
+            return;
+        }
+        auto list = std::make_unique<CommonCandidateList>();
+        list->setPageSize(view.pageSize);
+        list->setCursorPositionAfterPaging(CursorPositionAfterPaging::ResetToFirst);
+        if (!view.digits) {
+            KeyList numbers;
+            for (size_t i = 0; i < view.pageSize; ++i) {
+                numbers.emplace_back(static_cast<KeySym>(FcitxKey_1 + i));
+            }
+            list->setSelectionKey(numbers);
+        }
+        for (size_t i = 0; i < view.count; ++i) {
+            list->append<Word>(*this, *list, static_cast<int>(i), view.choices[i].copy());
+        }
+        list->setPage(static_cast<int>(view.highlighted / view.pageSize));
+        list->setGlobalCursorIndex(static_cast<int>(view.highlighted));
+        panel.setCandidateList(std::move(list));
+    }
+
+    ModelPtr model_;
+    SimpleInputContextPropertyFactory<Session> sessions_;
+    std::unique_ptr<HandlerTableEntry<EventHandler>> privacy_;
+};
+
+void Word::select(InputContext *ic) const {
+    if (!ic || !ic->hasFocus() || restricted(*ic)) {
+        return;
+    }
+    // Keep the clicked row alive through the panel update. Ignore stale clicks.
+    const auto list = ic->inputPanel().candidateList();
+    if (list.get() == &list_) {
+        engine_.process(*ic, " ", false, index_);
+    }
+}
+
+class Factory final : public AddonFactory {
+public:
+    AddonInstance *create(AddonManager *manager) override {
+        const auto &paths = Paths::global();
+        const std::filesystem::path file = paths.locate(PackageData, "xhim/lm.int8.safetensors");
+        if (file.empty()) {
+            FCITX_ERROR() << "XHIM model not found";
+            return nullptr;
+        }
+        auto user = std::filesystem::path(paths.userDirectory(PackageData)) / "xhim";
+        ModelPtr model(xhim_load(file.parent_path().c_str(), user.c_str()), xhim_unload);
+        if (!model) {
+            FCITX_ERROR() << "Cannot load XHIM model";
+            return nullptr;
+        }
+        auto engine = std::make_unique<Xhim>(std::move(model));
+        if (!engine->attach(*manager->instance())) {
+            return nullptr;
+        }
+        return engine.release();
+    }
+};
+} // namespace
+
+extern "C" fcitx::AddonFactory *xhim_factory() {
+    static Factory factory;
+    return &factory;
+}

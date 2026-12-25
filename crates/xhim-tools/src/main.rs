@@ -2,7 +2,7 @@ mod check;
 mod eval;
 mod features;
 mod metrics;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod package;
 mod replay;
 
@@ -21,7 +21,7 @@ cargo xhim eval dev|test [--sweep]
 cargo xhim eval words|frequent|context
 cargo xhim replay
 cargo xhim check [--dev | --strict]
-cargo xhim package  (Windows x64 MSI)";
+cargo xhim package  (Windows x64 MSI / Linux Fcitx 5)";
 
 fn main() -> Result<()> {
     let mut args = Arguments::from_env();
@@ -65,10 +65,10 @@ fn main() -> Result<()> {
         }
         Some("package") => {
             finish(args)?;
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             return package::run();
-            #[cfg(not(windows))]
-            bail!("请在 Windows x64 上构建 MSI 安装包")
+            #[cfg(not(any(windows, target_os = "linux")))]
+            bail!("请在 Windows x64 或 Linux 上构建安装包")
         }
         Some("check") => {
             let dev = args.contains("--dev");

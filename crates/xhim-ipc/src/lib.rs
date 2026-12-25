@@ -1,12 +1,31 @@
-//! One local pipe per composition. Dropping it ends the session and closes its popup.
-#![cfg(windows)]
-
+//! Input commands shared by native frontends. Only Windows uses the pipe transport.
+#[cfg(windows)]
 mod pipe;
+#[cfg(windows)]
 pub use pipe::{Connection, Endpoint, Listener, Stop};
-use serde::{Deserialize, Serialize};
-use std::ops::Range;
+#[cfg(windows)]
+mod protocol;
+#[cfg(windows)]
+pub use protocol::*;
 
-#[derive(Debug, PartialEq, Clone, Copy, Serialize, Deserialize)]
+pub const PAGE: usize = 5;
+
+// Fixed protocol values, independent of the frontend's native key symbols.
+#[derive(Debug, PartialEq, Clone, Copy)]
+#[cfg_attr(
+    windows,
+    derive(serde_repr::Serialize_repr, serde_repr::Deserialize_repr)
+)]
+#[repr(u8)]
+pub enum Direction {
+    Home = 0x24,
+    End = 0x23,
+    Left = 0x25,
+    Right = 0x27,
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+#[cfg_attr(windows, derive(serde::Serialize, serde::Deserialize))]
 pub enum Key {
     Type(char),
     Punctuation(char),
@@ -14,7 +33,7 @@ pub enum Key {
     Confirm,
     Step(bool),
     Page(bool),
-    Move(usize, bool),
+    Move(Direction, bool),
     Erase(bool),
     Lock(bool),
     Digits,
@@ -22,51 +41,3 @@ pub enum Key {
     Cancel,
     Toggle,
 }
-
-#[derive(Serialize, Deserialize)]
-pub enum Request {
-    /// A separate control connection to the installed engine, never a composition.
-    Shutdown,
-    /// Query the running engine on a separate connection. No text or keys.
-    Status,
-    Begin {
-        context: String,
-        key: Key,
-        target: isize,
-    },
-    Key(Key),
-    Show {
-        rect: [i32; 4],
-        owner: isize,
-        revision: usize,
-    },
-    Learn,
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct Status {
-    pub personal_error: Option<String>,
-}
-
-#[derive(Default, Serialize, Deserialize)]
-pub struct Preview {
-    pub keys: String,
-    pub text: String,
-    pub selection: Range<usize>,
-    pub reverse: bool,
-    pub digits: bool,
-}
-
-#[derive(Serialize, Deserialize)]
-pub enum Reply {
-    Preview(Preview),
-    Commit { text: String, learn: bool },
-    Cancel,
-    Saved,
-}
-
-// Post only row/page actions to the TSF thread. Text travels exclusively over the pipe.
-pub const ACTION: u32 = 0x8000 + 1;
-pub const PAGE: usize = 5;
-pub const PREVIOUS: usize = PAGE;
-pub const NEXT: usize = PAGE + 1;

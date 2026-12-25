@@ -1,13 +1,14 @@
 use std::ops::Range;
-use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use xhim_core::{Choice, Composition, Engine, Preedit, RankedChoice, Session};
+use xhim_core::{
+    ChinesePunctuation, Choice, Composition, Engine, Preedit, RankedChoice, Session,
+    words::Personal,
+};
 #[cfg(test)]
 mod tests;
 
-pub use xhim_ipc::PAGE;
+pub use xhim_ipc::{Direction, Key, PAGE};
 const MAX_KEYS: usize = 256;
 
-pub use xhim_ipc::Key;
 pub enum Outcome {
     Preview,
     Commit(String),
@@ -18,7 +19,7 @@ pub enum Outcome {
 #[derive(Default)]
 pub struct Display {
     pub text: String,
-    // UTF-16 caret offsets before and after a possible separator at each raw key.
+    // UTF-8 byte offsets before and after a possible separator at each raw key.
     stops: Vec<Range<usize>>,
 }
 
@@ -40,7 +41,6 @@ impl Display {
         }
         let mut text = String::with_capacity(keys.len());
         let mut stops = Vec::with_capacity(keys.len() + 1);
-        let mut units = 0;
         let mut pos = 0;
         // Moving into the composition exposes the original editable keys again.
         let mut prefixes = edit
@@ -49,29 +49,26 @@ impl Display {
             .peekable();
         while pos < bytes.len() {
             if let Some((range, row)) = prefixes.next_if(|(r, _)| r.start == pos) {
-                stops.extend(range.clone().map(|_| units..units));
+                stops.extend(range.clone().map(|_| text.len()..text.len()));
                 text.push_str(&row.text);
-                units += row.text.encode_utf16().count();
                 pos = range.end;
                 breaks[pos] = false;
                 continue;
             }
-            let before = units;
+            let before = text.len();
             if breaks[pos] {
                 text.push('\'');
-                units += 1;
             }
-            stops.push(before..units);
+            stops.push(before..text.len());
             text.push(bytes[pos] as char);
-            units += 1;
             pos += 1;
         }
-        stops.push(units..units);
+        stops.push(text.len()..text.len());
         Self { text, stops }
     }
 
     /// A caret stops before a separator. A selected run excludes separators at both ends.
-    pub fn selection(&self, raw: Range<usize>) -> Range<usize> {
+    pub fn byte_selection(&self, raw: Range<usize>) -> Range<usize> {
         let end = self.stops[raw.end].start;
         let start = if raw.is_empty() {
             end
@@ -79,6 +76,13 @@ impl Display {
             self.stops[raw.start].end
         };
         start..end
+    }
+
+    /// TSF uses UTF-16 units instead of byte offsets.
+    pub fn selection(&self, raw: Range<usize>) -> Range<usize> {
+        let bytes = self.byte_selection(raw);
+        let start = self.text[..bytes.start].encode_utf16().count();
+        start..start + self.text[bytes].encode_utf16().count()
     }
 }
 
@@ -97,7 +101,48 @@ pub struct Input {
     pub context: String,
 }
 
+pub fn punctuation(context: &str, ch: char) -> Option<&'static str> {
+    match ch {
+        '.' if context.ends_with(|c: char| c.is_ascii_digit()) => Some("."),
+        ':' if context.ends_with(|c: char| c.is_ascii_digit()) => Some(":"),
+        _ => ChinesePunctuation::after(context).convert(ch),
+    }
+}
+
+pub struct Learning {
+    code: String,
+    text: String,
+    assembled: bool,
+}
+
+impl Learning {
+    /// Only changes to the custom dictionary require a UI refresh.
+    pub fn save(self, personal: &Personal) -> Option<bool> {
+        if self.assembled {
+            match personal.learn(&self.code, &self.text) {
+                Ok(false) => None,
+                result => Some(result.is_ok()),
+            }
+        } else {
+            personal.record(&self.code, &self.text);
+            None
+        }
+    }
+}
+
 impl Input {
+    pub fn learning(&self, key: Key, engine: &Engine, text: &str) -> Option<Learning> {
+        if !matches!(key, Key::Pick(_) | Key::Confirm) {
+            return None;
+        }
+        let assembled = self.edit.assembled_word(engine, &self.candidates, text);
+        (assembled || self.edit.alternative(engine, &self.candidates, text)).then(|| Learning {
+            code: self.edit.keys().into(),
+            text: text.into(),
+            assembled,
+        })
+    }
+
     pub fn new(session: Session, context: String) -> Self {
         Self {
             session,
@@ -121,6 +166,13 @@ impl Input {
         match &self.choices.get(self.highlighted)?.target {
             Choice::Whole(index) => Some(*index),
             Choice::Prefix(_) => None,
+        }
+    }
+
+    pub fn highlight(&mut self, index: usize) {
+        if index != self.highlighted && index < self.choices.len() {
+            self.highlighted = index;
+            self.update_display();
         }
     }
 
@@ -155,10 +207,7 @@ impl Input {
                     }
                     page * PAGE
                 };
-                if next != self.highlighted {
-                    self.highlighted = next;
-                    self.update_display();
-                }
+                self.highlight(next);
                 return Outcome::Preview;
             }
             Pick(_) | Confirm | Lock(false) => {
@@ -216,7 +265,7 @@ impl Input {
                     return Outcome::Cancel;
                 }
             }
-            Move(vk, extend) => {
+            Move(direction, extend) => {
                 self.undo_step = false;
                 // Every accepted key occupies one ASCII byte and one UTF-16 unit.
                 let anchor = if span.start == self.cursor {
@@ -224,13 +273,13 @@ impl Input {
                 } else {
                     span.start
                 };
-                self.cursor = match VIRTUAL_KEY(vk as u16) {
-                    VK_HOME => 0,
-                    VK_END => n,
-                    VK_LEFT if !extend && !span.is_empty() => span.start,
-                    VK_RIGHT if !extend && !span.is_empty() => span.end,
-                    VK_LEFT => self.cursor.saturating_sub(1),
-                    _ => (self.cursor + 1).min(n),
+                self.cursor = match direction {
+                    Direction::Home => 0,
+                    Direction::End => n,
+                    Direction::Left if !extend && !span.is_empty() => span.start,
+                    Direction::Right if !extend && !span.is_empty() => span.end,
+                    Direction::Left => self.cursor.saturating_sub(1),
+                    Direction::Right => (self.cursor + 1).min(n),
                 };
                 let anchor = if extend { anchor } else { self.cursor };
                 self.edit

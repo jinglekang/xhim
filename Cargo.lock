@@ -3314,11 +3314,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "xhim-fcitx"
+version = "0.1.2"
+dependencies = [
+ "cc",
+ "pkg-config",
+ "xhim-core",
+ "xhim-engine",
+]
+
+[[package]]
 name = "xhim-ipc"
 version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
+ "serde_repr",
  "sha2",
  "windows-sys 0.61.2",
 ]

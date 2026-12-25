@@ -24,7 +24,7 @@ fn pick(input: &mut Input, engine: &Engine, text: &str) -> Outcome {
 
 #[test]
 fn ranked_words_reach_the_first_slot_and_commit_while_typing() {
-    let engine = shared_model().unwrap();
+    let engine = shared_model();
     for (context, keys, goal) in [
         ("", "soxurftm", "所需人天"),
         ("", "xlmusoxurftm", "项目所需人天"),
@@ -51,7 +51,7 @@ fn ranked_words_reach_the_first_slot_and_commit_while_typing() {
 
 #[test]
 fn continuing_and_erasing_a_clause_reconsiders_the_last_syllable() {
-    let engine = shared_model().unwrap();
+    let engine = shared_model();
     let mut input = type_keys(&engine, "uiuiba");
     assert_eq!(input.choice_text(0), Some("试试吧"));
     assert_eq!(input.choice_text(1), Some("试试把"));
@@ -76,7 +76,7 @@ fn continuing_and_erasing_a_clause_reconsiders_the_last_syllable() {
 
 #[test]
 fn particles_and_long_words_preserve_real_homophones() {
-    let engine = shared_model().unwrap();
+    let engine = shared_model();
     for (keys, goal) in [
         ("nihcya", "你好呀"),
         ("keyiya", "可以呀"),
@@ -106,7 +106,7 @@ fn particles_and_long_words_preserve_real_homophones() {
 
 #[test]
 fn short_words_and_prefixes_are_ranked_before_paging() {
-    let engine = shared_model().unwrap();
+    let engine = shared_model();
     let mut input = type_keys(&engine, "ciku");
     let page = std::array::from_fn(|i| input.choice_text(i).unwrap());
     assert_eq!(page, ["词库", "词", "此", "次", "刺"]);
@@ -146,7 +146,7 @@ fn short_words_and_prefixes_are_ranked_before_paging() {
 
 #[test]
 fn frequent_homophones_are_on_the_first_page_and_pick_the_displayed_word() {
-    let engine = shared_model().unwrap();
+    let engine = shared_model();
     for (keys, goal) in [
         ("wwxb", "微信"),
         ("wwbo", "微博"),
@@ -168,7 +168,7 @@ fn frequent_homophones_are_on_the_first_page_and_pick_the_displayed_word() {
 
 #[test]
 fn build_unlisted_word_with_a_prefix_and_keep_raw_keys_editable() {
-    let engine = shared_model().unwrap();
+    let engine = shared_model();
     let mut input = type_keys(&engine, "xkhe");
     let original = input.display.text.clone();
     let first = input.candidates.text(0);
@@ -176,6 +176,7 @@ fn build_unlisted_word_with_a_prefix_and_keep_raw_keys_editable() {
     assert_eq!(input.candidates.code, "he");
     assert_eq!(input.display.text, "行he");
     assert_eq!(input.display.selection(4..4), 3..3);
+    assert_eq!(input.display.byte_selection(4..4), 5..5);
     assert!(matches!(input.apply(Key::Literal, &engine), Outcome::Commit(s) if s=="xkhe"));
     assert!(matches!(input.apply(Key::Cancel, &engine), Outcome::Cancel));
     input.apply(Key::Erase(true), &engine);
@@ -188,7 +189,7 @@ fn build_unlisted_word_with_a_prefix_and_keep_raw_keys_editable() {
 
 #[test]
 fn personal_word_is_both_a_continuous_conversion_and_an_editable_prefix() {
-    let engine = shared_model().unwrap();
+    let engine = shared_model();
     let mut session = Session::default();
     session.set_dictionary([("xkhe".into(), "行鹤".into())]);
     let mut input = Input::new(session, String::new());
@@ -216,7 +217,7 @@ fn personal_word_is_both_a_continuous_conversion_and_an_editable_prefix() {
 
 #[test]
 fn choose_partial_word_then_character_and_undo_in_reverse_order() {
-    let engine = shared_model().unwrap();
+    let engine = shared_model();
     let mut input = type_keys(&engine, "uuruxkhe");
     pick(&mut input, &engine, "输入");
     assert_eq!(input.candidates.code, "xkhe");
@@ -233,7 +234,7 @@ fn choose_partial_word_then_character_and_undo_in_reverse_order() {
 
 #[test]
 fn learn_only_a_deliberately_assembled_chinese_word() {
-    let engine = shared_model().unwrap();
+    let engine = shared_model();
     let mut input = type_keys(&engine, "xkhe");
     assert!(
         !input
@@ -262,7 +263,7 @@ fn learn_only_a_deliberately_assembled_chinese_word() {
 
 #[test]
 fn prefix_choices_follow_pages_and_do_not_replace_complete_candidates() {
-    let engine = shared_model().unwrap();
+    let engine = shared_model();
     let mut input = type_keys(&engine, "nihc,xkhe");
     assert_eq!(
         input.choice_text(0),
@@ -281,22 +282,22 @@ fn prefix_choices_follow_pages_and_do_not_replace_complete_candidates() {
     assert_eq!(input.candidates.code, "he");
     input.apply(Key::Lock(true), &engine);
     pick(&mut input, &engine, "行");
-    input.apply(Key::Move(VK_LEFT.0.into(), false), &engine);
+    input.apply(Key::Move(Direction::Left, false), &engine);
     assert_eq!(input.display.text, "ni'hc,xk'he");
-    input.apply(Key::Move(VK_END.0.into(), false), &engine);
+    input.apply(Key::Move(Direction::End, false), &engine);
     assert_eq!(input.display.text, "ni'hc,行he");
     assert!(matches!(pick(&mut input, &engine, "鹤"), Outcome::Commit(s) if s=="你好，行鹤"));
 }
 
 #[test]
 fn prefix_choices_leave_literals_numbers_and_explicit_selections_alone() {
-    let engine = shared_model().unwrap();
+    let engine = shared_model();
     for code in ["ai", "GitHub", "user_name", "3.14", "wohxle100yr", "a@b.cn"] {
         let input = type_keys(&engine, code);
         assert_eq!(input.choices.len(), input.candidates.items.len(), "{code}");
     }
     let mut input = type_keys(&engine, "xkhe");
-    input.apply(Key::Move(VK_HOME.0.into(), false), &engine);
+    input.apply(Key::Move(Direction::Home, false), &engine);
     assert_eq!(input.choices.len(), input.candidates.items.len());
     input.apply(Key::Lock(false), &engine);
     assert_eq!(input.choices.len(), input.candidates.items.len());
@@ -304,7 +305,7 @@ fn prefix_choices_leave_literals_numbers_and_explicit_selections_alone() {
 
 #[test]
 fn separators_follow_decoded_syllables_and_leave_literals_intact() {
-    let engine = shared_model().unwrap();
+    let engine = shared_model();
     for (keys, expected) in [
         ("u", "u"),
         ("uu", "uu"),
@@ -343,13 +344,13 @@ fn separators_follow_decoded_syllables_and_leave_literals_intact() {
 
 #[test]
 fn locking_an_english_choice_removes_only_its_internal_separator() {
-    let engine = shared_model().unwrap();
+    let engine = shared_model();
     let mut input = Input::default();
     for ch in "code".chars() {
         input.apply(Key::Type(ch), &engine);
     }
     assert_eq!(input.display.text, "co'de");
-    input.apply(Key::Move(VK_HOME.0 as usize, false), &engine);
+    input.apply(Key::Move(Direction::Home, false), &engine);
     let i = input
         .candidates
         .items
@@ -366,7 +367,7 @@ fn locking_an_english_choice_removes_only_its_internal_separator() {
 
 #[test]
 fn arrows_cross_pages_without_changing_rank_or_editing_keys() {
-    let engine = shared_model().unwrap();
+    let engine = shared_model();
     let mut input = type_keys(&engine, "ai");
     let ranked: Vec<_> = (0..input.choices.len())
         .map(|i| input.choice_text(i).unwrap().to_owned())
@@ -403,7 +404,7 @@ fn arrows_cross_pages_without_changing_rank_or_editing_keys() {
 
 #[test]
 fn highlighted_prefix_can_be_confirmed_and_undone() {
-    let engine = shared_model().unwrap();
+    let engine = shared_model();
     let mut input = type_keys(&engine, "ciku");
     input.apply(Key::Step(true), &engine);
     assert_eq!(input.display.text, "ci'ku");
@@ -423,7 +424,7 @@ fn highlighted_prefix_can_be_confirmed_and_undone() {
 
 #[test]
 fn page_navigation_lock_and_commit() {
-    let engine = shared_model().unwrap();
+    let engine = shared_model();
     let mut input = Input::default();
     for ch in "ai".chars() {
         input.apply(Key::Type(ch), &engine);
@@ -449,25 +450,25 @@ fn page_navigation_lock_and_commit() {
 
 #[test]
 fn edit_limit_and_selection_replacement() {
-    let engine = shared_model().unwrap();
+    let engine = shared_model();
     let mut input = Input::default();
     for _ in 0..MAX_KEYS {
         input.apply(Key::Type('1'), &engine);
     }
     input.apply(Key::Type('x'), &engine);
     assert_eq!(input.edit.keys().len(), MAX_KEYS);
-    input.apply(Key::Move(VK_LEFT.0 as usize, true), &engine);
+    input.apply(Key::Move(Direction::Left, true), &engine);
     input.apply(Key::Type('2'), &engine);
     assert_eq!(input.edit.keys().len(), MAX_KEYS);
     assert!(input.edit.keys().ends_with('2'));
-    input.apply(Key::Move(VK_HOME.0 as usize, false), &engine);
+    input.apply(Key::Move(Direction::Home, false), &engine);
     input.apply(Key::Erase(false), &engine);
     assert_eq!(input.edit.keys().len(), MAX_KEYS - 1);
 }
 
 #[test]
 fn frequency_requires_an_exact_short_chinese_alternative() {
-    let engine = shared_model().unwrap();
+    let engine = shared_model();
     let eligible = |i: &Input, text: &str| i.edit.alternative(&engine, &i.candidates, text);
     let mut input = type_keys(&engine, "buzdxm");
     assert!(eligible(&input, "不在线"));

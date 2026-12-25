@@ -7,9 +7,11 @@ publish = false
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3.0"
 
-[target.'cfg(windows)'.dependencies]
+[dependencies]
 xhim-core = { path = "../xhim-core" }
 xhim-ipc = { path = "../xhim-ipc" }
+
+[target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
