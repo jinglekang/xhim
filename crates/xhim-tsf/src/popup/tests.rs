@@ -4,9 +4,12 @@ use std::{cell::Cell, ptr};
 fn sample(dpi: i32) -> Panel {
     Panel {
         preview: String::new(),
+        full_preview: None,
+        width: MIN_WIDTH,
         rows: ["AI大模型", "爱大模型", "AI大漠行", "爱大漠行", "aidamoxk"]
             .map(|text| Row {
                 text: text.into(),
+                full_text: None,
                 kind: xhim_core::ChoiceKind::Word,
                 score: 100,
             })
@@ -176,10 +179,13 @@ fn metadata_hover_explains_the_current_target_and_preserves_focus() -> Result<()
     let popup = Popup::new(|_| panic!("tooltip must not select a candidate"))?;
     let mut panel = sample(144);
     panel.rows[1].kind = xhim_core::ChoiceKind::Prefix;
+    panel.rows[0].text = "我测试下来比GitHub上面的更好用".into();
+    panel.fit_width(popup.hwnd, 1920);
+    assert!(panel.width > MIN_WIDTH);
     let at = |x, y| LPARAM(((panel.px(y) as isize) << 16) | panel.px(x) as isize);
-    let text = at(64, PAD + ROW + 10);
-    let icon = at(WIDTH - 52, PAD + ROW + 10);
-    let score = at(WIDTH - 26, PAD + ROW + 10);
+    let text = at(MIN_WIDTH - 52, PAD + ROW + 10);
+    let icon = at(panel.width - 52, PAD + ROW + 10);
+    let score = at(panel.width - 26, PAD + ROW + 10);
     popup.set_panel(panel)?;
     unsafe {
         let focus = windows::Win32::UI::Input::KeyboardAndMouse::GetFocus();
@@ -273,6 +279,62 @@ fn header_only_adds_information_missing_from_the_edit_field() {
 }
 
 #[test]
+fn page_width_follows_longest_row_preview_and_work_area() -> Result<()> {
+    let popup = Popup::new(|_| {})?;
+    for dpi in [96, 120, 144, 192] {
+        let mut panel = sample(dpi);
+        panel.fit_width(popup.hwnd, 1920);
+        assert_eq!(panel.width, MIN_WIDTH);
+        panel.rows[4].text = "W".repeat(24);
+        panel.fit_width(popup.hwnd, 1920);
+        let wide = panel.width;
+        assert!(wide > MIN_WIDTH);
+        assert_eq!(panel.row_rect(4).right, panel.px(wide - PAD));
+        panel.rows[4].text = "i".repeat(24);
+        panel.fit_width(popup.hwnd, 1920);
+        assert!(panel.width < wide);
+        panel.preview = "这是一段很长的整句预览，包含数字100和英文GitHub".into();
+        panel.fit_width(popup.hwnd, 1920);
+        let preview_width = panel.width;
+        assert!(preview_width > MIN_WIDTH);
+        panel.digits = true;
+        panel.fit_width(popup.hwnd, 1920);
+        assert!(panel.width > preview_width);
+        let work_px = panel.px(260);
+        panel.fit_width(popup.hwnd, work_px);
+        assert!(panel.size().0 <= work_px);
+        assert!(panel.full_preview.is_some());
+        assert!(panel.rows[0].full_text.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn clipped_text_has_a_tooltip_only_when_it_cannot_expand() -> Result<()> {
+    let popup = Popup::new(|_| {})?;
+    let mut panel = sample(96);
+    let text = "我测试下来比GitHub上面的更好用";
+    panel.rows[0].text = text.into();
+    panel.fit_width(popup.hwnd, MIN_WIDTH);
+    popup.set_panel(panel)?;
+    let hover = |y: isize| unsafe {
+        let pos = LPARAM((y << 16) | 70);
+        SendMessageW(popup.hwnd, WM_MOUSEMOVE, None, Some(pos));
+        SendMessageW(popup.hwnd, WM_MOUSEHOVER, None, Some(pos));
+        popup.view.tip.hwnd.get()
+    };
+    assert!(hover(50).is_invalid());
+    let tip = hover(18);
+    assert!(!tip.is_invalid());
+    let mut buffer = [0; 128];
+    let len = unsafe { GetWindowTextW(tip, &mut buffer) };
+    assert_eq!(String::from_utf16_lossy(&buffer[..len as usize]), text);
+    popup.set_panel(sample(96))?;
+    assert!(popup.view.tip.hwnd.get().is_invalid());
+    Ok(())
+}
+
+#[test]
 fn native_candidate_rendering() -> Result<()> {
     let engine = crate::service::shared_model()?;
     let mut input = Input::default();
@@ -284,6 +346,22 @@ fn native_candidate_rendering() -> Result<()> {
     assert_eq!(panel.rows[0].text, "词库");
     assert_eq!(tooltip::legend(panel.rows[0].kind).0, "◆");
     assert_eq!(tooltip::legend(panel.rows[1].kind).0, "→");
+    check_rendering(&panel)?;
+
+    let popup = Popup::new(|_| {})?;
+    let mut input = Input::default();
+    for ch in "woceuixxldbigithubuhmmdegghcys".chars() {
+        input.apply(Key::Type(ch), &engine);
+    }
+    let mut panel = Panel::from_input(&input);
+    panel.fit_width(popup.hwnd, 1920);
+    assert_eq!(panel.rows[0].text, "我测试下来比GitHub上面的更好用");
+    assert!(panel.width > MIN_WIDTH);
+    assert!(panel.rows.iter().all(|row| row.full_text.is_none()));
+    check_rendering(&panel)
+}
+
+fn check_rendering(panel: &Panel) -> Result<()> {
     let (w, h) = panel.size();
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -304,7 +382,7 @@ fn native_candidate_rendering() -> Result<()> {
         let prev = SelectObject(dc, bitmap.into());
         let background = |i| {
             let row = panel.row_rect(i);
-            GetPixel(dc, w / 2, (row.top + row.bottom) / 2)
+            GetPixel(dc, row.right - panel.px(4), (row.top + row.bottom) / 2)
         };
         panel.paint(dc, Some(0));
         assert_eq!(background(0), color(PRIMARY_HOVER));
@@ -325,7 +403,7 @@ fn native_candidate_rendering() -> Result<()> {
     assert_eq!(pixels[0], [0; 4]);
     assert_eq!(&pixels[(PAD * w + PAD) as usize][..3], &[255; 3]);
     assert_eq!(
-        &pixels[(PAD * w + WIDTH / 2) as usize][..3],
+        &pixels[(PAD * w + w / 2) as usize][..3],
         &[0xe8, 0xec, 0xfb]
     );
     assert!(pixels.iter().any(|p| p[..3] == [0xe8, 0xec, 0xfb]));

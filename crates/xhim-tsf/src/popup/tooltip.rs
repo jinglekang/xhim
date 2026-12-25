@@ -1,4 +1,4 @@
-use super::{META_WIDTH, Panel, WIDTH};
+use super::{Panel, RIGHT_INSET, TEXT_GAP, TYPE_WIDTH};
 use std::{cell::Cell, mem::size_of};
 use windows::{
     Win32::{
@@ -26,21 +26,42 @@ pub(super) fn legend(kind: ChoiceKind) -> (&'static str, PCWSTR) {
     }
 }
 
-// Track only the two metadata columns, so browsing or clicking text stays unobstructed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Preview,
+    Candidate(usize),
+    Kind(usize),
+    Score(usize),
+}
+
 #[derive(Default)]
 pub(super) struct Hover {
-    target: Cell<Option<(usize, bool)>>,
+    target: Cell<Option<Target>>,
     pub(super) hwnd: Cell<HWND>,
 }
 
 impl Hover {
-    fn hit(panel: &Panel, lp: LPARAM) -> Option<(usize, bool)> {
+    fn hit(panel: &Panel, lp: LPARAM) -> Option<Target> {
         let x = lp.0 as i16 as i32;
-        let i = panel.hit((lp.0 >> 16) as i16 as i32)?;
-        let left = WIDTH - 14 - META_WIDTH;
-        (panel.px(left)..panel.px(WIDTH - 8))
-            .contains(&x)
-            .then_some((i, x >= panel.px(left + 20)))
+        let y = (lp.0 >> 16) as i16 as i32;
+        if y < panel.px(panel.rows_top()) {
+            return (panel.full_preview.is_some()
+                && (panel.px(panel.preview_left())..panel.px(panel.width - RIGHT_INSET))
+                    .contains(&x))
+            .then_some(Target::Preview);
+        }
+        let i = panel.hit(y)?;
+        let left = panel.meta_left();
+        if (panel.px(left)..panel.px(panel.width - 8)).contains(&x) {
+            return Some(if x < panel.px(left + TYPE_WIDTH) {
+                Target::Kind(i)
+            } else {
+                Target::Score(i)
+            });
+        }
+        (panel.rows[i].full_text.is_some()
+            && (panel.px(panel.text_left())..panel.px(left - TEXT_GAP)).contains(&x))
+        .then_some(Target::Candidate(i))
     }
 
     pub(super) fn clear(&self) {
@@ -73,20 +94,42 @@ impl Hover {
     }
 
     pub(super) fn show(&self, owner: HWND, panel: &Panel, lp: LPARAM) {
-        let Some((i, number)) = self.target.get() else {
+        let Some(target) = self.target.get() else {
             return;
         };
-        if Self::hit(panel, lp) != Some((i, number)) || !self.hwnd.get().is_invalid() {
+        if Self::hit(panel, lp) != Some(target) || !self.hwnd.get().is_invalid() {
             return;
         }
-        let text = if number {
-            w!("相对排序分，最高 100 分，各页统一计算，非正确率")
-        } else {
-            legend(panel.rows[i].kind).1
-        };
-        let mut point = POINT {
-            x: panel.px(WIDTH + 4),
-            y: panel.row_rect(i).top,
+        // Clipped strings live in the panel until clear() destroys the tooltip.
+        let (text, mut point) = match target {
+            Target::Preview => (
+                PCWSTR(panel.full_preview.as_ref().unwrap().as_ptr()),
+                POINT {
+                    x: panel.px(panel.preview_left()),
+                    y: panel.px(panel.rows_top()),
+                },
+            ),
+            Target::Candidate(i) => (
+                PCWSTR(panel.rows[i].full_text.as_ref().unwrap().as_ptr()),
+                POINT {
+                    x: panel.px(panel.text_left()),
+                    y: panel.row_rect(i).bottom,
+                },
+            ),
+            Target::Kind(i) | Target::Score(i) => {
+                let text = if matches!(target, Target::Score(_)) {
+                    w!("相对排序分，最高 100 分，各页统一计算，非正确率")
+                } else {
+                    legend(panel.rows[i].kind).1
+                };
+                (
+                    text,
+                    POINT {
+                        x: panel.px(panel.width + 4),
+                        y: panel.row_rect(i).top,
+                    },
+                )
+            }
         };
         unsafe {
             if !ClientToScreen(owner, &mut point).as_bool() {
@@ -126,6 +169,10 @@ impl Hover {
             if SendMessageW(tip, TTM_ADDTOOLW, None, Some(info)).0 == 0 {
                 let _ = DestroyWindow(tip);
                 return;
+            }
+            if matches!(target, Target::Preview | Target::Candidate(_)) {
+                let wrap = panel.px((panel.width - 60).clamp(100, 600));
+                SendMessageW(tip, TTM_SETMAXTIPWIDTH, None, Some(LPARAM(wrap as isize)));
             }
             self.hwnd.set(tip);
             let pos = (point.x as u16 as u32) | ((point.y as u32) << 16);

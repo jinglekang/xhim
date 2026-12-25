@@ -26,12 +26,17 @@ use windows::{
     core::{HSTRING, Result, w},
 };
 
-const WIDTH: i32 = 282;
+const MIN_WIDTH: i32 = 282;
 const HEADER: i32 = 33;
 const ROW: i32 = 32;
 const PAD: i32 = 5;
 const RADIUS: i32 = 10;
 const META_WIDTH: i32 = 48;
+const TYPE_WIDTH: i32 = 20;
+const RIGHT_INSET: i32 = 14;
+const TEXT_GAP: i32 = 10;
+const NORMAL: i32 = 16;
+const SMALL: i32 = 13;
 const INK: u32 = 0x1b2636;
 const MUTED: u32 = 0x596575;
 const RED: u32 = 0xab372d;
@@ -59,6 +64,7 @@ fn rounded(area: RECT, radius: i32) -> HRGN {
 
 struct Row {
     text: String,
+    full_text: Option<HSTRING>,
     kind: xhim_core::ChoiceKind,
     score: u8,
 }
@@ -67,6 +73,8 @@ struct Row {
 pub(super) struct Panel {
     digits: bool,
     preview: String,
+    full_preview: Option<HSTRING>,
+    width: i32,
     rows: Vec<Row>,
     dpi: i32,
 }
@@ -86,9 +94,12 @@ impl Panel {
         Self {
             digits: input.digits,
             preview,
+            full_preview: None,
+            width: MIN_WIDTH,
             rows: (start..(start + PAGE).min(input.choices.len()))
                 .map(|i| Row {
                     text: input.choice_text(i).unwrap().into(),
+                    full_text: None,
                     kind: input.choices[i].kind,
                     score: input.choices[i].score,
                 })
@@ -99,6 +110,87 @@ impl Panel {
 
     fn px(&self, n: i32) -> i32 {
         (n * self.dpi + 48) / 96
+    }
+
+    fn text_left(&self) -> i32 {
+        if self.digits { 13 } else { 40 }
+    }
+
+    fn preview_left(&self) -> i32 {
+        if self.digits { 52 } else { 13 }
+    }
+
+    fn meta_left(&self) -> i32 {
+        self.width - RIGHT_INSET - META_WIDTH
+    }
+
+    fn font(&self, size: i32) -> HFONT {
+        unsafe {
+            CreateFontW(
+                -self.px(size),
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY,
+                0,
+                w!("Microsoft YaHei UI"),
+            )
+        }
+    }
+
+    // Measure the visible page with the same GDI fonts and flags used for drawing.
+    // Round the text outwards and the monitor inwards at fractional DPI scales.
+    fn fit_width(&mut self, hwnd: HWND, work_px: i32) {
+        let limit = work_px * 96 / self.dpi;
+        let mut width = MIN_WIDTH.min(limit);
+        let row_insets = self.text_left() + TEXT_GAP + META_WIDTH + RIGHT_INSET;
+        let preview_insets = self.preview_left() + RIGHT_INSET;
+        let dpi = self.dpi;
+        unsafe {
+            let dc = GetDC(Some(hwnd));
+            if dc.is_invalid() {
+                self.width = width;
+                return;
+            }
+            let mut buf = Vec::new();
+            let mut measure = |text: &str, insets: i32| {
+                buf.clear();
+                buf.extend(text.encode_utf16());
+                let mut bounds = RECT::default();
+                DrawTextW(
+                    dc,
+                    &mut buf,
+                    &mut bounds,
+                    DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT,
+                );
+                let needed = insets + (bounds.right * 96 + dpi - 1) / dpi + 1;
+                width = width.max(needed.min(limit));
+                (needed > limit).then(|| HSTRING::from(text))
+            };
+            let normal = self.font(NORMAL);
+            let old = SelectObject(dc, normal.into());
+            for row in &mut self.rows {
+                row.full_text = measure(&row.text, row_insets);
+            }
+            SelectObject(dc, old);
+            let _ = DeleteObject(normal.into());
+            if !self.preview.is_empty() {
+                let small = self.font(SMALL);
+                SelectObject(dc, small.into());
+                self.full_preview = measure(&self.preview, preview_insets);
+                SelectObject(dc, old);
+                let _ = DeleteObject(small.into());
+            }
+            ReleaseDC(Some(hwnd), dc);
+        }
+        self.width = width;
     }
 
     fn has_header(&self) -> bool {
@@ -114,7 +206,7 @@ impl Panel {
     }
 
     fn size(&self) -> (i32, i32) {
-        (self.px(WIDTH), self.px(self.height()))
+        (self.px(self.width), self.px(self.height()))
     }
 
     fn row_rect(&self, i: usize) -> RECT {
@@ -122,7 +214,7 @@ impl Panel {
         RECT {
             left: self.px(PAD),
             top: self.px(top),
-            right: self.px(WIDTH - PAD),
+            right: self.px(self.width - PAD),
             bottom: self.px(top + ROW),
         }
     }
@@ -159,29 +251,11 @@ impl Panel {
                 DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX | align,
             );
         };
-        let font = |size, weight| unsafe {
-            CreateFontW(
-                -px(size),
-                0,
-                0,
-                0,
-                weight,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS,
-                CLIP_DEFAULT_PRECIS,
-                CLEARTYPE_QUALITY,
-                0,
-                w!("Microsoft YaHei UI"),
-            )
-        };
         let height = self.height();
-        fill(rect(0, 0, WIDTH, height), RADIUS, 0xd8dde3);
-        fill(rect(1, 1, WIDTH - 2, height - 2), RADIUS - 1, 0xffffff);
-        let small = font(13, 400);
-        let normal = font(16, 400);
+        fill(rect(0, 0, self.width, height), RADIUS, 0xd8dde3);
+        fill(rect(1, 1, self.width - 2, height - 2), RADIUS - 1, 0xffffff);
+        let small = self.font(SMALL);
+        let normal = self.font(NORMAL);
         unsafe {
             let old = SelectObject(dc, small.into());
             let bg = SetBkMode(dc, TRANSPARENT);
@@ -190,10 +264,10 @@ impl Panel {
                 label("数字", rect(13, 0, 33, HEADER), RED, DT_LEFT);
             }
             if !self.preview.is_empty() {
-                let x = if self.digits { 52 } else { 13 };
+                let x = self.preview_left();
                 label(
                     &self.preview,
-                    rect(x, 0, WIDTH - x - 14, HEADER),
+                    rect(x, 0, self.width - x - RIGHT_INSET, HEADER),
                     MUTED,
                     DT_LEFT,
                 );
@@ -219,11 +293,11 @@ impl Panel {
                     );
                 }
                 SelectObject(dc, normal.into());
-                let x = if self.digits { 13 } else { 40 };
-                let meta = WIDTH - 14 - META_WIDTH;
+                let x = self.text_left();
+                let meta = self.meta_left();
                 label(
                     &row.text,
-                    rect(x, y, meta - x - 5, ROW),
+                    rect(x, y, meta - x - TEXT_GAP, ROW),
                     if i == 0 { RED } else { INK },
                     DT_LEFT,
                 );
@@ -231,13 +305,13 @@ impl Panel {
                 let tint = if i == 0 { RED } else { MUTED };
                 label(
                     tooltip::legend(row.kind).0,
-                    rect(meta, y, 20, ROW),
+                    rect(meta, y, TYPE_WIDTH, ROW),
                     tint,
                     DT_CENTER,
                 );
                 label(
                     &row.score.to_string(),
-                    rect(meta + 20, y, META_WIDTH - 20, ROW),
+                    rect(meta + TYPE_WIDTH, y, META_WIDTH - TYPE_WIDTH, ROW),
                     tint,
                     DT_RIGHT,
                 );
@@ -443,12 +517,13 @@ impl Popup {
     pub fn show(&self, mut panel: Panel, caret: RECT, owner: HWND) -> Result<()> {
         unsafe {
             panel.dpi = GetDpiForWindow(owner).clamp(96, 768) as i32;
-            let (width, height) = panel.size();
             let mut info = MONITORINFO {
                 cbSize: size_of::<MONITORINFO>() as u32,
                 ..Default::default()
             };
             GetMonitorInfoW(MonitorFromRect(&caret, MONITOR_DEFAULTTONEAREST), &mut info).ok()?;
+            panel.fit_width(self.hwnd, info.rcWork.right - info.rcWork.left);
+            let (width, height) = panel.size();
             let (x, y) = position(caret, info.rcWork, width, height, panel.px(5));
             self.set_panel(panel)?;
             let visible = IsWindowVisible(self.hwnd).as_bool();
