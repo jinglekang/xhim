@@ -12,7 +12,12 @@ use lexicon::Lexicon;
 use ranking::Ranker;
 use regex::Regex;
 use sha2::{Digest, Sha256};
-use std::{collections::HashSet, fs, path::Path, sync::LazyLock};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    path::Path,
+    sync::LazyLock,
+};
 use xhim_model::{Model, Scorer, State};
 
 pub struct Engine {
@@ -75,6 +80,8 @@ struct Route {
 }
 
 const BEAM: usize = 8;
+// Comparable to the most frequent multi-character entries in the lexicon.
+const PERSONAL_WORD_COST: f64 = 6.;
 
 // Extra slots for two-syllable input belong only to full Chinese paths.
 // Otherwise a low-ranked two-letter acronym can displace a common word
@@ -111,6 +118,12 @@ fn best<T>(mut rows: Vec<T>, limit: usize, view: impl Fn(&T) -> &Candidate) -> V
 }
 
 static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new("[A-Za-z][A-Za-z0-9]*").unwrap());
+
+impl Candidate {
+    fn is_exact(&self) -> bool {
+        matches!(self.kind, "exact" | "personal")
+    }
+}
 
 impl Engine {
     pub fn load(dir: impl AsRef<Path>) -> Result<Self> {
@@ -189,7 +202,7 @@ impl Engine {
     pub fn training_candidates(&self, keys: &str) -> Result<Vec<(String, Features)>> {
         let lm = self.lm.as_ref().context("训练排序器需要语言模型")?;
         ensure!(is_code(keys), "排序器样本必须为 1–64 个字母或数字");
-        let routes = self.search(keys, "", QueryOptions::default());
+        let routes = self.search(keys, "", QueryOptions::default(), None);
         Ok(routes
             .into_iter()
             .filter(|p| p.row.kind == "exact")
@@ -232,7 +245,7 @@ impl Engine {
     // Apply spelling hints after pruning so case variants do not crowd out homophones.
     fn restore_case(&self, rows: &mut Vec<Candidate>, context: &str) {
         let mut extra = Vec::new();
-        for row in rows.iter_mut().filter(|r| r.kind == "exact") {
+        for row in rows.iter_mut().filter(|r| r.is_exact()) {
             let mut words = Vec::new();
             let mut end = 0;
             for m in WORD.find_iter(&row.text) {
@@ -298,7 +311,13 @@ impl Engine {
         rows.extend(extra);
     }
 
-    fn search(&self, raw: &str, context: &str, options: QueryOptions) -> Vec<Route> {
+    fn search(
+        &self,
+        raw: &str,
+        context: &str,
+        options: QueryOptions,
+        pins: Option<&BTreeMap<String, String>>,
+    ) -> Vec<Route> {
         let blend = if self.lm.is_some() { options.blend } else { 0. };
         let k = raw.to_ascii_lowercase();
         let n = raw.len();
@@ -341,15 +360,33 @@ impl Engine {
             let saved = terms[i]
                 .take()
                 .filter(|t| !prev.iter().any(|p| p.row.text == t.row.text));
-            for e in self.lex.edges(raw, &k, i, options.partial, options.correct) {
+            let mut edges = self.lex.edges(raw, &k, i, options.partial, options.correct);
+            if let Some(pins) = pins {
+                for (len, text) in self.personal_words(&raw[i..], pins) {
+                    // Session already gives exact whole-input pins first place.
+                    if len == n {
+                        continue;
+                    }
+                    edges.push(lexicon::Edge {
+                        to: i + len,
+                        word: text.into(),
+                        lex: PERSONAL_WORD_COST,
+                        penalty: 0.,
+                        kind: "personal",
+                        base: None,
+                    });
+                }
+            }
+            for e in edges {
                 let word = e.base.as_deref().unwrap_or(&e.word);
                 let keep = self.lm.is_some()
                     && e.kind == "en"
                     && e.to < n
                     && self.lex.pinned.contains(&word.to_ascii_lowercase());
-                let rescue = e.kind == "zh" && e.word.chars().count() >= 2;
-                let chinese = matches!(e.kind, "zh" | "short" | "partial" | "correct");
-                let width = if e.kind == "zh" { prev.len() } else { BEAM };
+                let whole = matches!(e.kind, "zh" | "personal");
+                let rescue = whole && e.word.chars().count() >= 2;
+                let chinese = whole || matches!(e.kind, "short" | "partial" | "correct");
+                let width = if whole { prev.len() } else { BEAM };
                 for p in prev
                     .iter()
                     .take(width)
@@ -359,7 +396,16 @@ impl Engine {
                         .lm
                         .as_ref()
                         .map_or((p.state, 0.), |model| scorer.advance(model, p.state, word));
+                    // A learned name is one familiar word. Advance on every
+                    // character for the next prediction, but cap its own cost
+                    // so rare characters aren't penalized again at each step.
+                    let lm = if e.kind == "personal" {
+                        lm.min(e.lex)
+                    } else {
+                        lm
+                    };
                     let kind = match e.kind {
+                        "personal" if p.row.kind == "exact" => "personal",
                         "short" | "predict" | "correct" | "partial" => e.kind,
                         _ => p.row.kind,
                     };
@@ -395,8 +441,9 @@ impl Engine {
         context: &str,
         options: QueryOptions,
         preferred: Option<&String>,
+        pins: Option<&BTreeMap<String, String>>,
     ) -> Vec<Candidate> {
-        let pool = self.search(raw, context, options);
+        let pool = self.search(raw, context, options, pins);
         let k = raw.to_ascii_lowercase();
         let rank = self
             .rank
@@ -406,7 +453,7 @@ impl Engine {
         let mut offset = None;
         let mut rows = Vec::new();
         for mut r in pool {
-            if r.row.kind == "exact"
+            if r.row.is_exact()
                 && let Some((ranker, lm)) = rank
             {
                 let pred: f64 = self
@@ -441,7 +488,7 @@ impl Engine {
             ranker.rerank(lm, raw, context, &mut rows);
         }
         for r in &mut rows {
-            if Some(&r.text) == preferred && r.kind == "exact" {
+            if Some(&r.text) == preferred && r.is_exact() {
                 r.cost -= 10.;
             }
         }

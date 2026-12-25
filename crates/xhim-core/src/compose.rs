@@ -126,6 +126,7 @@ pub struct Composition {
     prefix_syllables: Vec<Range<usize>>,
     suffix_syllables: Vec<Range<usize>>,
     pub prefix_cost: f64,
+    personal_prefix: Option<WordPrefix>,
 }
 
 fn context_tail(prefix: &str, context: &str) -> String {
@@ -157,11 +158,27 @@ impl Engine {
         })
     }
 
+    // Probe only substrings of the current composition. Arbitrary shortcuts
+    // and single-character overrides must not expand inside longer strings.
+    pub(super) fn personal_words<'a>(
+        &'a self,
+        raw: &'a str,
+        pins: &'a BTreeMap<String, String>,
+    ) -> impl DoubleEndedIterator<Item = (usize, &'a str)> {
+        let len = if pins.is_empty() { 0 } else { raw.len() };
+        (4..len + 1).step_by(2).filter_map(move |end| {
+            let code = &raw[..end];
+            let text = pins.get(code)?;
+            self.matches_word(code, text)
+                .then_some((end, text.as_str()))
+        })
+    }
+
     /// Stateless whole-input candidates, including a literal fallback. Interactive
     /// clients use Session::compose to keep the editable segment and cached prefix.
     pub fn query(&self, raw: &str, context: &str, options: QueryOptions) -> Vec<Candidate> {
         if is_code(raw) {
-            return self.decode(raw, &context_tail("", context), options, None);
+            return self.decode(raw, &context_tail("", context), options, None, None);
         }
         let c = Session::default().compose_with(self, raw, context, options, None);
         let mut rows = c
@@ -360,7 +377,13 @@ impl Session {
                 .cloned()
                 .unwrap_or_else(|| {
                     let lower = s.to_ascii_lowercase();
-                    let mut items = engine.decode(s, &key.1, options, self.memory.get(&lower));
+                    let mut items = engine.decode(
+                        s,
+                        &key.1,
+                        options,
+                        self.memory.get(&lower),
+                        (!self.pins.is_empty()).then_some(self.pins.as_ref()),
+                    );
                     if let Some(pin) = self.pins.get(&lower) {
                         items.retain(|r| &r.text != pin);
                         items.insert(
@@ -385,6 +408,13 @@ impl Session {
                 before = false;
                 result.active = chunk.range;
                 result.code = s.into();
+                result.personal_prefix = engine
+                    .personal_words(s, &self.pins)
+                    .rfind(|(end, _)| *end < s.len())
+                    .map(|(end, text)| WordPrefix {
+                        code: s[..end].into(),
+                        text: text.into(),
+                    });
                 result.items = if let Some(chosen) = chunk.locked {
                     std::iter::once(chosen.clone())
                         .chain(rows.iter().filter(|row| row.text != chosen.text).cloned())

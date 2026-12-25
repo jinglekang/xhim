@@ -29,7 +29,7 @@ impl Engine {
     fn choice_kind(row: &Candidate, word_score: f64) -> ChoiceKind {
         use ChoiceKind::*;
         match row.kind {
-            "custom" => Personal,
+            "custom" | "personal" => Personal,
             "raw" | "literal" => Literal,
             "correct" => Correction,
             "predict" | "partial" | "short" => Completion,
@@ -82,9 +82,19 @@ impl Engine {
                 };
                 actions.push((gap, Choice::Prefix(prefix), ChoiceKind::Prefix));
             };
+            if let Some(prefix) = &result.personal_prefix {
+                add(prefix.code.len(), &prefix.text, 1.);
+            }
             let max = (code.len() - 1).min(crate::lexicon::MAX_CN_KEYS);
             for len in (4..=max).rev().filter(|n| n % 2 == 0) {
                 if let Some((text, _)) = self.lex.cn.get(&code[..len]).and_then(|v| v.first()) {
+                    if result
+                        .personal_prefix
+                        .as_ref()
+                        .is_some_and(|p| p.code.len() == len && p.text == *text)
+                    {
+                        break;
+                    }
                     add(
                         len,
                         text,

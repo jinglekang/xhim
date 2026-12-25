@@ -107,11 +107,9 @@ impl Workbench {
                     .tooltip(&label)
                     .text_color(if self.local_pick() { RED } else { MUTED });
                 ui.text("匹配").muted().text_sm().w(48);
-                ui.text("代价")
-                    .muted()
-                    .text_sm()
-                    .w(58)
-                    .tooltip("同次排序的相对代价，越低越优。原文兜底、补列单字和自定义词不计。");
+                ui.text("代价").muted().text_sm().w(58).tooltip(
+                    "同次排序的相对代价，越低越优。原文兜底、补列单字和整码置顶的自定义词不计。",
+                );
             });
         let mut choice = None;
         for pos in 0..PAGE {

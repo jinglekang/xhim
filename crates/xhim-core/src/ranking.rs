@@ -148,7 +148,7 @@ fn interior_score(lm: &Model, row: &Candidate) -> f64 {
 }
 
 fn is_full_chinese(row: &Candidate, len: usize) -> bool {
-    row.kind == "exact" && row.syllables.len() * 2 == len
+    row.is_exact() && row.syllables.len() * 2 == len
 }
 
 fn best_chinese(rows: &[Candidate], len: usize) -> Option<&Candidate> {

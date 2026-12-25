@@ -187,6 +187,34 @@ fn build_unlisted_word_with_a_prefix_and_keep_raw_keys_editable() {
 }
 
 #[test]
+fn personal_word_is_both_a_continuous_conversion_and_an_editable_prefix() {
+    let engine = shared_model().unwrap();
+    let mut session = Session::default();
+    session.set_dictionary([("xkhe".into(), "行鹤".into())]);
+    let mut input = Input::new(session, String::new());
+    for ch in "xkhe".chars() {
+        input.apply(Key::Type(ch), &engine);
+    }
+    assert_eq!(input.choice_text(0), Some("行鹤"));
+    for ch in "uurufa".chars() {
+        input.apply(Key::Type(ch), &engine);
+        assert!((0..PAGE).any(|i| input.choice_text(i) == Some("行鹤")));
+    }
+    assert_eq!(input.choice_text(0), Some("行鹤输入法"));
+    assert_eq!(input.display.text, "xk'he'uu'ru'fa");
+    assert!(matches!(
+        pick(&mut input, &engine, "行鹤"),
+        Outcome::Preview
+    ));
+    assert_eq!(input.candidates.code, "uurufa");
+    assert_eq!(input.choice_text(0), Some("输入法"));
+    input.apply(Key::Erase(true), &engine);
+    assert_eq!(input.candidates.code, "xkheuurufa");
+    assert_eq!(input.choice_text(0), Some("行鹤输入法"));
+    assert!(matches!(input.apply(Key::Confirm, &engine), Outcome::Commit(s) if s == "行鹤输入法"));
+}
+
+#[test]
 fn choose_partial_word_then_character_and_undo_in_reverse_order() {
     let engine = shared_model().unwrap();
     let mut input = type_keys(&engine, "uuruxkhe");

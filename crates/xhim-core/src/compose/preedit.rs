@@ -3,7 +3,7 @@ use std::ops::Range;
 
 /// A dictionary match that deliberately leaves keys for the next choice.
 /// It never competes with a whole-input result in model evaluation.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct WordPrefix {
     pub text: String,
     pub(super) code: String,

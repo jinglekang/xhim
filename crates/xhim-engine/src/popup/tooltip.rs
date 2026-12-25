@@ -19,7 +19,7 @@ pub(super) fn legend(kind: ChoiceKind) -> (&'static str, PCWSTR) {
         Prefix => ("→", w!("分步选字，选中后继续选择剩余部分")),
         English => ("A", w!("英文")),
         Mixed => ("A+", w!("中英混输")),
-        Personal => ("★", w!("个人词库中的首选词")),
+        Personal => ("★", w!("使用了本机自定义词")),
         Completion => ("…", w!("简拼或补全")),
         Correction => ("↺", w!("邻键纠错")),
         Literal => ("=", w!("按原文输入")),

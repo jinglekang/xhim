@@ -47,7 +47,7 @@ fn learning_never_overwrites_invalid_or_locked_data() {
 fn learned_word_can_be_found_and_deleted_without_affecting_clean_results() {
     let (dir, mut app) = test_app();
     let file = dir.path().join("user.tsv");
-    app.keys = "xkhe".into();
+    app.keys = "xkheuurufa".into();
     app.refresh(true);
     let clean = app.result.clone();
     assert!(Dictionary::learn(&file, "xkhe", "行鹤").unwrap());
@@ -59,7 +59,8 @@ fn learned_word_can_be_found_and_deleted_without_affecting_clean_results() {
     assert_eq!(app.result, clean);
     app.use_personal = true;
     app.refresh(true);
-    assert_eq!(app.result.text(0), "行鹤");
+    assert_eq!(app.result.text(0), "行鹤输入法");
+    assert_eq!(app.result.items[0].kind, "personal");
     click(&mut ctx, &mut surface, &mut app, "删除词条");
     click(&mut ctx, &mut surface, &mut app, "删除");
     assert_eq!(app.result, clean);

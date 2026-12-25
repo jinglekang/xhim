@@ -110,7 +110,7 @@ impl Workbench {
             let total = self.store.words.entries.len();
             ui.row().w_fill().items_center().gap(12).children(|ui| {
                 ui.text(if self.use_personal {
-                    "个人偏好已开启，完整输入按键时首选词会置顶。"
+                    "个人偏好已开启。整码命中时置顶，双拼词也可连打。"
                 } else {
                     "在候选分析中开启“个人偏好”后，首选词会置顶。"
                 })

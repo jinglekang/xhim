@@ -94,6 +94,7 @@ fn kind(label: &str) -> &'static str {
         "predict" => "补全",
         "partial" => "半码",
         "custom" => "自定义",
+        "personal" => "个人词",
         "correct" => "纠错",
         _ => "精确",
     }

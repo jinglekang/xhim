@@ -1,4 +1,4 @@
-//! The user-managed exact-match dictionary shared by the native clients.
+//! Local dictionary shared by the native clients for shortcuts and learned words.
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::{BTreeMap, BTreeSet},

@@ -6,6 +6,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use xhim_core::words::Dictionary;
 use xhim_ipc::{Endpoint, Key, Reply, Request};
 
 struct Process(Child);
@@ -52,7 +53,7 @@ fn first(endpoint: &Endpoint, keys: &str) -> String {
         assert_eq!(preview.keys, &keys[..=i]);
     }
     pipe.send(&Request::Key(Key::Pick(0))).unwrap();
-    let Reply::Commit { text, .. } = pipe.receive(None).unwrap() else {
+    let Reply::Commit { text, learn: false } = pipe.receive(None).unwrap() else {
         panic!()
     };
     text
@@ -74,7 +75,11 @@ fn replace_engine_in_place_and_reconnect() {
     let mut old = launch(&exe, &endpoint);
     assert_eq!(first(&endpoint, "ciku"), "词库");
     fs::create_dir(root.join("xhim")).unwrap();
-    fs::write(root.join("xhim/user.tsv"), "xkhe\t行鹤\n").unwrap();
+    let user_file = root.join("xhim/user.tsv");
+    let original = first(&endpoint, "xkheuurufa");
+    assert_ne!(original, "行鹤输入法");
+    assert!(Dictionary::learn(&user_file, "xkhe", "行鹤").unwrap());
+    assert_eq!(first(&endpoint, "xkheuurufa"), "行鹤输入法");
     assert_eq!(first(&endpoint, "xkhe"), "行鹤");
     let begin = || {
         let mut pipe = endpoint.connect().unwrap();
@@ -100,5 +105,11 @@ fn replace_engine_in_place_and_reconnect() {
     fs::copy(build, &exe).unwrap();
     let _replacement = launch(&exe, &endpoint);
     assert_eq!(first(&endpoint, "xkhe"), "行鹤");
+    assert_eq!(first(&endpoint, "woysxkheuurufa"), "我用行鹤输入法");
+    let mut words = Dictionary::load(&user_file).unwrap();
+    assert!(words.is_learned("xkhe"));
+    assert_eq!(words.entries.len(), 1);
+    words.remove(&user_file, "xkhe").unwrap();
+    assert_eq!(first(&endpoint, "xkheuurufa"), original);
     assert_eq!(first(&endpoint, "aidamoxk"), "AI大模型");
 }

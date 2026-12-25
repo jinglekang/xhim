@@ -54,6 +54,104 @@ fn final_particles_use_only_the_current_clause_and_respect_personal_entries() {
 }
 
 #[test]
+fn personal_words_compose_at_any_word_boundary_without_changing_the_model() {
+    let mut session = Session::default();
+    let plain = session.compose(&ENGINE, "xkheuurufa", "", false);
+    session.set_dictionary([("xkhe".into(), "行鹤".into())]);
+    assert_eq!(session.compose(&ENGINE, "xkhe", "", false).text(0), "行鹤");
+    for (keys, text) in [
+        ("xkheuurufa", "行鹤输入法"),
+        ("woysxkheuurufa", "我用行鹤输入法"),
+        ("woysxkhe", "我用行鹤"),
+        ("xkhexkhe", "行鹤行鹤"),
+        ("nihc,xkheuurufa!", "你好，行鹤输入法！"),
+    ] {
+        let c = session.compose(&ENGINE, keys, "", false);
+        assert_eq!(c.text(0), text, "{keys}");
+        assert_eq!(c.parts(0).concat(), keys);
+        assert_eq!(
+            c.items.iter().filter(|r| r.text == c.items[0].text).count(),
+            1
+        );
+    }
+    let c = session.compose(&ENGINE, "xkheuurufa", "", false);
+    assert_eq!(c.parts(0), ["xkhe", "uurufa"]);
+    assert_eq!(
+        c.syllables(0).collect::<Vec<_>>(),
+        [0..2, 2..4, 4..6, 6..8, 8..10]
+    );
+    assert_eq!(
+        Session::default().compose(&ENGINE, "xkheuurufa", "", false),
+        plain
+    );
+    session.set_dictionary([]);
+    assert_eq!(session.compose(&ENGINE, "xkheuurufa", "", false), plain);
+}
+
+#[test]
+fn personal_words_respect_aliases_literals_and_overlapping_entries() {
+    let mut session = Session::default();
+    session.set_dictionary([
+        ("xh".into(), "行鹤".into()),
+        ("code".into(), "代码".into()),
+        ("xk".into(), "行".into()),
+        ("xkhe".into(), "行鹤".into()),
+        ("xkheuu".into(), "星河书".into()),
+        ("xkheuurufa".into(), "整码首选".into()),
+    ]);
+    for (code, expected) in [
+        ("xh", "行鹤"),
+        ("XH", "行鹤"),
+        ("code", "代码"),
+        ("xk", "行"),
+        ("xkhe", "行鹤"),
+        ("xkheuu", "星河书"),
+        ("xkheuurufa", "整码首选"),
+        ("woysxkheuu", "我用星河书"),
+        ("xkheuurufa,code", "整码首选，代码"),
+    ] {
+        assert_eq!(
+            session.compose(&ENGINE, code, "", false).text(0),
+            expected,
+            "{code}"
+        );
+    }
+    let mut plain = Session::default();
+    for code in [
+        "xhcode",
+        "codeuurufa",
+        "xkuurufa",
+        "XKHEcode",
+        "woxk,he",
+        "xkhe.com",
+        "https://xkhe.com",
+    ] {
+        let baseline = plain.compose(&ENGINE, code, "", false);
+        assert_eq!(
+            session.compose(&ENGINE, code, "", false),
+            baseline,
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn personal_words_preserve_english_segments_and_raw_spelling() {
+    let mut session = Session::default();
+    session.set_dictionary([("xkhe".into(), "行鹤".into())]);
+    for (code, expected, spans) in [
+        ("xkheGitHub", "行鹤GitHub", [0..2, 2..4]),
+        ("GitHubxkhe", "GitHub行鹤", [6..8, 8..10]),
+    ] {
+        let c = session.compose(&ENGINE, code, "", false);
+        assert_eq!(c.text(0), expected, "{code}");
+        assert_eq!(c.syllables(0).collect::<Vec<_>>(), spans);
+        assert_eq!(c.parts(0).concat(), code);
+        assert!(c.items.iter().any(|r| r.text == code));
+    }
+}
+
+#[test]
 fn chinese_punctuation_and_quotes_follow_the_current_document() {
     use xhim_core::ChinesePunctuation;
     let mut marks = ChinesePunctuation::default();
