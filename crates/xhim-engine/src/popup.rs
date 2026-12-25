@@ -26,6 +26,7 @@ use windows::{
 const MIN_WIDTH: i32 = 282;
 const HEADER: i32 = 33;
 const ROW: i32 = 32;
+const ROW_GAP: i32 = 4;
 const PAD: i32 = 5;
 const RADIUS: i32 = 10;
 const META_WIDTH: i32 = 48;
@@ -200,8 +201,13 @@ impl Panel {
         if self.has_header() { HEADER } else { PAD }
     }
 
+    fn row_top(&self, i: usize) -> i32 {
+        self.rows_top() + (ROW + ROW_GAP) * i as i32
+    }
+
     fn height(&self) -> i32 {
-        self.rows_top() + ROW * self.rows.len() as i32 + PAD
+        let n = self.rows.len();
+        self.rows_top() + ROW * n as i32 + ROW_GAP * n.saturating_sub(1) as i32 + PAD
     }
 
     fn size(&self) -> (i32, i32) {
@@ -209,7 +215,7 @@ impl Panel {
     }
 
     fn row_rect(&self, i: usize) -> RECT {
-        let top = self.rows_top() + ROW * i as i32;
+        let top = self.row_top(i);
         RECT {
             left: self.px(PAD),
             top: self.px(top),
@@ -258,7 +264,6 @@ impl Panel {
         unsafe {
             let old = SelectObject(dc, small.into());
             let bg = SetBkMode(dc, TRANSPARENT);
-            let top = self.rows_top();
             if self.digits {
                 label("数字", rect(13, 0, 33, HEADER), RED, DT_LEFT);
             }
@@ -272,7 +277,7 @@ impl Panel {
                 );
             }
             for (i, row) in self.rows.iter().enumerate() {
-                let y = top + i as i32 * ROW;
+                let y = self.row_top(i);
                 let selected = i == self.highlighted;
                 let background = match (selected, hovered == Some(i)) {
                     (true, true) => Some(PRIMARY_HOVER),

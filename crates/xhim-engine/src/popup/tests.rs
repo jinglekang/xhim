@@ -34,7 +34,12 @@ fn edges_and_scaled_rows() {
         right: -79,
         bottom: 1024,
     };
-    assert_eq!(position(caret, work, 282, 198, 5), (-282, 797));
+    let (width, height) = Panel {
+        digits: true,
+        ..sample(96)
+    }
+    .size();
+    assert_eq!(position(caret, work, width, height, 5), (-282, 781));
     assert_eq!(
         position(
             RECT {
@@ -43,8 +48,8 @@ fn edges_and_scaled_rows() {
                 ..caret
             },
             work,
-            282,
-            198,
+            width,
+            height,
             5
         ),
         (-1920, 30)
@@ -62,13 +67,24 @@ fn edges_and_scaled_rows() {
                 ..sample(dpi)
             };
             assert_eq!(panel.hit(panel.px(start) - 1), None);
+            let mut bottom = panel.px(start);
             for i in 0..PAGE {
-                let top = start + ROW * i as i32;
-                assert_eq!(panel.hit(panel.px(top)), Some(i));
-                assert_eq!(panel.hit(panel.px(top + ROW) - 1), Some(i));
+                let row = panel.row_rect(i);
+                let gap = if i == 0 { 0 } else { panel.px(ROW_GAP) };
+                assert_eq!(row.top - bottom, gap);
+                for y in bottom..row.top {
+                    assert_eq!(panel.hit(y), None);
+                }
+                assert_eq!(row.bottom - row.top, panel.px(ROW));
+                assert_eq!(panel.hit(row.top), Some(i));
+                assert_eq!(panel.hit(row.bottom - 1), Some(i));
+                bottom = row.bottom;
             }
-            assert_eq!(panel.hit(panel.size().1 - 1), None);
-            assert_eq!(panel.size().1, panel.px(start + PAGE as i32 * ROW + PAD));
+            assert_eq!(panel.hit(bottom), None);
+            assert_eq!(
+                panel.size().1,
+                panel.px(start + PAGE as i32 * ROW + (PAGE as i32 - 1) * ROW_GAP + PAD)
+            );
         }
     }
 }
@@ -81,6 +97,9 @@ fn rounded_window_tracks_page_height_and_dpi() -> Result<()> {
             let mut panel = sample(dpi);
             panel.rows.truncate(rows);
             let (w, h) = panel.size();
+            if rows == 1 {
+                assert_eq!(h, panel.px(2 * PAD + ROW));
+            }
             let radius = panel.px(RADIUS);
             popup.set_panel(panel)?;
             unsafe {
@@ -121,14 +140,26 @@ fn hover_follows_rows_without_selecting_or_surviving_a_new_panel() -> Result<()>
     for dpi in [96, 120, 144, 192] {
         let mut panel = sample(dpi);
         panel.preview = "整句预览".into();
-        let first = panel.px(HEADER);
-        let third = panel.px(HEADER + ROW * 2);
-        let bottom = panel.px(HEADER + ROW * PAGE as i32);
+        let first = panel.row_rect(0).top;
+        let gap = panel.row_rect(0).bottom;
+        let third = panel.row_rect(2).top;
+        let bottom = panel.row_rect(PAGE - 1).bottom;
         popup.set_panel(panel)?;
         move_to(first - 1);
         assert_eq!(popup.view.hovered.get(), None);
         move_to(first);
         assert_eq!(popup.view.hovered.get(), Some(0));
+        move_to(gap);
+        assert_eq!(popup.view.hovered.get(), None);
+        unsafe {
+            SendMessageW(
+                popup.hwnd,
+                WM_LBUTTONUP,
+                None,
+                Some(LPARAM((gap as isize) << 16 | 60)),
+            );
+        }
+        assert_eq!(received.take(), None);
         move_to(third);
         move_to(third + 1);
         assert_eq!(popup.view.hovered.get(), Some(2));
@@ -184,9 +215,10 @@ fn metadata_hover_explains_the_current_target_and_preserves_focus() -> Result<()
     panel.fit_width(popup.hwnd, 1920);
     assert!(panel.width > MIN_WIDTH);
     let at = |x, y| LPARAM(((panel.px(y) as isize) << 16) | panel.px(x) as isize);
-    let text = at(MIN_WIDTH - 52, PAD + ROW + 10);
-    let icon = at(panel.width - 52, PAD + ROW + 10);
-    let score = at(panel.width - 26, PAD + ROW + 10);
+    let y = panel.row_top(1) + ROW / 2;
+    let text = at(MIN_WIDTH - 52, y);
+    let icon = at(panel.width - 52, y);
+    let score = at(panel.width - 26, y);
     popup.set_panel(panel)?;
     unsafe {
         let focus = windows::Win32::UI::Input::KeyboardAndMouse::GetFocus();
@@ -272,7 +304,7 @@ fn header_only_adds_information_missing_from_the_edit_field() {
     assert_eq!(input.display.text, "uu'ru'fa");
     let panel = Panel::from_input(&input);
     assert!(!panel.has_header());
-    assert_eq!(panel.size(), (282, 170));
+    assert_eq!(panel.size(), (282, 186));
     assert_eq!(panel.rows[0].score, 100);
     assert_eq!(tooltip::legend(panel.rows[0].kind).0, "◆");
     let last = panel.rows.last().unwrap().score;
@@ -409,6 +441,11 @@ fn check_rendering(panel: &Panel) -> Result<()> {
         panel.paint(dc, Some(1));
         assert_eq!(background(0), color(PRIMARY));
         assert_eq!(background(1), color(HOVER));
+        let gap = panel.row_rect(0).bottom..panel.row_rect(1).top;
+        assert_eq!(gap.len(), panel.px(4) as usize);
+        for y in gap {
+            assert_eq!(GetPixel(dc, w / 2, y), color(0xffffff));
+        }
         assert_eq!(background(2), color(0xffffff));
         panel.paint(dc, None);
         assert_eq!(background(1), color(0xffffff));
