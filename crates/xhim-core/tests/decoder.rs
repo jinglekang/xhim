@@ -215,6 +215,32 @@ fn check_first(keys: &str, goal: &str) {
 }
 
 #[test]
+fn sentence_ranking_preserves_words_spelling_and_personal_choices() {
+    for (keys, goal) in [
+        ("lmjpyidakd", "连接已打开"),
+        ("tahdmwhvwodexb", "他还没回我的信"),
+        ("lmjpdcuuxkyeweb", "链接到属性页Web"),
+        ("ldkjkjvexpietd", "来看看这些车胎"),
+        ("doxkbuyibizibi", "多行不义必自毙"),
+        ("womfuiuiba", "我们试试吧"),
+        ("womfuiuibavegenagold", "我们试试把这个拿过来"),
+    ] {
+        check_first(keys, goal);
+    }
+    let code = "tahdmwhvwodexb";
+    let mut session = Session::default();
+    let other = "他还没回我的心";
+    assert!(query(code).iter().take(5).any(|row| row.text == other));
+    session.set_dictionary([(code.into(), other.into())]);
+    assert_eq!(session.compose(&ENGINE, code, "", false).text(0), other);
+    session.set_dictionary([]);
+    assert_eq!(
+        session.compose(&ENGINE, code, "", false).text(0),
+        "他还没回我的信"
+    );
+}
+
+#[test]
 fn common_words_zero_initials_and_identifiers() {
     for (keys, goal) in [
         ("xnheulpb", "小鹤双拼"),

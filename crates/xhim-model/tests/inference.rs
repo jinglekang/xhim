@@ -4,8 +4,12 @@ use xhim_model::{Model, Scorer};
 
 // One hidden unit and five words keep the expected scores hand-checkable.
 fn weights(scale: f32) -> Vec<u8> {
+    weights_with_reverse_scale(scale, scale)
+}
+
+fn weights_with_reverse_scale(scale: f32, reverse_scale: f32) -> Vec<u8> {
     let meta = HashMap::from([
-        ("format".into(), "xhim-neural-5gram-v3".into()),
+        ("format".into(), "xhim-neural-5gram-v4".into()),
         ("homophones".into(), r#"["tsui同事","tsui同时"]"#.into()),
         ("readings".into(), r#"["ci词","ku库"]"#.into()),
         ("quantization".into(), "symmetric-int8-per-row".into()),
@@ -16,8 +20,26 @@ fn weights(scale: f32) -> Vec<u8> {
         ("logz".into(), "10".into()),
     ]);
     let scales = scale.to_le_bytes().repeat(20);
+    let reverse_scales = reverse_scale.to_le_bytes().repeat(25);
     let bias = 0.5f32.to_le_bytes().repeat(5);
+    // The closest token contributes only for AI. The last five rows
+    // predict tokens, with a negative weight for the unknown Chinese ID.
+    let mut reverse = [0u8; 25];
+    reverse[19] = 2;
+    reverse[21] = 254;
     let tensors = [
+        (
+            "reverse.weight",
+            TensorView::new(Dtype::I8, vec![25, 1], &reverse).unwrap(),
+        ),
+        (
+            "reverse.scale",
+            TensorView::new(Dtype::F32, vec![25], &reverse_scales).unwrap(),
+        ),
+        (
+            "reverse.bias",
+            TensorView::new(Dtype::F32, vec![5], &bias).unwrap(),
+        ),
         (
             "homophone.weight",
             TensorView::new(Dtype::I8, vec![2, 1], &[2, 254]).unwrap(),
@@ -76,6 +98,16 @@ fn contextual_logits_are_limited_to_same_key_words_after_chinese_text() {
 }
 
 #[test]
+fn reverse_model_reads_english_as_one_token_to_the_right_of_chinese() {
+    let model = Model::read(&weights(0.5)).unwrap();
+    assert_eq!(model.reverse_score(""), 0.);
+    assert_eq!(model.reverse_score("AI中"), -4.);
+    assert_eq!(model.reverse_score("中AI"), -5.);
+    assert_eq!(model.reverse_score("中 AI"), -5.);
+    assert_eq!(model.reverse_score("中ai文"), -9.5);
+}
+
+#[test]
 fn scores_only_aligned_readings_using_signed_quantized_products() {
     let model = Model::read(&weights(0.5)).unwrap();
     assert_eq!(model.word_score("ciku", "词库"), Some(-1.0));
@@ -111,7 +143,8 @@ fn rejects_truncation_and_invalid_row_scales() {
     let mut data = weights(0.5);
     data.pop();
     assert!(Model::read(&data).is_err());
-    for scale in [0., -1., f32::NAN, f32::INFINITY] {
+    for scale in [0., -1., f32::NAN, f32::INFINITY, 2.] {
         assert!(Model::read(&weights(scale)).is_err());
+        assert!(Model::read(&weights_with_reverse_scale(0.5, scale)).is_err());
     }
 }

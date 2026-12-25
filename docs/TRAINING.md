@@ -47,7 +47,7 @@ python -m venv .venv
 |---|---|
 |`data/raw/`|原始压缩包、Parquet、公开词库和本次下载的 `sources.json`|
 |`data/processed/`|切分文本、词频、二进制训练样本、按键及排序特征|
-|`data/checkpoints/`|语言模型 `lm.pt`、组词模型 `words.pt` 和同音词输出层 `context.pt`，保留 FP32 参数和对应词表|
+|`data/checkpoints/`|正向语言模型 `lm.pt`、反向语言模型 `reverse.pt`、组词模型 `words.pt` 和同音词输出层 `context.pt`，保留 FP32 参数和对应词表|
 |`data/reports/`|当前训练记录、评测结果和开发集错例|
 |`data/logs/`|本机保存的安装和训练日志|
 |`model/`|桌面端所用的量化权重、词典、排序器和许可文本。只有许可文本纳入 Git|
@@ -58,7 +58,7 @@ python -m venv .venv
 
 训练脚本在基础训练完成后调用一次 [export.py](../training/export.py)，用量化后的模型采集排序器训练候选。术语补训后再次导出，得到最终的部署权重。中间检查点只写入本机训练目录。
 
-已有同一轮训练的 `lm.pt`、`words.pt` 和 `context.pt` 三份检查点时，可在安装了训练依赖的环境中重新导出部署权重。这一步不读取原始语料，也不修改词典或排序器。
+已有同一轮训练的 `lm.pt`、`reverse.pt`、`words.pt` 和 `context.pt` 四份检查点时，可在安装了训练依赖的环境中重新导出部署权重。这一步不读取原始语料，也不修改词典或排序器。
 
 ```powershell
 .\.venv\Scripts\python.exe training/export.py
@@ -66,7 +66,7 @@ python -m venv .venv
 
 |运行文件|生产者|内容|
 |---|---|---|
-|`model/lm.int8.safetensors`|[export.py](../training/export.py)|语言模型、组词和同音词打分权重，约 25.7 MB|
+|`model/lm.int8.safetensors`|[export.py](../training/export.py)|正反向语言模型、组词和同音词打分权重，约 36.4 MB|
 |`model/lexicon.json`|[lexicon.py](../training/lexicon.py)|双拼索引 `cn`、英文词表 `en`、术语列表 `pinned`、备选写法 `variants` 和上下文提示 `caseHints`|
 |`model/rank.json`|[rank.py](../training/rank.py)|`weights` 为 [解码器](../crates/xhim-core/src/lib.rs) 的 10 个排序系数，`endings` 为句末单字的权重表|
 
@@ -80,9 +80,25 @@ python -m venv .venv
 
 三音节整词与「一字加二字」「二字加一字」竞争时，结合词典路径与组词模型评分。在长串搜索中，首个三字词获得的补偿最多抵消它与当前最佳前缀的差距。整句重排保留已有的词边界，切分相同的前五条路径可用句中二字词的成词证据打破接近的分数。
 
-[加载器](../crates/xhim-model/src/lib.rs) 读取型号为 `xhim-neural-5gram-v3` 的 SafeTensors。元数据 `vocab` 按 ID 顺序存储词表，前四项固定为 `<s>`、`<unk>`、`<en>`、`<num>`。元数据 `logz` 保存自归一化常量，`quantization` 为 `symmetric-int8-per-row`。更新时保持程序与模型版本一致。
+[加载器](../crates/xhim-model/src/lib.rs) 读取型号为 `xhim-neural-5gram-v4` 的 SafeTensors。元数据 `vocab` 按 ID 顺序存储词表，前四项固定为 `<s>`、`<unk>`、`<en>`、`<num>`。元数据 `logz` 保存自归一化常量，`quantization` 为 `symmetric-int8-per-row`。更新时保持程序与模型版本一致。
 
-设词表长度为 V，向量维度为 D。`context.weight` 是形状为 [4V, D] 的 INT8 矩阵，按上文位置从远到近排列。`output.weight` 的形状为 [V, D]。对应的 `context.scale` 和 `output.scale` 各行有一个 FP32 缩放系数，`output.bias` 为 V 个 FP32 偏置。启动时将量化值乘以每行的缩放系数，恢复为 FP32 参与运算，实际内存占用高于文件大小。
+设词表长度为 V，向量维度为 D。`context.weight` 是形状为 [4V, D] 的 INT8 矩阵，按上文位置从远到近排列。`output.weight` 的形状为 [V, D]。对应的 `context.scale` 和 `output.scale` 各行有一个 FP32 缩放系数，`output.bias` 为 V 个 FP32 偏置。正向模型启动时将量化值乘以每行的缩放系数，恢复为 FP32 参与运算，实际内存占用高于文件大小。
+
+### 用后文复核整句候选
+
+`training/train.py --reverse` 使用与正向模型相同的词表和训练集。以词元为单位反向读取每个分句，保留句间四个填充位置，英文标识符内部顺序不变。反向模型通过右侧最多四个单元预测当前单元，隐藏层宽度 256，参数量 10,493,952。训练 10,000 步，每批 6,144 个目标，验证集抽样负对数似然为 4.48597。检查点和训练记录分别写入 `data/checkpoints/reverse.pt` 和 `data/reports/reverse.json`。
+
+已有同一词表的 `counts.json`、训练和验证 `.bin` 文件及其余三个检查点时，可单独训练并导出。程序与权重需一起更新。
+
+```powershell
+.\.venv\Scripts\python.exe training/train.py --reverse
+.\.venv\Scripts\python.exe training/export.py
+cargo xhim check --strict
+```
+
+`reverse.weight` 的形状为 [5V, 256]。前四组按右侧上下文从远到近排列，最后一组用于预测目标词元。`reverse.scale` 为逐行缩放系数，`reverse.bias` 为输出偏置。Rust 保留 INT8 矩阵，打分时只读取相关行。
+
+反向模型在正向搜索结束后复核前五项。输入超过八键、首选至少有五个文本单元时，只比较有共同前文、按键音节边界一致、英文原样保留且仅一到两个相邻汉字不同的完整候选。分段数增加的路径和个人词库路径不参与。等长候选的归一化常数相消，反向总分每领先首选 1 分就减少 0.75 的候选代价，最多减少 3.75。续打和回删时重新计算，结果不参与下一键的搜索剪枝。
 
 命令行和[测试台](WORKBENCH.md)共用 Rust 模型库和解码库。完整导出后执行 `cargo xhim check --strict` 对照固定基线，在测试台底栏刷新模型即可复测本机错例。测试台和命令行工具均为独立开发工具。
 
@@ -92,7 +108,7 @@ python -m venv .venv
 
 [train_context.py](../training/train_context.py) 冻结语言模型的编码器，复用它的 384 维隐藏向量，对同码词做组内交叉熵训练。相同窗口重复出现时，权重为出现次数的平方根，最高为 2。每批 2,048 个窗口，种子 713，训练 8 轮。后续英文术语训练不修改中文上下文向量。导出时 `homophones` 记录按键与词的对应关系，`homophone.weight` 和 `homophone.scale` 使用与语言模型相同的逐行量化。部署只需更新程序和三个运行文件。
 
-已有基础训练语料、双拼索引、按键评测集和 `lm.pt`、`words.pt` 时，可以单独训练这一层。更换基础语言模型后需重训同音词层。
+已有基础训练语料、双拼索引、按键评测集和 `lm.pt`、`reverse.pt`、`words.pt` 时，可以单独训练这一层。更换基础语言模型后需重训同音词层。
 
 ```powershell
 .\.venv\Scripts\python.exe training/fetch.py
@@ -106,7 +122,7 @@ cargo xhim check --strict
 
 ## 更新公开词库和短词打分模型
 
-已有语言模型与同音词检查点、上下文评测和训练样本、`counts.json`、`model/lexicon.json` 和本版开发集、测试集按键时，可单独更新组词模型。下列命令保留语言模型与本地个人词库。
+已有正反向语言模型与同音词检查点、上下文评测和训练样本、`counts.json`、`model/lexicon.json` 和本版开发集、测试集按键时，可单独更新组词模型。下列命令保留语言模型与本地个人词库。
 
 ```powershell
 .\.venv\Scripts\python.exe training/fetch.py

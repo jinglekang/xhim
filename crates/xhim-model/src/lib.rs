@@ -11,8 +11,61 @@ pub struct Model {
     output: Vec<f32>,
     bias: Vec<f32>,
     words: WordModel,
+    reverse: ReverseModel,
     homophones: HashMap<String, Vec<(String, usize)>>,
     homophone_weights: Vec<f32>,
+}
+
+// Only the final few alternatives need the reverse model. Keep its five
+// embedding tables quantized and read just the rows used by each sentence.
+struct ReverseModel {
+    dim: usize,
+    weights: Vec<u8>,
+    scales: Vec<f32>,
+    bias: Vec<f32>,
+}
+
+impl ReverseModel {
+    fn read(t: &SafeTensors, n: usize) -> Result<Self> {
+        let table = t.tensor("reverse.weight")?;
+        let dim = *table.shape().get(1).context("Missing reverse dimension")?;
+        ensure!(
+            (1..=4096).contains(&dim)
+                && table.dtype() == Dtype::I8
+                && table.shape() == [5 * n, dim],
+            "Invalid reverse weights"
+        );
+        let scales = floats(t, "reverse.scale", 5 * n)?;
+        ensure!(
+            scales.iter().all(|s| *s > 0. && *s <= 1.),
+            "Invalid reverse scale"
+        );
+        Ok(Self {
+            dim,
+            weights: table.data().to_vec(),
+            scales,
+            bias: floats(t, "reverse.bias", n)?,
+        })
+    }
+
+    fn logit(&self, state: State, id: usize) -> f64 {
+        let row = |pos: usize, token: usize| {
+            let i = pos * self.bias.len() + token;
+            let start = i * self.dim;
+            (&self.weights[start..start + self.dim], self.scales[i])
+        };
+        let [(a, sa), (b, sb), (c, sc), (d, sd)] = std::array::from_fn(|i| row(i, state[i]));
+        let (output, scale) = row(4, id);
+        let mut sum = 0.;
+        for j in 0..self.dim {
+            let h = a[j] as i8 as f32 * sa
+                + b[j] as i8 as f32 * sb
+                + c[j] as i8 as f32 * sc
+                + d[j] as i8 as f32 * sd;
+            sum += h.max(0.) * output[j] as i8 as f32;
+        }
+        f64::from(self.bias[id] + sum * scale)
+    }
 }
 
 // One embedding per (position, spelling, character). The training dictionary
@@ -140,7 +193,7 @@ impl Model {
                 .with_context(|| format!("Missing model field {k}"))
         };
         ensure!(
-            field("format")? == "xhim-neural-5gram-v3"
+            field("format")? == "xhim-neural-5gram-v4"
                 && field("quantization")? == "symmetric-int8-per-row",
             "Unsupported XHIM model"
         );
@@ -191,6 +244,7 @@ impl Model {
             input: matrix(&t, "context", 4 * n, dim)?,
             output: matrix(&t, "output", n, dim)?,
             bias: floats(&t, "output.bias", n)?,
+            reverse: ReverseModel::read(&t, n)?,
             words: WordModel::read(&t, field("readings")?)?,
         })
     }
@@ -242,11 +296,9 @@ impl Model {
             .copied()
             .unwrap_or(fallback)
     }
-    pub fn start(&self, context: &str) -> State {
-        let mut state = [0; 4];
-        let mut s = context;
-        while !s.is_empty() {
-            let ch = s.chars().next().unwrap();
+    fn tokens<'a>(&'a self, mut s: &'a str) -> impl Iterator<Item = usize> + 'a {
+        std::iter::from_fn(move || {
+            let ch = s.chars().next()?;
             let len = if ch.is_ascii_alphabetic() {
                 s.bytes().take_while(u8::is_ascii_alphanumeric).count()
             } else if ch.is_ascii_digit() {
@@ -254,13 +306,35 @@ impl Model {
             } else {
                 ch.len_utf8()
             };
-            if !ch.is_whitespace() {
-                state.rotate_left(1);
-                state[3] = self.id(&s[..len]);
-            }
-            s = &s[len..];
+            let (word, rest) = s.split_at(len);
+            s = rest;
+            Some(word)
+        })
+        .filter(|word| !word.trim().is_empty())
+        .map(|word| self.id(word))
+    }
+
+    pub fn start(&self, context: &str) -> State {
+        let mut state = [0; 4];
+        for id in self.tokens(context) {
+            state.rotate_left(1);
+            state[3] = id;
         }
         state
+    }
+
+    /// Larger is better. Compare only aligned, equal-length token sequences
+    /// so that the self-normalization constant cancels.
+    pub fn reverse_score(&self, text: &str) -> f64 {
+        let ids: Vec<_> = self.tokens(text).collect();
+        let mut state = [0; 4];
+        let mut score = 0.;
+        for id in ids.into_iter().rev() {
+            score += self.reverse.logit(state, id) - unknown_cost(id);
+            state.rotate_left(1);
+            state[3] = id;
+        }
+        score
     }
     fn hidden(&self, state: State) -> Vec<f32> {
         let d = self.dim;
@@ -272,6 +346,14 @@ impl Model {
         (0..d)
             .map(|j| (a[j] as f64 + b[j] as f64 + c[j] as f64 + e[j] as f64).max(0.) as f32)
             .collect()
+    }
+}
+
+fn unknown_cost(id: usize) -> f64 {
+    match id {
+        1 => 5.,
+        2 => 3.,
+        _ => 0.,
     }
 }
 
@@ -294,12 +376,7 @@ impl Scorer {
                     .iter()
                     .zip(row)
                     .fold(lm.bias[id] as f64, |s, (&a, &b)| s + a as f64 * b as f64);
-                lm.log_z - dot
-                    + match id {
-                        1 => 5.,
-                        2 => 3.,
-                        _ => 0.,
-                    }
+                lm.log_z - dot + unknown_cost(id)
             });
             state.rotate_left(1);
             state[3] = id;

@@ -23,6 +23,15 @@ impl Ranker {
     }
 
     pub fn rerank(&self, lm: &Model, raw: &str, context: &str, rows: &mut [Candidate]) {
+        self.rerank_chinese_paths(lm, raw, context, rows);
+        // Keep single words and short-code frequency learning independent
+        // of the sentence model.
+        if raw.len() > 8 {
+            rerank_sentence(lm, rows);
+        }
+    }
+
+    fn rerank_chinese_paths(&self, lm: &Model, raw: &str, context: &str, rows: &mut [Candidate]) {
         if !raw.len().is_multiple_of(2) {
             return;
         }
@@ -73,6 +82,60 @@ impl Ranker {
         // keystroke may turn the same syllable into a verb.
         if let Some((i, cost)) = best {
             rows[i].cost = cost.max(floor);
+        }
+    }
+}
+
+// Only compare local Han substitutions. An English spelling change, a
+// different language boundary or several unrelated edits is a different path.
+fn local_alternative(first: &str, other: &str) -> bool {
+    if first.len() != other.len() {
+        return false;
+    }
+    let mut start = None;
+    for (i, (a, b)) in first.chars().zip(other.chars()).enumerate() {
+        if a == b {
+            continue;
+        }
+        if i == 0
+            || !('一'..='鿿').contains(&a)
+            || !('一'..='鿿').contains(&b)
+            || i - *start.get_or_insert(i) > 1
+        {
+            return false;
+        }
+    }
+    start.is_some()
+}
+
+fn rerank_sentence(lm: &Model, rows: &mut [Candidate]) {
+    const MIN_TOKENS: usize = 5;
+    const WEIGHT: f64 = 0.75;
+    if rows.len() < 2 {
+        return;
+    }
+    rows.sort_by(|a, b| a.cost.total_cmp(&b.cost));
+    let (first, rest) = rows.split_first_mut().unwrap();
+    if first.kind != "exact"
+        || first.syllables.is_empty()
+        || first.syllables.len() + super::WORD.find_iter(&first.text).count() < MIN_TOKENS
+    {
+        return;
+    }
+    // Only promote within the existing shortlist. This cannot displace
+    // an existing top-five result or change the paths on the next key.
+    let mut reference = None;
+    for row in rest.iter_mut().take(4) {
+        // A reverse score alone should not break an existing word into
+        // several fragments, even if each character is common.
+        if row.kind == "exact"
+            && row.parts.len() <= first.parts.len()
+            && row.syllables == first.syllables
+            && local_alternative(&first.text, &row.text)
+        {
+            let base = *reference.get_or_insert_with(|| lm.reverse_score(&first.text));
+            let gain = lm.reverse_score(&row.text) - base;
+            row.cost -= WEIGHT * gain.clamp(0., 5.);
         }
     }
 }
@@ -264,6 +327,27 @@ fn rerank_homophones(lm: &Model, raw: &str, context: &str, rows: &mut [Candidate
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sentence_alternatives_keep_the_prefix_and_english_spelling() {
+        assert!(local_alternative("连接以打开", "连接已打开"));
+        assert!(local_alternative(
+            "你这个本字那里买的",
+            "你这个本子哪里买的"
+        ));
+        assert!(local_alternative("通过API接收", "通过API接受"));
+        for (a, b) in [
+            ("他到了", "她到了"),
+            ("他买花了", "他买花了"),
+            ("用AI写代码", "用Ai写代码"),
+            ("他在这里", "他再这理"),
+            ("我来北京", "我莱背景"),
+            ("我用Git", "我用它"),
+            ("好呀", "好"),
+        ] {
+            assert!(!local_alternative(a, b), "{a} / {b}");
+        }
+    }
 
     #[test]
     fn ranking_file_requires_valid_coefficients_and_ending_scores() {

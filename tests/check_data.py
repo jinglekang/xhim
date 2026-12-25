@@ -2,6 +2,7 @@ from pathlib import Path
 import json
 import re
 import sys
+import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"training"))
 from paths import MODEL, PROCESSED
 from dictionaries import (ANNOTATIONS, BASE, MIXED, PROFILES, entries, load_dictionary,
@@ -11,6 +12,15 @@ from flypy import encode,syllable
 from adapt_terms import dictionary_examples, examples
 from prepare import document_split
 from rank import ending_scores
+from train import reverse_tokens
+
+
+def check_reverse_context():
+    # English tokens are reversed as units, with no context leaking across clauses.
+    sample = np.array([0]*4 + [8, 2, 9] + [0]*4 + [11, 15], dtype=np.int32)
+    result = reverse_tokens(sample)
+    assert result.tolist() == [0]*4 + [15, 11] + [0]*4 + [9, 2, 8]
+    assert result.dtype == sample.dtype
 
 
 def check_endings():
@@ -27,6 +37,7 @@ def check_endings():
 
 
 check_endings()
+check_reverse_context()
 
 for py,key in {"a":"aa","ang":"ah","an":"an","er":"er","eng":"eg","ai":"ai","e":"ee","xiao":"xn",
                "shi":"ui","shuang":"ul","liu":"lq","xiong":"xs","nv":"nv","lüe":"lt","zhui":"vv",
