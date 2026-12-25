@@ -18,7 +18,7 @@ const HELP: &str = "\
 cargo xhim query [按键] [上文] [--correct] [--lexicon | --no-rank]
 cargo xhim features [按键样本.json] [输出特征.json]
 cargo xhim eval dev|test [--sweep]
-cargo xhim eval words
+cargo xhim eval words|frequent
 cargo xhim replay
 cargo xhim check [--dev | --strict]
 cargo xhim package  (Windows x64 MSI)";
@@ -46,7 +46,9 @@ fn main() -> Result<()> {
             let sweep = args.contains("--sweep");
             let split = args.free_from_str::<String>()?;
             finish(args)?;
-            if split == "words" && !sweep {
+            if split == "frequent" && !sweep {
+                eval::frequent_words()?;
+            } else if split == "words" && !sweep {
                 eval::word_coverage("word")?;
                 eval::word_coverage("domain")?;
             } else {

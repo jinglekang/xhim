@@ -164,6 +164,18 @@ def mixed_terms(vocab, en, excluded):
     return {display[term]: sorted(sources) for term, sources in sorted(terms.items())}
 
 
+def frequent_words(excluded):
+    # Sample before validating against the runtime index: a missing edge must
+    # stay visible as a miss, even if the index changes between releases.
+    best = {}
+    with (RAW / BASE).open(encoding="utf8") as f:
+        for word, keys, freq in entries(f, excluded):
+            if len(word) == 2 and (word not in best or freq > best[word][1]):
+                best[word] = ("".join(keys), freq)
+    order = sorted(best, key=lambda word: (-best[word][1], word))
+    return [[best[word][0], word] for word in order[:10000]]
+
+
 def sample_coverage(base, cn):
     # Keep the original seed, source order and one reading per word for a paired comparison.
     known = {key: {w for w, _ in rows} for key, rows in cn.items()}
@@ -230,6 +242,7 @@ def prepare():
     words, base, stats = fuse(lex["cn"], excluded)
     mixed = mixed_terms(vocab, lex["en"], excluded)
     save(DATA, {"words": words, "mixed": mixed})
+    save(PROCESSED / "frequent_keys.json", frequent_words(excluded))
     save(PROCESSED / "word_keys.json", sample_coverage(base, lex["cn"]))
     save(PROCESSED / "domain_keys.json", sample_domains(words, mixed, lex["cn"]))
     report = dict(sources=digests, pairs=len(words), mixed=len(mixed), stats=stats,

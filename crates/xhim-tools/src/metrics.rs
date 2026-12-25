@@ -187,7 +187,7 @@ pub struct Comparison {
 }
 
 impl Comparison {
-    fn add(&mut self, group: &str, now: &[u8], old: &[u8]) -> Result<()> {
+    pub(super) fn add(&mut self, group: &str, now: &[u8], old: &[u8]) -> Result<()> {
         ensure!(
             !now.is_empty() && now.len() == old.len(),
             "{group} 的名次记录长度不一致"

@@ -5,7 +5,7 @@ import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"training"))
 from paths import MODEL, PROCESSED
 from dictionaries import (ANNOTATIONS, BASE, MIXED, PROFILES, entries, load_dictionary,
-                          merge, sample_domains)
+                          frequent_words, held_out, merge, sample_domains)
 from flypy import encode,syllable
 from adapt_terms import dictionary_examples, examples
 from prepare import document_split
@@ -80,6 +80,10 @@ def check_words():
     trained, support = dictionary_examples(mixed)
     assert sum(support.values()) == len(trained)
     assert {src for term in trained for src in mixed[term]} == set(MIXED)
+    frequent = json.loads((PROCESSED / "frequent_keys.json").read_text(encoding="utf8"))
+    assert len({word for _, word in frequent}) == len(frequent) == 10000
+    assert all(re.fullmatch("[a-z]{4}", keys) and len(word) == 2 for keys, word in frequent)
+    assert frequent == frequent_words(held_out())
     samples = json.loads((PROCESSED / "word_keys.json").read_text(encoding="utf8"))
     assert set(samples) == {"word2", "word3", "word4"}
     for rows in samples.values():

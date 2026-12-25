@@ -63,6 +63,28 @@ fn short_words_and_prefixes_are_ranked_before_paging() {
 }
 
 #[test]
+fn frequent_homophones_are_on_the_first_page_and_pick_the_displayed_word() {
+    let engine = shared_model().unwrap();
+    for (keys, goal) in [
+        ("wwxb", "微信"),
+        ("wwbo", "微博"),
+        ("uzdc", "收到"),
+        ("jmli", "简历"),
+        ("tsui", "同事"),
+        ("viih", "职场"),
+        ("whke", "网课"),
+    ] {
+        let mut input = type_keys(&engine, keys);
+        let index = (0..PAGE)
+            .find(|&i| input.choice_text(i) == Some(goal))
+            .unwrap_or_else(|| panic!("{keys} missing {goal} on first page"));
+        assert!(
+            matches!(input.apply(Key::Pick(index), &engine), Outcome::Commit(text) if text == goal)
+        );
+    }
+}
+
+#[test]
 fn build_unlisted_word_with_a_prefix_and_keep_raw_keys_editable() {
     let engine = shared_model().unwrap();
     let mut input = type_keys(&engine, "xkhe");

@@ -26,7 +26,7 @@ pub struct RankedChoice {
 }
 
 impl Engine {
-    fn choice_kind(&self, code: &str, row: &Candidate) -> ChoiceKind {
+    fn choice_kind(row: &Candidate, word_score: f64) -> ChoiceKind {
         use ChoiceKind::*;
         match row.kind {
             "custom" => Personal,
@@ -38,15 +38,7 @@ impl Engine {
                 Mixed
             }
             _ if row.syllables.len() == 1 => Character,
-            _ if row.parts.len() == 1
-                || self
-                    .lm
-                    .as_ref()
-                    .and_then(|lm| lm.word_score(code, &row.text))
-                    .is_some_and(|score| score >= 6.) =>
-            {
-                Word
-            }
+            _ if row.parts.len() == 1 || word_score >= 6. => Word,
             _ => Phrase,
         }
     }
@@ -64,12 +56,21 @@ impl Engine {
             && self.lex.cn.contains_key(&code[..2]);
         let mut actions = Vec::new();
         for (i, row) in result.items.iter().enumerate() {
-            let kind = self.choice_kind(code, row);
+            let word_score = self
+                .lm
+                .as_ref()
+                .and_then(|lm| lm.word_score(code, &row.text))
+                .unwrap_or_default();
+            let kind = Self::choice_kind(row, word_score);
             let mut gap = (row.cost - first.cost).max(0.);
-            // Two unrelated characters can form a legal full path despite no
-            // evidence for a word. Still offer it, behind common first characters.
-            if prefixes && i != 0 && code.len() == 4 && kind == ChoiceKind::Phrase {
-                gap += 6.;
+            if prefixes && i != 0 && code.len() == 4 {
+                // Strong homophones can compete with prefix selections even
+                // when the sentence model strongly prefers the first word.
+                match kind {
+                    ChoiceKind::Word => gap /= 1. + (word_score - 7.).clamp(0., 1.5),
+                    ChoiceKind::Phrase => gap += 6.,
+                    _ => {}
+                }
             }
             actions.push((gap, Choice::Whole(i), kind));
         }

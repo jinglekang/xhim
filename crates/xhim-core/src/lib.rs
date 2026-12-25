@@ -72,6 +72,33 @@ struct Route {
     lex: f64,
 }
 
+const BEAM: usize = 8;
+
+// Extra slots for two-syllable input belong only to full Chinese paths.
+// Otherwise a low-ranked two-letter acronym can displace a common word
+// when the ranker sees it for the first time.
+fn shortlist(rows: Vec<Route>, limit: usize, widen: bool) -> Vec<Route> {
+    let mut paths = best(
+        rows,
+        if widen {
+            limit.saturating_mul(2)
+        } else {
+            limit
+        },
+        |p| &p.row,
+    );
+    if widen {
+        let mut index = 0;
+        paths.retain(|p| {
+            index += 1;
+            index <= limit
+                || (p.row.kind == "exact"
+                    && p.chinese_parts.count_ones() as usize == p.row.parts.len())
+        });
+    }
+    paths
+}
+
 fn best<T>(mut rows: Vec<T>, limit: usize, view: impl Fn(&T) -> &Candidate) -> Vec<T> {
     rows.sort_by(|a, b| view(a).cost.total_cmp(&view(b).cost));
     let mut seen = HashSet::new();
@@ -270,6 +297,13 @@ impl Engine {
         let blend = if self.lm.is_some() { options.blend } else { 0. };
         let k = raw.to_ascii_lowercase();
         let n = raw.len();
+        // The word scorer only sees completed paths. Preserve more first
+        // characters until both syllables can be scored together.
+        let two_syllables = self.rank.is_some()
+            && n == 4
+            && raw.bytes().all(|b| b.is_ascii_lowercase())
+            && self.lex.cn.contains_key(&raw[..2])
+            && self.lex.cn.contains_key(&raw[2..]);
         let mut grid = vec![vec![]; n + 1];
         let mut terms: Vec<Option<Route>> = vec![None; n + 1];
         let mut scorer = Scorer::default();
@@ -290,7 +324,7 @@ impl Engine {
             if grid[i].is_empty() {
                 continue;
             }
-            let prev = best(std::mem::take(&mut grid[i]), 8, |p| &p.row);
+            let prev = shortlist(std::mem::take(&mut grid[i]), BEAM, two_syllables && i == 2);
             let saved = terms[i]
                 .take()
                 .filter(|t| !prev.iter().any(|p| p.row.text == t.row.text));
@@ -302,7 +336,12 @@ impl Engine {
                     && self.lex.pinned.contains(&word.to_ascii_lowercase());
                 let rescue = e.kind == "zh" && e.word.chars().count() >= 2;
                 let chinese = matches!(e.kind, "zh" | "short" | "partial" | "correct");
-                for p in prev.iter().chain(saved.iter().filter(|_| rescue)) {
+                let width = if e.kind == "zh" { prev.len() } else { BEAM };
+                for p in prev
+                    .iter()
+                    .take(width)
+                    .chain(saved.iter().filter(|_| rescue))
+                {
                     let (state, lm) = self
                         .lm
                         .as_ref()
@@ -334,7 +373,7 @@ impl Engine {
                 }
             }
         }
-        best(grid.pop().unwrap(), options.limit.max(32), |p| &p.row)
+        shortlist(grid.pop().unwrap(), options.limit.max(32), two_syllables)
     }
 
     fn decode(

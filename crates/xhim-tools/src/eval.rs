@@ -1,3 +1,6 @@
+mod frequent;
+pub use frequent::frequent_words;
+
 use crate::metrics::{
     Comparison, Counts, Diagnostics, RUNTIME, Ranks, Reference, Scores, compare, previous_run,
     validate,
