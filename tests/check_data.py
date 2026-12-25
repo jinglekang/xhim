@@ -1,11 +1,13 @@
 from pathlib import Path
 import json
+import re
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"training"))
 from paths import MODEL, PROCESSED
-from train_words import entries, examples as word_examples, held_out, sample_coverage
+from dictionaries import (ANNOTATIONS, BASE, MIXED, PROFILES, entries, load_dictionary,
+                          merge, sample_domains)
 from flypy import encode,syllable
-from adapt_terms import examples
+from adapt_terms import dictionary_examples, examples
 from prepare import document_split
 for py,key in {"a":"aa","ang":"ah","an":"an","er":"er","eng":"eg","ai":"ai","e":"ee","xiao":"xn",
                "shi":"ui","shuang":"ul","liu":"lq","xiong":"xs","nv":"nv","lüe":"lt","zhui":"vv",
@@ -47,16 +49,46 @@ def check_words():
              "测试\tcè shì\t1234", "少音\tshǎo\t300", "错音\tbad yīn\t600"]
     assert list(entries(probe, {"测试"})) == [
         ("银行", ("yb", "hh"), 500), ("词库", ("ci", "ku"), 200)]
-    cn = json.loads((MODEL / "lexicon.json").read_text(encoding="utf8"))["cn"]
-    excluded = held_out()
-    groups, _, _ = word_examples(cn, excluded)
-    assert all(excluded.isdisjoint(group) for group in groups.values())
-    samples = sample_coverage(groups, cn)
+    assert not list(entries(["无音\t1234", "无效\twu xiao\t-5"], set()))
+    assert merge({BASE: 500, "duoyin.dict.yaml": 200}) == 500
+    assert merge({"essay.txt": 800, "ice-base.dict.yaml": 700, "THUOCL_IT.txt": 600}) == 800
+    assert merge({BASE: 500, "essay.txt": 800}) == 925
+    data, report = load_dictionary()
+    assert set(report["by_source"]) == set(PROFILES)
+    assert set(report["mixed_by_source"]) == set(MIXED)
+    assert all(report["stats"][name] > 0 for name in ANNOTATIONS)
+    assert report["stats"]["merged"] > 0 and report["stats"]["multiple_readings"] > 0
+    words, mixed = data["words"], data["mixed"]
+    lex = json.loads((MODEL / "lexicon.json").read_text(encoding="utf8"))
+    cn = lex["cn"]
+    valid = {k + w for k, rows in cn.items() if len(k) == 2 for w, _ in rows}
+    pairs = set()
+    for word, keys, freq, sources in words:
+        assert 2 <= len(word) <= 4 and len(keys) == 2 * len(word)
+        assert freq > 0 and sources and sources == sorted(set(sources))
+        assert all(keys[2*i:2*i+2]+c in valid for i,c in enumerate(word))
+        pairs.add((keys, word))
+    assert len(pairs) == len(words) == report["pairs"]
+    assert {("icyh", "朝阳"), ("vcyh", "朝阳")} <= pairs
+    vocab = set(json.loads((PROCESSED / "counts.json").read_text(encoding="utf8"))["vocab"])
+    assert len({term.casefold() for term in mixed}) == len(mixed) == report["mixed"]
+    for term in mixed:
+        token = re.fullmatch("[一-鿿]*([a-z]{2,})[一-鿿]+", term.casefold())[1]
+        assert token in vocab and token in lex["en"] and encode(term)
+    assert dictionary_examples(["IP地址", "IP协议", "IP电话", "CD机", "CD播放器"]) == (
+        ["IP地址", "IP协议", "IP电话"], {"ip": 3})
+    trained, support = dictionary_examples(mixed)
+    assert sum(support.values()) == len(trained)
+    assert {src for term in trained for src in mixed[term]} == set(MIXED)
+    samples = json.loads((PROCESSED / "word_keys.json").read_text(encoding="utf8"))
+    assert set(samples) == {"word2", "word3", "word4"}
     for rows in samples.values():
-        assert len({w for _, w in rows}) == 500
-        assert all(len(k) == 2*len(w) and all(w != s for s, _ in cn.get(k, ())) for k,w in rows)
-    path = PROCESSED / "word_keys.json"
-    path.write_text(json.dumps(samples, ensure_ascii=False, separators=(",",":")), encoding="utf8")
-    print("Word readings and dictionary training splits passed")
+        assert len({w for _, w in rows}) == len(rows) == 500
+        assert all((k,w) in pairs and all(w != s for s, _ in cn.get(k, ())) for k,w in rows)
+    domains = json.loads((PROCESSED / "domain_keys.json").read_text(encoding="utf8"))
+    assert set(domains) == {"basic","name","place","tech","polyphonic","mixed"}
+    assert len({tuple(row) for rows in domains.values() for row in rows}) == 1800
+    assert {g: list(map(tuple, rows)) for g, rows in domains.items()} == sample_domains(words, mixed, cn)
+    print("Word readings, mixed terms, source coverage and dictionary training splits passed")
 
 check_words()

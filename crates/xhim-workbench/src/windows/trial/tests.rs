@@ -9,6 +9,39 @@ fn text(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buffer[..len as usize])
 }
 
+// A new homophone may move the prefix. The editor must honor the number
+// actually assigned by the engine, with both selections on the first page.
+fn spelling_keys(code: &str, first: &str, last: &str) -> (VIRTUAL_KEY, VIRTUAL_KEY) {
+    use xhim_core::{Choice, Preedit, Session};
+    let engine = &crate::tests::ENGINE;
+    let mut edit = Preedit::default();
+    let mut session = Session::default();
+    assert!(edit.replace(0..0, code));
+    let result = session.compose_edit(engine, &edit, "", false);
+    let (i, prefix) = engine
+        .choices(&edit, &result)
+        .into_iter()
+        .take(5)
+        .enumerate()
+        .find_map(|(i, row)| match row.target {
+            Choice::Prefix(p) if p.text == first => Some((i, p)),
+            _ => None,
+        })
+        .expect("missing first-page prefix");
+    assert!(edit.lock_prefix(&result, &prefix));
+    let rest = session.compose_edit(engine, &edit, "", false);
+    let j = engine
+        .choices(&edit, &rest)
+        .iter()
+        .take(5)
+        .position(|row| matches!(row.target, Choice::Whole(k) if rest.items[k].text == last))
+        .expect("missing first-page suffix");
+    (
+        VIRTUAL_KEY(VK_1.0 + i as u16),
+        VIRTUAL_KEY(VK_1.0 + j as u16),
+    )
+}
+
 fn exercise(frame: HWND) -> Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("user.tsv");
@@ -83,19 +116,20 @@ fn exercise(frame: HWND) -> Result<()> {
     unsafe {
         SetWindowTextW(edit, w!(""))?;
     }
+    let (first, last) = spelling_keys("xkhe", "行", "鹤");
     type_keys("xkhe")?;
-    tap(VK_3)?;
+    tap(first)?;
     assert_eq!(text(edit), "行he");
     tap(VK_BACK)?;
     assert_eq!(text(edit), "xk'he");
-    tap(VK_3)?;
+    tap(first)?;
     tap(VK_ESCAPE)?;
     assert_eq!(text(edit), "");
     assert!(changes.try_recv().is_err());
     assert!(!file.exists());
     type_keys("xkhe")?;
-    tap(VK_3)?;
-    tap(VK_5)?;
+    tap(first)?;
+    tap(last)?;
     assert_eq!(text(edit), "行鹤");
     assert_eq!(changes.try_recv(), Ok(true));
     let saved = xhim_core::words::Dictionary::load(&file).unwrap();

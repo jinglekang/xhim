@@ -1,81 +1,28 @@
 """Fit a short Chinese word scorer from a pronunciation dictionary, without shipping its rows."""
-from functools import lru_cache
 import json
 import math
-import random
-import re
 
 import torch
-from pypinyin.contrib.tone_convert import to_normal
 
-from fetch import SOURCES, verify
-from flypy import syllable
-from paths import CHECKPOINTS, MODEL, PROCESSED, RAW, REPORTS, ensure_directories
+from dictionaries import LENGTHS, held_out, load_dictionary
+from paths import CHECKPOINTS, MODEL, REPORTS, ensure_directories
 from train import DEVICE
 
-SOURCE = "jichu.dict.yaml"
 SEED = 316
-DIM = 192
-MIN_FREQ = {2: 100, 3: 800, 4: 1000}
-LENGTHS = (2, 3, 4)
+DIM = 320
 EPOCHS = 80
 BATCH = 2048
 
 
-@lru_cache(None)
-def key(reading):
-    return syllable(to_normal(reading))
-
-
-def entries(lines, excluded):
-    """Use dictionary pronunciations. Reject missing frequencies and misaligned syllables."""
-    for line in lines:
-        fields = line.rstrip("\r\n").split("\t")
-        if len(fields) != 3:
-            continue
-        text, pinyin, count = fields
-        if not re.fullmatch("[一-鿿]{2,4}", text) or text in excluded or not count.isdecimal():
-            continue
-        freq = int(count)
-        if freq < MIN_FREQ[len(text)]:
-            continue
-        keys = tuple(key(py) for py in pinyin.split())
-        if len(keys) == len(text) and all(keys):
-            yield text, keys, freq
-
-
-def held_out():
-    return {text for split in ("dev", "test")
-            for group in json.loads((PROCESSED / f"{split}_keys.json").read_text(encoding="utf8")).values()
-            for _, text in group}
-
-
-def examples(cn, excluded):
-    valid = {k + w for k, rows in cn.items() if len(k) == 2 for w, _ in rows}
-    path = RAW / SOURCE
-    digest = verify(path, SOURCE, json.loads(SOURCES.read_text())[SOURCE], False)
-    groups = {n: {} for n in LENGTHS}
-    with path.open(encoding="utf8") as source:
-        for word, keys, freq in entries(source, excluded):
-            if all(k + c in valid for c, k in zip(word, keys)):
-                group = groups[len(word)]
-                if word not in group or freq > group[word][1]:
-                    group[word] = (keys, freq)
-    vocab = sorted({k+c for group in groups.values() for word, (keys, _) in group.items()
-                    for c, k in zip(word, keys)})
-    return groups, vocab, digest
-
-
-def sample_coverage(groups, cn):
-    """Measure recall of training words that have no direct edge in the shipped index."""
-    known = {key: {w for w, _ in rows} for key, rows in cn.items()}
-    rng = random.Random(393)
-    sample = {}
-    for n, group in groups.items():
-        pool = [("".join(seq), w) for w, (seq, freq) in group.items()
-                if freq >= 500 and w not in known.get("".join(seq), ())]
-        sample[f"word{n}"] = rng.sample(pool, 500)
-    return sample
+def examples():
+    groups = {n: [] for n in LENGTHS}
+    data, report = load_dictionary()
+    for word, keys, freq, _ in data["words"]:
+        seq = tuple(keys[i:i+2] for i in range(0, len(keys), 2))
+        groups[len(word)].append((word, seq, freq))
+    vocab = sorted({k+c for group in groups.values() for word, seq, _ in group
+                    for c, k in zip(word, seq)})
+    return groups, vocab, report["sha256"]
 
 
 def packed(ids, size):
@@ -103,10 +50,10 @@ def batches(groups, vocab, cn, excluded):
     choices = torch.tensor([[pool[min(int(len(pool)*(i/64)**2), len(pool)-1)]
                              for i in range(64)] for pool in alternatives.values()], device=DEVICE)
     for n, group in groups.items():
-        words = torch.tensor([[ids[k+c] for c, k in zip(w, seq)] for w, (seq, _) in group.items()],
+        words = torch.tensor([[ids[k+c] for c, k in zip(w, seq)] for w, seq, _ in group],
                              device=DEVICE)
-        codes = torch.tensor([[keys[k] for k in seq] for seq, _ in group.values()], device=DEVICE)
-        target = torch.tensor([min(12., 8. + math.log(freq/800)) for _, freq in group.values()],
+        codes = torch.tensor([[keys[k] for k in seq] for _, seq, _ in group], device=DEVICE)
+        target = torch.tensor([min(12., 8. + math.log(freq/800)) for _, _, freq in group],
                               device=DEVICE)
         blocked = torch.tensor([[chars[c] for c in w] for w in known if len(w) == n and all(c in chars for c in w)],
                                device=DEVICE)
@@ -120,6 +67,9 @@ def train_batch(embedding, batch, idx, size):
     b, n = gold.shape
     shape = (b, 12, n)
     neg = choices[codes[idx, None], torch.randint(64, shape, device=DEVICE)]
+    # For longer names also penalize novel combinations of familiar word fragments.
+    if n > 2:
+        neg[:, 3:6] = gold[torch.randint(b, (b, 3), device=DEVICE)]
     # Half the examples differ in a single syllable position.
     pos = torch.randint(n, (b, 6, 1), device=DEVICE)
     neg[:, :6] = torch.where(torch.arange(n, device=DEVICE) == pos, neg[:, :6], gold[:, None])
@@ -139,7 +89,7 @@ def train():
     torch.manual_seed(SEED)
     cn = json.loads((MODEL / "lexicon.json").read_text(encoding="utf8"))["cn"]
     excluded = held_out()
-    groups, vocab, digest = examples(cn, excluded)
+    groups, vocab, digest = examples()
     counts = {n: len(words) for n, words in groups.items()}
     print("Dictionary positives", counts, flush=True)
     data = list(batches(groups, vocab, cn, excluded))
@@ -166,7 +116,7 @@ def train():
     tmp = CHECKPOINTS / "words.pt.tmp"
     torch.save({"weight": embedding.weight.detach().cpu(), "vocab": vocab}, tmp)
     tmp.replace(CHECKPOINTS / "words.pt")
-    info = dict(sha256=digest, samples=counts, dim=DIM, seed=SEED, epochs=EPOCHS, batch=BATCH)
+    info = dict(dictionary_sha256=digest, samples=counts, dim=DIM, seed=SEED, epochs=EPOCHS, batch=BATCH)
     (REPORTS / "words.json").write_text(json.dumps(info, indent=2)+"\n", encoding="utf8")
 
 

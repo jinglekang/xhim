@@ -16,6 +16,7 @@ const HELP: &str = "\
 cargo xhim query [按键] [上文] [--correct] [--lexicon | --no-rank]
 cargo xhim features [按键样本.json] [输出特征.json]
 cargo xhim eval dev|test [--sweep]
+cargo xhim eval words
 cargo xhim replay
 cargo xhim check [--dev | --strict]";
 
@@ -42,7 +43,12 @@ fn main() -> Result<()> {
             let sweep = args.contains("--sweep");
             let split = args.free_from_str::<String>()?;
             finish(args)?;
-            eval::evaluate(&split, sweep, None)?;
+            if split == "words" && !sweep {
+                eval::word_coverage("word")?;
+                eval::word_coverage("domain")?;
+            } else {
+                eval::evaluate(&split, sweep, None)?;
+            }
             Ok(())
         }
         Some("replay") => {

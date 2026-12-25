@@ -16,5 +16,49 @@
   "wiki.parquet": {
     "url": "https://huggingface.co/datasets/wikimedia/wikipedia/resolve/b04c8d1ceb2f5cd4588862100d08de323dccfbaa/20231101.zh/train-00001-of-00006.parquet",
     "sha256": "038b08e5aae38b5a1671794cee3fa0d4952c0d00fa0890a903d2de3f3fe5f703"
+  },
+  "duoyin.dict.yaml": {
+    "url": "https://raw.githubusercontent.com/amzxyz/rime-wanxiang/1cfd0b0aef6f1be3cdf31b9240370135eb77ebc0/dicts/duoyin.dict.yaml",
+    "sha256": "11c8b8774e976d4db609cc6735ce016704407df2c7fc536063e556ffbb93d4b5"
+  },
+  "diming.dict.yaml": {
+    "url": "https://raw.githubusercontent.com/amzxyz/rime-wanxiang/1cfd0b0aef6f1be3cdf31b9240370135eb77ebc0/dicts/diming.dict.yaml",
+    "sha256": "cebdd0e396dcf8d76ef28a9f87be1df47c27e315e11b017af7ee814055a3b1dd"
+  },
+  "mingren.dict.yaml": {
+    "url": "https://raw.githubusercontent.com/amzxyz/rime-wanxiang/1cfd0b0aef6f1be3cdf31b9240370135eb77ebc0/dicts/mingren.dict.yaml",
+    "sha256": "a0b986fe792a0b4224aa07a941d801d18cc1ec25daa63782848ae5b21c8dacbb"
+  },
+  "yiren.dict.yaml": {
+    "url": "https://raw.githubusercontent.com/amzxyz/rime-wanxiang/1cfd0b0aef6f1be3cdf31b9240370135eb77ebc0/dicts/yiren.dict.yaml",
+    "sha256": "69b28543fe08526f1ddb6b2a0bfc5a4fb24cf1540748acfe357bb74b3df3ab17"
+  },
+  "mixed.dict.yaml": {
+    "url": "https://raw.githubusercontent.com/amzxyz/rime-wanxiang/1cfd0b0aef6f1be3cdf31b9240370135eb77ebc0/dicts/mixed.dict.yaml",
+    "sha256": "1d8a9770bbd231317af7aeb175e5c3527d3238601a88eae65b4e9f8b72f42ed2"
+  },
+  "essay.txt": {
+    "url": "https://raw.githubusercontent.com/rime/rime-essay/231c194e114d0cdd33cb8efb436d31faac55b8bc/essay.txt",
+    "sha256": "ac9888ed1c3f874b07b1f7e2da1097cc31ad7bfc8b06a6fdf595a62db1f8b72b"
+  },
+  "luna_pinyin.dict.yaml": {
+    "url": "https://raw.githubusercontent.com/rime/rime-luna-pinyin/f37b542c8cc41e79682e5e3040154ce6e3f17ff8/luna_pinyin.dict.yaml",
+    "sha256": "c58691039241a9e361c829b44bca28275e46bb27b75c0fdeaad68defc4e10396"
+  },
+  "ice-base.dict.yaml": {
+    "url": "https://raw.githubusercontent.com/iDvel/rime-ice/1b6b7d8f02889df9a7fb17e6597bcb4b3835c8f9/cn_dicts/base.dict.yaml",
+    "sha256": "1de30492140ebe050d221f29af612f8ec3c1e8045487c8777c89c131c8e715cb"
+  },
+  "ice-ext.dict.yaml": {
+    "url": "https://raw.githubusercontent.com/iDvel/rime-ice/1b6b7d8f02889df9a7fb17e6597bcb4b3835c8f9/cn_dicts/ext.dict.yaml",
+    "sha256": "028f95be1ebfbbcb7984d5bd8db593e47b754623a35371172e46e36f2d12da27"
+  },
+  "ice-cn_en.txt": {
+    "url": "https://raw.githubusercontent.com/iDvel/rime-ice/1b6b7d8f02889df9a7fb17e6597bcb4b3835c8f9/en_dicts/cn_en.txt",
+    "sha256": "e52ffc88598eb3d4db476a10064df3e8bbb6c23bc4c3969723f3dfab45ad4089"
+  },
+  "THUOCL_IT.txt": {
+    "url": "https://raw.githubusercontent.com/thunlp/THUOCL/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data/THUOCL_IT.txt",
+    "sha256": "e8cd42c9f5559735fa3bfb91515cbe051f991efd4a803038a1d5c0da85af3526"
   }
 }

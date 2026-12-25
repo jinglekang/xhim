@@ -17,6 +17,7 @@ try {
     Invoke-XhimStep $python $fetch
     Invoke-XhimStep $python @("training/prepare.py")
     Invoke-XhimStep $python @("training/lexicon.py")
+    Invoke-XhimStep $python @("training/dictionaries.py")
     Invoke-XhimStep $python @("tests/check_data.py")
     Invoke-XhimStep $python @("-u","training/train_words.py")
     Invoke-XhimStep $python @("-u","training/train.py")
@@ -24,6 +25,7 @@ try {
     Invoke-XhimStep $python @("training/export.py")
     Invoke-XhimStep $python @("-u","training/rank.py")
     Invoke-XhimStep $python @("-u","training/adapt_terms.py")
+    Invoke-XhimStep $python @("-u","training/adapt_terms.py","--dictionary")
     Invoke-XhimStep $python @("training/export.py")
     Invoke-XhimStep "cargo" @("xhim","check")
 } finally { Pop-Location }
