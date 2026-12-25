@@ -1,0 +1,85 @@
+#![cfg(windows)]
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Child, Command},
+    thread,
+    time::{Duration, Instant},
+};
+use xhim_ipc::{Endpoint, Key, Reply, Request};
+
+struct Process(Child);
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        self.0.wait().unwrap();
+    }
+}
+
+fn launch(exe: &Path, endpoint: &Endpoint) -> Process {
+    let mut process = Process(
+        Command::new(exe)
+            .env("LOCALAPPDATA", exe.parent().unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while endpoint.connect().is_err() {
+        assert_eq!(process.0.try_wait().unwrap(), None);
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+    process
+}
+
+fn first(endpoint: &Endpoint, keys: &str) -> String {
+    let mut pipe = endpoint.connect().unwrap();
+    for (i, ch) in keys.char_indices() {
+        let key = Key::Type(ch);
+        let request = if i == 0 {
+            Request::Begin {
+                context: String::new(),
+                key,
+                target: 0,
+            }
+        } else {
+            Request::Key(key)
+        };
+        pipe.send(&request).unwrap();
+        let Reply::Preview(preview) = pipe.receive(None).unwrap() else {
+            panic!()
+        };
+        assert_eq!(preview.keys, &keys[..=i]);
+    }
+    pipe.send(&Request::Key(Key::Pick(0))).unwrap();
+    let Reply::Commit { text, .. } = pipe.receive(None).unwrap() else {
+        panic!()
+    };
+    text
+}
+
+#[test]
+fn replace_engine_in_place_and_reconnect() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let model = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../model");
+    fs::create_dir(root.join("model")).unwrap();
+    for name in ["lm.int8.safetensors", "lexicon.json", "rank.json"] {
+        fs::copy(model.join(name), root.join("model").join(name)).unwrap();
+    }
+    let exe = root.join("xhim-engine.exe");
+    let endpoint = Endpoint::installed(exe.clone()).unwrap();
+    let build = env!("CARGO_BIN_EXE_xhim-engine");
+    fs::copy(build, &exe).unwrap();
+    let old = launch(&exe, &endpoint);
+    assert_eq!(first(&endpoint, "ciku"), "词库");
+    fs::create_dir(root.join("xhim")).unwrap();
+    fs::write(root.join("xhim/user.tsv"), "xkhe\t行鹤\n").unwrap();
+    assert_eq!(first(&endpoint, "xkhe"), "行鹤");
+    drop(old);
+    assert!(endpoint.connect().is_err());
+    fs::copy(build, &exe).unwrap();
+    let _replacement = launch(&exe, &endpoint);
+    assert_eq!(first(&endpoint, "xkhe"), "行鹤");
+    assert_eq!(first(&endpoint, "aidamoxk"), "AI大模型");
+}

@@ -123,7 +123,7 @@ impl ITfLangBarItemButton_Impl for Button_Impl {
         if click == TF_LBI_CLK_LEFT {
             let ctx = self.state.pending.borrow().as_ref().map(|p| p.ctx.clone());
             if let Some(ctx) = ctx {
-                self.state.dispatch(&ctx, super::Key::Toggle, false)?;
+                self.state.dispatch(&ctx, super::Key::Toggle)?;
             } else {
                 self.state.toggle();
             }

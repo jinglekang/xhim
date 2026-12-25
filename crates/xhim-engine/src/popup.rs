@@ -1,7 +1,4 @@
-use super::{
-    input::{Input, Key, PAGE},
-    module,
-};
+use super::input::{Input, Key, PAGE};
 #[cfg(test)]
 mod tests;
 mod tooltip;
@@ -440,7 +437,8 @@ impl Popup {
             "XHIM.Candidates.{}",
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        let instance = HINSTANCE(module()?.0);
+        let instance =
+            HINSTANCE(unsafe { windows::Win32::System::LibraryLoader::GetModuleHandleW(None)? }.0);
         let view = Box::new(View {
             panel: RefCell::default(),
             hovered: Cell::default(),
@@ -569,7 +567,7 @@ impl Popup {
 
 impl Drop for Popup {
     fn drop(&mut self) {
-        self.view.tip.clear();
+        self.hide();
         unsafe {
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
             let _ = DestroyWindow(self.hwnd);

@@ -152,7 +152,7 @@ fn hover_follows_rows_without_selecting_or_surviving_a_new_panel() -> Result<()>
 
 #[test]
 fn symbols_follow_the_ranked_candidate_and_personal_dictionary() -> Result<()> {
-    let engine = crate::service::shared_model()?;
+    let engine = crate::shared_model()?;
     for (keys, expected, symbol) in [
         ("ci", "此", "●"),
         ("git", "Git", "A"),
@@ -244,7 +244,7 @@ fn candidate_click_does_not_activate_the_window() -> Result<()> {
 
 #[test]
 fn header_only_adds_information_missing_from_the_edit_field() {
-    let engine = crate::service::shared_model().unwrap();
+    let engine = crate::shared_model().unwrap();
     let mut input = Input::default();
     for ch in "uurufa".chars() {
         input.apply(Key::Type(ch), &engine);
@@ -336,7 +336,7 @@ fn clipped_text_has_a_tooltip_only_when_it_cannot_expand() -> Result<()> {
 
 #[test]
 fn native_candidate_rendering() -> Result<()> {
-    let engine = crate::service::shared_model()?;
+    let engine = crate::shared_model()?;
     let mut input = Input::default();
     for ch in "ciku".chars() {
         input.apply(Key::Type(ch), &engine);

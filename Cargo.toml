@@ -5,6 +5,8 @@ members = [
     "crates/xhim-tools",
     "crates/xhim-workbench",
     "crates/xhim-tsf",
+    "crates/xhim-engine",
+    "crates/xhim-ipc",
 ]
 default-members = ["crates/xhim-model", "crates/xhim-core"]
 resolver = "3"

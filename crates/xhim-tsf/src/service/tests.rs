@@ -264,11 +264,20 @@ fn test_document(
 // Deliver synthetic keys to the registered sink without focusing a desktop
 // window or injecting events into the user's current application.
 thread_local! {
+    pub(super) static ENDPOINT: RefCell<Option<Endpoint>> = const { RefCell::new(None) };
     pub(super) static EVENTS: Cell<Option<ITfKeyEventSink>> = const { Cell::new(None) };
 }
 
 #[test]
 fn windows_tsf_composition_and_focus() -> Result<()> {
+    let engine = Arc::new(
+        xhim_core::Engine::load(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../model"),
+        )
+        .unwrap(),
+    );
+    let server = xhim_engine::Server::local(engine.clone(), None, |_| {}).unwrap();
+    ENDPOINT.set(Some(server.endpoint()));
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         {
@@ -431,6 +440,28 @@ fn windows_tsf_composition_and_focus() -> Result<()> {
             assert_eq!(data.text(), "uu'fa");
             press(VK_ESCAPE)?;
             assert_eq!(data.text(), "");
+            // Keep the same TSF hooks and document alive across engine replacement.
+            type_letters("uurufa")?;
+            assert_eq!(data.text(), "uu'ru'fa");
+            let endpoint = server.endpoint();
+            drop(server);
+            assert!(
+                !events
+                    .OnKeyDown(&ctx, WPARAM(VK_A.0.into()), LPARAM(1))?
+                    .as_bool()
+            );
+            assert_eq!(data.text(), "uurufa");
+            data.selection.set(TS_SELECTION_ACP {
+                acpStart: 0,
+                acpEnd: 6,
+                ..Default::default()
+            });
+            assert!(
+                !events
+                    .OnKeyDown(&ctx, WPARAM(VK_B.0.into()), LPARAM(1))?
+                    .as_bool()
+            );
+            let _replacement = xhim_engine::Server::start(endpoint, engine, None, |_| {}).unwrap();
             type_letters("aidamoxk")?;
             assert_eq!(data.text(), "ai'da'mo'xk");
             press(VK_SPACE)?;

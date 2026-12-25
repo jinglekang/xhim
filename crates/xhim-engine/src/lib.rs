@@ -1,0 +1,269 @@
+//! Decoder, user dictionary and native candidate window. Each pipe owns one composition.
+#![cfg(windows)]
+
+mod input;
+mod popup;
+mod words;
+
+use input::{Input, Outcome};
+use popup::{Panel, Popup};
+use std::{
+    cell::Cell,
+    io::{self, ErrorKind},
+    path::PathBuf,
+    rc::Rc,
+    sync::{Arc, Mutex},
+    thread::{self, JoinHandle},
+};
+use windows::Win32::{
+    Foundation::{HWND, LPARAM, RECT, WPARAM},
+    System::{
+        StationsAndDesktops::{GetThreadDesktop, HDESK, SetThreadDesktop},
+        Threading::GetCurrentThreadId,
+    },
+    UI::WindowsAndMessaging::{GetWindowThreadProcessId, PostMessageW},
+};
+use xhim_core::{ChinesePunctuation, Engine};
+use xhim_ipc::{
+    ACTION, Connection, Endpoint, Key, Listener, NEXT, PREVIOUS, Preview, Reply, Request, Stop,
+};
+
+struct Runtime {
+    model: Mutex<Arc<Engine>>,
+    dictionary: Mutex<words::Dictionary>,
+    word_update: Box<dyn Fn(bool) + Send + Sync>,
+}
+
+pub struct Server {
+    endpoint: Endpoint,
+    runtime: Arc<Runtime>,
+    stop: Stop,
+    listener: Option<JoinHandle<io::Result<()>>>,
+}
+
+impl Server {
+    pub fn start(
+        endpoint: Endpoint,
+        model: Arc<Engine>,
+        root: Option<PathBuf>,
+        word_update: impl Fn(bool) + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        let (mut listener, stop) = Listener::bind(endpoint.clone())?;
+        let runtime = Arc::new(Runtime {
+            model: Mutex::new(model),
+            dictionary: Mutex::new(words::Dictionary::new(root)),
+            word_update: Box::new(word_update),
+        });
+        // A trial editor can live on an isolated desktop. Keep its popups there too.
+        let desktop = unsafe { GetThreadDesktop(GetCurrentThreadId()) }
+            .map_err(io::Error::other)?
+            .0 as isize;
+        let shared = runtime.clone();
+        let shutdown = stop.clone();
+        let handle = thread::Builder::new().spawn(move || {
+            loop {
+                let pipe = listener.accept()?;
+                let runtime = shared.clone();
+                let stop = shutdown.clone();
+                // A blocked client must not block the other editors or own their UI.
+                thread::Builder::new().spawn(move || {
+                    if unsafe { SetThreadDesktop(HDESK(desktop as _)) }.is_ok() {
+                        let _ = runtime.serve(pipe, stop);
+                    }
+                })?;
+            }
+        })?;
+        Ok(Self {
+            endpoint,
+            runtime,
+            stop,
+            listener: Some(handle),
+        })
+    }
+
+    pub fn local(
+        model: Arc<Engine>,
+        root: Option<PathBuf>,
+        word_update: impl Fn(bool) + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        Self::start(Endpoint::local()?, model, root, word_update)
+    }
+
+    pub fn endpoint(&self) -> Endpoint {
+        self.endpoint.clone()
+    }
+
+    pub fn reload(&self, model: Arc<Engine>) {
+        *self.runtime.model.lock().unwrap_or_else(|e| e.into_inner()) = model;
+    }
+
+    pub fn run(mut self) -> io::Result<()> {
+        self.listener
+            .take()
+            .unwrap()
+            .join()
+            .map_err(|_| io::Error::other("engine listener stopped"))?
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop.signal();
+        if let Some(listener) = self.listener.take() {
+            let _ = listener.join();
+        }
+    }
+}
+
+impl Runtime {
+    fn serve(&self, mut pipe: Connection, stop: Stop) -> io::Result<()> {
+        let Request::Begin {
+            context,
+            mut key,
+            target,
+        } = pipe.receive(Some(&stop))?
+        else {
+            return Err(ErrorKind::InvalidData.into());
+        };
+        if context.encode_utf16().count() > 128 {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        if let Key::Punctuation(ch) = key {
+            let text = match ch {
+                '.' if context.ends_with(|c: char| c.is_ascii_digit()) => ".",
+                ':' if context.ends_with(|c: char| c.is_ascii_digit()) => ":",
+                _ => ChinesePunctuation::after(&context)
+                    .convert(ch)
+                    .ok_or(ErrorKind::InvalidInput)?,
+            };
+            return pipe.send(&Reply::Commit {
+                text: text.into(),
+                learn: false,
+            });
+        }
+        if !matches!(key, Key::Type(_)) {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        let model = self.model.lock().unwrap().clone();
+        let mut input = Input::new(self.dictionary.lock().unwrap().session(), context);
+        let mut window = None;
+        let revision = Rc::new(Cell::new(0usize));
+        loop {
+            if matches!(key, Key::Type(ch) if !ch.is_ascii_graphic())
+                || matches!(key, Key::Pick(n) if n >= input::PAGE)
+                || matches!(key, Key::Punctuation(_))
+            {
+                return Err(ErrorKind::InvalidInput.into());
+            }
+            match input.apply(key, &model) {
+                Outcome::Cancel => return pipe.send(&Reply::Cancel),
+                Outcome::Commit(text) => {
+                    let learn = matches!(key, Key::Pick(_))
+                        && input.edit.assembled_word(&model, &input.candidates, &text);
+                    pipe.send(&Reply::Commit {
+                        text: text.clone(),
+                        learn,
+                    })?;
+                    // Only learn a word after the application accepted the commit.
+                    if learn && matches!(pipe.receive(Some(&stop))?, Request::Learn) {
+                        let saved = self
+                            .dictionary
+                            .lock()
+                            .unwrap()
+                            .learn(input.edit.keys(), &text);
+                        if let Some(ok) = saved {
+                            (self.word_update)(ok);
+                        }
+                        pipe.send(&Reply::Saved)?;
+                    }
+                    return Ok(());
+                }
+                Outcome::Preview => {
+                    let span = input.edit.selection();
+                    pipe.send(&Reply::Preview(Preview {
+                        keys: input.edit.keys().into(),
+                        text: input.display.text.clone(),
+                        selection: input.display.selection(span.clone()),
+                        reverse: span.start == input.cursor && !span.is_empty(),
+                        digits: input.digits,
+                    }))?;
+                }
+            }
+
+            loop {
+                match pipe.receive(Some(&stop))? {
+                    Request::Key(next) => {
+                        key = next;
+                        break;
+                    }
+                    Request::Show {
+                        rect: [left, top, right, bottom],
+                        owner,
+                        revision: current,
+                    } => {
+                        if window.is_none() {
+                            window = Some(candidate_window(
+                                target,
+                                pipe.client_pid()?,
+                                revision.clone(),
+                            )?);
+                        }
+                        revision.set(current);
+                        if let Some(popup) = &window {
+                            let caret = RECT {
+                                left,
+                                top,
+                                right,
+                                bottom,
+                            };
+                            let _ = popup.show(Panel::from_input(&input), caret, HWND(owner as _));
+                        }
+                    }
+                    _ => return Err(ErrorKind::InvalidData.into()),
+                }
+            }
+        }
+    }
+}
+
+fn candidate_window(target: isize, client: u32, revision: Rc<Cell<usize>>) -> io::Result<Popup> {
+    let target = HWND(target as _);
+    let mut pid = 0;
+    unsafe {
+        GetWindowThreadProcessId(target, Some(&mut pid));
+    }
+    if pid != client {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    Popup::new(move |key| {
+        let action = match key {
+            Key::Pick(n) => n,
+            Key::Page(true) => NEXT,
+            Key::Page(false) => PREVIOUS,
+            _ => return,
+        };
+        unsafe {
+            let _ = PostMessageW(
+                Some(target),
+                ACTION,
+                WPARAM(revision.get()),
+                LPARAM(action as isize),
+            );
+        }
+    })
+    .map_err(io::Error::other)
+}
+
+#[cfg(test)]
+fn shared_model() -> windows::core::Result<Arc<Engine>> {
+    use std::sync::OnceLock;
+    static MODEL: OnceLock<Arc<Engine>> = OnceLock::new();
+    Ok(MODEL
+        .get_or_init(|| {
+            Arc::new(
+                Engine::load(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../model"))
+                    .unwrap(),
+            )
+        })
+        .clone())
+}

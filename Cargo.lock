@@ -3214,6 +3214,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "xhim-engine"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "windows",
+ "xhim-core",
+ "xhim-ipc",
+]
+
+[[package]]
+name = "xhim-ipc"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "xhim-model"
 version = "0.1.0"
 dependencies = [
@@ -3245,6 +3264,8 @@ dependencies = [
  "windows",
  "windows-core",
  "xhim-core",
+ "xhim-engine",
+ "xhim-ipc",
 ]
 
 [[package]]
@@ -3260,6 +3281,7 @@ dependencies = [
  "windows",
  "windows-sys 0.61.2",
  "xhim-core",
+ "xhim-engine",
  "xhim-tsf",
 ]
 

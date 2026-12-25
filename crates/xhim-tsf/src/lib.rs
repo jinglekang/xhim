@@ -2,7 +2,6 @@
 #![cfg(windows)]
 
 mod input;
-mod popup;
 mod registration;
 mod service;
 
@@ -14,7 +13,7 @@ use std::{
     path::PathBuf,
     ptr,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
@@ -32,7 +31,7 @@ use windows::{
     },
     core::{BOOL, GUID, HRESULT, IUnknown, Interface, PCWSTR, Ref, Result, implement},
 };
-use xhim_core::Engine;
+use xhim_ipc::Endpoint;
 
 const CLASS: GUID = GUID::from_u128(0x78dcc8e0_dd29_44ea_b07d_26b711d00079);
 const PROFILE: GUID = GUID::from_u128(0xd2946c64_5025_4233_b5a0_aaa5aae4002c);
@@ -83,37 +82,23 @@ struct Factory {
     _lifetime: Lifetime,
 }
 
-/// A process-local TSF host supplies its model and displays mode changes itself.
-/// The system language bar may belong to a different installed keyboard.
+/// Bind a specific local engine to the trial editor independently of the active keyboard.
 #[derive(Clone)]
 pub struct LocalService {
-    model: Arc<Mutex<Arc<Engine>>>,
-    root: PathBuf,
-    word_update: Arc<dyn Fn(bool) + Send + Sync>,
+    endpoint: Endpoint,
     enabled: Arc<AtomicBool>,
 }
 
 impl LocalService {
-    pub fn new(
-        model: Arc<Engine>,
-        root: PathBuf,
-        word_update: impl Fn(bool) + Send + Sync + 'static,
-    ) -> Self {
+    pub fn new(endpoint: Endpoint) -> Self {
         Self {
-            model: Arc::new(Mutex::new(model)),
-            root,
-            word_update: Arc::new(word_update),
+            endpoint,
             enabled: Arc::new(AtomicBool::new(true)),
         }
     }
 
     pub fn chinese(&self) -> bool {
         self.enabled.load(Ordering::Relaxed)
-    }
-
-    /// A composition already in progress keeps its model until the next input.
-    pub fn reload(&self, model: Arc<Engine>) {
-        *self.model.lock().unwrap_or_else(|e| e.into_inner()) = model;
     }
 }
 

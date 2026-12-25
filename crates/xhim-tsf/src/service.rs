@@ -1,21 +1,20 @@
+mod actions;
 mod edit;
 mod mode;
 #[cfg(test)]
 mod tests;
-mod words;
 
 use super::{
     Lifetime, LocalService,
-    input::{self, Key, Modifiers, Outcome},
+    input::{self, Key, Modifiers},
     module_path,
-    popup::{Panel, Popup},
 };
 use edit::Pending;
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     rc::Rc,
     sync::{
-        Arc, Mutex, Weak,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -23,26 +22,7 @@ use windows::{
     Win32::{Foundation::*, UI::TextServices::*},
     core::{BOOL, GUID, Interface, Ref, Result, implement},
 };
-use xhim_core::Engine;
-
-pub(super) fn shared_model() -> Result<Arc<Engine>> {
-    // The DLL can be activated on multiple STA threads in the same host process.
-    static MODEL: Mutex<Weak<Engine>> = Mutex::new(Weak::new());
-    let mut cached = MODEL.lock().map_err(|_| E_FAIL)?;
-    if let Some(engine) = cached.upgrade() {
-        return Ok(engine);
-    }
-    let dir = if cfg!(test) {
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../model")
-    } else {
-        module_path()?.with_file_name("model")
-    };
-    // A malformed model must not unwind across a COM callback into the host.
-    let loaded = std::panic::catch_unwind(|| Engine::load(dir)).map_err(|_| E_FAIL)?;
-    let engine = Arc::new(loaded.map_err(|_| E_FAIL)?);
-    *cached = Arc::downgrade(&engine);
-    Ok(engine)
-}
+use xhim_ipc::{Connection, Endpoint, Reply, Request};
 
 struct State {
     client: u32,
@@ -51,21 +31,25 @@ struct State {
     updates: mode::Updates,
     busy: Cell<bool>,
     serial: Cell<u64>,
-    engine: RefCell<Option<Arc<Engine>>>,
-    local: Option<LocalService>,
-    dictionary: RefCell<words::Dictionary>,
+    endpoint: OnceCell<Endpoint>,
+    pipe: RefCell<Option<Connection>>,
     pending: RefCell<Option<Pending>>,
-    window: RefCell<Option<Popup>>,
+    actions: OnceCell<actions::Actions>,
+    revision: Cell<usize>,
+    location: Cell<Option<(RECT, HWND)>>,
     _lifetime: Lifetime,
 }
 
 impl State {
     fn new(client: u32, local: Option<&LocalService>) -> Rc<Self> {
-        let root = match local {
-            Some(service) => Some(service.root.clone()),
-            None if cfg!(test) => None,
-            None => xhim_core::words::user_dir().ok(),
-        };
+        let endpoint = OnceCell::new();
+        if let Some(service) = local {
+            let _ = endpoint.set(service.endpoint.clone());
+        }
+        #[cfg(test)]
+        if let Some(test) = tests::ENDPOINT.with(|e| e.borrow().clone()) {
+            let _ = endpoint.set(test);
+        }
         Rc::new(Self {
             client,
             enabled: local.map_or_else(|| Arc::new(AtomicBool::new(true)), |s| s.enabled.clone()),
@@ -73,11 +57,12 @@ impl State {
             updates: mode::Updates::default(),
             busy: Cell::new(false),
             serial: Cell::new(0),
-            engine: RefCell::default(),
-            local: local.cloned(),
-            dictionary: RefCell::new(words::Dictionary::new(root)),
+            endpoint,
+            pipe: RefCell::default(),
             pending: RefCell::default(),
-            window: RefCell::default(),
+            actions: OnceCell::new(),
+            revision: Cell::new(0),
+            location: Cell::new(None),
             _lifetime: Lifetime::new(),
         })
     }
@@ -94,13 +79,9 @@ impl State {
 
     fn clear(&self) -> Option<Pending> {
         self.serial.set(self.serial.get().wrapping_add(1));
-        let old = self.pending.take();
-        if let Ok(window) = self.window.try_borrow()
-            && let Some(popup) = window.as_ref()
-        {
-            popup.hide();
-        }
-        old
+        self.location.take();
+        self.pipe.take();
+        self.pending.take()
     }
 
     // Strip display separators in the original document, never in a new context.
@@ -133,13 +114,43 @@ impl State {
         }
         let key = {
             let pending = self.pending.borrow();
-            let active = pending.as_ref().filter(|p| p.ctx == *ctx).map(|p| &p.input);
+            let active = pending
+                .as_ref()
+                .filter(|p| p.ctx == *ctx)
+                .map(|p| p.preview.digits);
             input::translate(wp.0, Modifiers::current(), self.chinese(), active)?
         };
         (!edit::disabled(ctx)).then_some(key)
     }
 
-    fn dispatch(self: &Rc<Self>, ctx: &ITfContext, key: Key, sync: bool) -> Result<()> {
+    fn begin(self: &Rc<Self>, ctx: &ITfContext, key: Key) -> Result<Connection> {
+        let context = edit::context(ctx, self.client)?;
+        if self.endpoint.get().is_none() {
+            let path = module_path()?.with_file_name("xhim-engine.exe");
+            let _ = self
+                .endpoint
+                .set(Endpoint::installed(path).map_err(|_| E_FAIL)?);
+        }
+        if self.actions.get().is_none() {
+            let _ = self.actions.set(actions::Actions::new(self)?);
+        }
+        let target = self.actions.get().ok_or(E_FAIL)?.hwnd.0 as isize;
+        let mut pipe = self
+            .endpoint
+            .get()
+            .ok_or(E_FAIL)?
+            .connect()
+            .map_err(|_| E_FAIL)?;
+        pipe.send(&Request::Begin {
+            context,
+            key,
+            target,
+        })
+        .map_err(|_| E_FAIL)?;
+        Ok(pipe)
+    }
+
+    fn dispatch(self: &Rc<Self>, ctx: &ITfContext, key: Key) -> Result<()> {
         if self.busy.get() {
             return Err(E_UNEXPECTED.into());
         }
@@ -155,128 +166,109 @@ impl State {
             self.toggle();
             return Ok(());
         }
-        if matches!(key, Key::Type(_)) && self.pending.borrow().is_none() {
-            if let Some(local) = &self.local {
-                self.engine
-                    .replace(Some(local.model.lock().map_err(|_| E_FAIL)?.clone()));
-            } else if self.engine.borrow().is_none() {
-                self.engine.replace(Some(shared_model()?));
-            }
+        self.busy.set(true);
+        let result = self.process(ctx, key);
+        self.busy.set(false);
+        if result.is_err() {
+            // The old pipe may have gone away during an update. Restore raw
+            // keys and let the application handle the unprocessed keystroke.
+            self.dismiss();
         }
-        let state = self.clone();
-        let target = ctx.clone();
-        let serial = self.serial.get();
-        let when = if sync {
-            TF_ES_SYNC
-        } else {
-            TF_ES_ASYNCDONTCARE
-        };
-        edit::request(ctx, self.client, when | TF_ES_READWRITE, move |ec| {
-            if state.serial.get() != serial || state.busy.replace(true) {
-                return Err(E_UNEXPECTED.into());
-            }
-            let result = state.apply(target, ec, key, serial);
-            state.busy.set(false);
-            result
-        })
+        result
     }
 
-    fn apply(self: &Rc<Self>, ctx: ITfContext, ec: u32, key: Key, serial: u64) -> Result<()> {
-        if let Key::Punctuation(ch) = key
-            && self.pending.borrow().is_none()
-        {
-            return edit::punctuation(&ctx, ec, ch);
-        }
-        let mut pending = match self.pending.take() {
-            Some(p) => p,
-            None if matches!(key, Key::Type(_)) => Pending::begin(self, ctx, ec)?,
-            None => return Err(E_UNEXPECTED.into()),
-        };
-        let engine = self.engine.borrow().clone().ok_or(E_FAIL)?;
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            pending.apply(ec, key, &engine)
-        }))
-        .unwrap_or_else(|_| Err(E_FAIL.into()));
-        if result.is_err()
-            || (self.serial.get() != serial && matches!(result, Ok(Outcome::Preview)))
-        {
-            self.clear();
-            unsafe {
-                let _ = pending.composition.EndComposition(ec);
-            }
-            return result.map(|_| ());
-        }
-        let outcome = result?;
-        if matches!(outcome, Outcome::Preview) {
-            self.pending.replace(Some(pending));
-            self.show(ec);
+    fn process(self: &Rc<Self>, ctx: &ITfContext, key: Key) -> Result<()> {
+        let serial = self.serial.get();
+        // No TSF edit lock is held while waiting for the engine.
+        let mut pipe = if let Some(mut pipe) = self.pipe.take() {
+            pipe.send(&Request::Key(key)).map_err(|_| E_FAIL)?;
+            pipe
         } else {
-            // The host must accept the entire composition before it can be learned.
-            if let Outcome::Commit(text) = outcome
-                && matches!(key, Key::Pick(_))
-                && pending
-                    .input
-                    .edit
-                    .assembled_word(&engine, &pending.input.candidates, &text)
-            {
-                let saved = self
-                    .dictionary
-                    .borrow_mut()
-                    .learn(pending.input.edit.keys(), &text);
-                if let (Some(local), Some(ok)) = (&self.local, saved) {
-                    (local.word_update)(ok);
+            self.begin(ctx, key)?
+        };
+        let reply: Reply = pipe.receive(None).map_err(|_| E_FAIL)?;
+        if serial != self.serial.get() {
+            return Err(E_UNEXPECTED.into());
+        }
+        let learn = matches!(reply, Reply::Commit { learn: true, .. });
+        self.revision.set(self.revision.get().wrapping_add(1));
+        let state = self.clone();
+        let target = ctx.clone();
+        edit::request(ctx, self.client, TF_ES_SYNC | TF_ES_READWRITE, move |ec| {
+            if state.serial.get() != serial {
+                return Err(E_UNEXPECTED.into());
+            }
+            if matches!(key, Key::Punctuation(_)) {
+                let Reply::Commit { text, .. } = reply else {
+                    return Err(E_UNEXPECTED.into());
+                };
+                return edit::punctuation(&target, ec, &text);
+            }
+            let mut pending = match state.pending.take() {
+                Some(p) => p,
+                None if matches!(key, Key::Type(_)) => Pending::begin(&state, target, ec)?,
+                None => return Err(E_UNEXPECTED.into()),
+            };
+            match pending.apply(ec, reply) {
+                Ok(true) if state.serial.get() == serial => {
+                    state.pending.replace(Some(pending));
+                    state.locate(ec);
+                }
+                Ok(false) => {
+                    state.clear();
+                    if key == Key::Toggle {
+                        state.toggle();
+                    }
+                }
+                result => {
+                    state.clear();
+                    unsafe {
+                        let _ = pending.restore_keys(ec);
+                        let _ = pending.composition.EndComposition(ec);
+                    }
+                    result?;
                 }
             }
-            self.clear();
-            if key == Key::Toggle {
-                self.toggle();
+            Ok(())
+        })?;
+        if learn {
+            if pipe.send(&Request::Learn).is_ok() {
+                let _ = pipe.receive::<Reply>(None);
             }
+        } else if self.pending.borrow().is_some() && self.serial.get() == serial {
+            self.pipe.replace(Some(pipe));
+            self.present();
         }
         Ok(())
     }
 
-    fn show(self: &Rc<Self>, ec: u32) {
-        // Host calls can re-enter TSF. Release the borrow before asking for layout.
+    fn locate(&self, ec: u32) {
         let location = self
             .pending
             .borrow()
             .as_ref()
             .and_then(|p| Some((p.ctx.clone(), p.selection.clone()?)));
         let Some((ctx, range)) = location else { return };
-        let serial = self.serial.get();
-        let Some((caret, hwnd)) = edit::caret_rect(&ctx, ec, &range) else {
-            return;
-        };
-        if serial != self.serial.get() {
-            return;
+        if let Some((caret, hwnd)) = edit::caret_rect(&ctx, ec, &range) {
+            self.location.set(Some((caret, hwnd)));
         }
-        let panel = self
-            .pending
-            .borrow()
-            .as_ref()
-            .map(|p| Panel::from_input(&p.input));
-        let Some(panel) = panel else { return };
-        let Ok(mut window) = self.window.try_borrow_mut() else {
-            return;
-        };
-        if window.is_none() {
-            let owner = Rc::downgrade(self);
-            *window = Popup::new(move |key| {
-                if let Some(state) = owner.upgrade() {
-                    let ctx = state.pending.borrow().as_ref().map(|p| p.ctx.clone());
-                    if let Some(ctx) = ctx {
-                        let _ = state.dispatch(&ctx, key, false);
-                    }
-                }
-            })
-            .ok();
+    }
+
+    fn present(&self) {
+        if let Some((r, hwnd)) = self.location.take()
+            && let Some(pipe) = self.pipe.borrow_mut().as_mut()
+        {
+            let _ = pipe.send(&Request::Show {
+                rect: [r.left, r.top, r.right, r.bottom],
+                owner: hwnd.0 as isize,
+                revision: self.revision.get(),
+            });
         }
-        if let Some(popup) = window.as_ref() {
-            let _ = popup.show(panel, caret, hwnd);
-            if self.serial.get() != serial {
-                popup.hide();
-            }
-        }
+    }
+
+    fn show(&self, ec: u32) {
+        self.locate(ec);
+        self.present();
     }
 }
 
@@ -310,7 +302,7 @@ impl ITfKeyEventSink_Impl for Hooks_Impl {
         if key == Key::Toggle && lp.0 & (1 << 30) != 0 {
             return Ok(true.into());
         }
-        Ok(self.state.dispatch(ctx, key, true).is_ok().into())
+        Ok(self.state.dispatch(ctx, key).is_ok().into())
     }
     fn OnTestKeyUp(&self, ctx: Ref<ITfContext>, wp: WPARAM, _: LPARAM) -> Result<BOOL> {
         if !input::shift(wp.0) {
@@ -327,7 +319,7 @@ impl ITfKeyEventSink_Impl for Hooks_Impl {
             && let Some(ctx) = ctx.as_ref()
             && !edit::disabled(ctx)
         {
-            let _ = self.state.dispatch(ctx, Key::Toggle, true);
+            let _ = self.state.dispatch(ctx, Key::Toggle);
         }
         // The host received Shift-down and must also see its release.
         Ok(false.into())

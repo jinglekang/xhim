@@ -31,6 +31,7 @@ use windows::{
     core::{BOOL, Error, Result, w},
 };
 use xhim_core::Engine;
+use xhim_engine::Server;
 use xhim_tsf::LocalService;
 
 const FOCUS: u32 = WM_APP + 1;
@@ -39,6 +40,7 @@ const STOP: u32 = WM_APP + 3;
 
 #[derive(Default)]
 pub struct Trial {
+    server: Option<Server>,
     service: Option<LocalService>,
     word_updates: Option<Receiver<bool>>,
     events: Option<Receiver<Result<isize>>>,
@@ -49,8 +51,8 @@ pub struct Trial {
 
 impl Trial {
     pub fn reload(&self, model: Arc<Engine>) {
-        if let Some(service) = &self.service {
-            service.reload(model);
+        if let Some(server) = &self.server {
+            server.reload(model);
         }
     }
 
@@ -93,10 +95,18 @@ impl Trial {
         let (words, updates) = mpsc::channel();
         self.word_updates = Some(updates);
         let redraw = wake.clone();
-        let service = LocalService::new(model, root.to_owned(), move |ok| {
+        let server = match Server::local(model, Some(root.to_owned()), move |ok| {
             let _ = words.send(ok);
             redraw.wake();
-        });
+        }) {
+            Ok(server) => server,
+            Err(error) => {
+                self.error = Some(format!("无法启动本地输入引擎，{error}"));
+                return;
+            }
+        };
+        let service = LocalService::new(server.endpoint());
+        self.server = Some(server);
         self.service = Some(service.clone());
         self.events = Some(rx);
         let parent = parent.0 as isize;

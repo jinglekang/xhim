@@ -46,14 +46,15 @@ fn exercise(frame: HWND) -> Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("user.tsv");
     let (tx, changes) = mpsc::channel();
-    let service = LocalService::new(
+    let server = Server::local(
         crate::tests::ENGINE.clone(),
-        dir.path().to_owned(),
+        Some(dir.path().to_owned()),
         move |saved| {
             tx.send(saved).unwrap();
         },
-    );
-    let session = Session::start(service)?;
+    )
+    .unwrap();
+    let session = Session::start(LocalService::new(server.endpoint()))?;
     let window = Editor::new(frame)?;
     let pump = session.pump()?;
     let edit = window.hwnd;
@@ -111,7 +112,35 @@ fn exercise(frame: HWND) -> Result<()> {
     drain()?;
     assert_eq!(unsafe { GetFocus() }, edit);
     type_keys("ciku")?;
-    tap(VK_SPACE)?;
+    // The engine window runs on another thread. Click its first row and pump
+    // the editor until the posted action commits on the original TSF thread.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let popup = loop {
+        if let Ok(hwnd) = unsafe { FindWindowW(None, w!("行鹤候选")) }
+            && unsafe { IsWindowVisible(hwnd) }.as_bool()
+        {
+            break hwnd;
+        }
+        assert!(std::time::Instant::now() < until, "missing engine popup");
+        drain()?;
+        thread::sleep(std::time::Duration::from_millis(1));
+    };
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(popup, Some(&mut pid));
+        assert_eq!(pid, std::process::id());
+        PostMessageW(
+            Some(popup),
+            WM_LBUTTONUP,
+            WPARAM(0),
+            LPARAM((18 << 16) | 40),
+        )?;
+    }
+    while text(edit) != "词库" && std::time::Instant::now() < until {
+        drain()?;
+        thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(unsafe { GetFocus() }, edit);
     assert_eq!(text(edit), "词库");
     unsafe {
         SetWindowTextW(edit, w!(""))?;

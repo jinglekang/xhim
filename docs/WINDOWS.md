@@ -1,6 +1,6 @@
 # 行鹤 Windows 输入法预览版
 
-适用于 Windows x64 上支持 TSF 的 64 位桌面应用。输入法 DLL 直接调用 Rust 解码器，随包携带词典和模型，离线运行。仅在本机试用，暂未签名。输入法与测试台共用本机自定义词，错例库仅供测试台使用。
+适用于 Windows x64 上支持 TSF 的 64 位桌面应用。输入法离线运行。应用加载 `xhim_tsf.dll` 接收按键并读写组合文本，`xhim-engine.exe` 在当前用户的登录会话中共享一份模型，负责解码、排序、个人词库和候选窗。仅在本机试用，暂未签名。输入法与测试台共用本机自定义词，错例库仅供测试台使用。
 
 只想试打时，打开[测试台的「输入体验」页](WORKBENCH.md#输入体验)。无需管理员权限或安装，即可验证分音节、圆角候选窗、选词、标点和中英切换。验证任务栏图标、系统切换及其他应用中的输入行为时再安装。
 
@@ -12,9 +12,9 @@
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -Action Install
 ```
 
-安装脚本将运行文件复制到 `%ProgramFiles%\XHIM`，注册系统文本服务，为执行安装的账户启用简体中文配置，保留原默认输入法。只对自己构建或确认来源的包运行上述命令。执行策略参数只用于本次 PowerShell 进程。
+安装脚本将运行文件复制到 `%ProgramFiles%\XHIM`，注册系统文本服务，为执行安装的账户启用简体中文配置，保留原默认输入法。安装时启动后台，并在当前账户的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下添加 `XHIM`，以后登录时自动启动。只对自己构建或确认来源的包运行上述命令。执行策略参数只用于本次 PowerShell 进程。
 
-打开记事本，按 **Win + 空格** 选择「行鹤输入法」。可在解压目录用以下命令检查 DLL 注册路径和运行文件是否齐全，查询无需管理员权限。
+打开记事本，按 **Win + 空格** 选择「行鹤输入法」。可在解压目录用以下命令检查 DLL 注册路径、运行文件、后台连接和登录启动项，查询无需管理员权限。
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -Action Status
@@ -73,14 +73,20 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -Action Stat
 4. 将光标移到屏幕底部或另一个缩放比例的显示器，检查候选窗位置。只读框应保持原状。密码框检查只使用虚构字符。
 5. 上屏后单按逗号，检查是否直接得到「，」。单按 Shift 切到「英」，输入 `Hello, world!`，检查字母和标点是否保持原样。点击「英」切回「中」，再用 Shift 加问号键输入「？」。
 
-## 卸载与更新
+## 更新与卸载
 
-应用会在自己的进程中加载输入法。更新后若只有原先打开的应用缺少「中 / 英」按钮或仍输出英文逗号，保存工作并完全退出该应用后重新打开。若任务栏仍显示旧名称或图标，保存工作后注销 Windows 并重新登录。
-
-先切到其他输入法，保存文档并退出使用过行鹤的应用。从解压目录用管理员 PowerShell 执行卸载。更新时先卸载旧包再安装新包。
+日常更新模型、词库、解码器和候选窗时，解压新包，在新包目录用管理员 PowerShell 执行以下命令。应用可以保持打开。
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -Action Uninstall
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -Action Update
+```
+
+脚本先用新后台检查随包模型。检查通过后，停止安装目录中的后台，原地覆盖 `xhim-engine.exe`、`model/` 和安装脚本，再启动后台并检查连接。更新保留已注册的 DLL 和个人词库。后台暂不可用时，按键交给应用处理。恢复后，下一次输入会自动连接。如果覆盖中断，请从完整解压的新包重新执行更新。
+
+如果安装目录尚无 `xhim-engine.exe`，首次切换到拆分版需要完整重装。修改了 DLL、注册信息或不兼容的通信协议时也需要完整重装。先切换到其他输入法，保存文档并退出使用过行鹤的应用。用原安装目录中的脚本卸载，再按[安装](#安装)步骤安装新包。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:ProgramFiles\XHIM\setup.ps1" -Action Uninstall
 ```
 
 若 DLL 被占用，注销再登录后重新执行卸载。若注册路径与当前安装目录不一致，脚本会停止，避免误删其他安装。注册失败时检查账户权限、DLL 路径及系统的应用控制策略。
@@ -90,15 +96,15 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -Action Unin
 在 Windows x64 准备 Rust MSVC 工具链、Visual Studio C++ 构建工具、Windows SDK 和 [README](../README.md#快速开始) 列出的三个运行文件。在仓库根目录执行以下命令，无需管理员权限。
 
 ```powershell
-cargo test --locked --profile workbench -p xhim-tsf
+cargo test --locked --profile workbench -p xhim-ipc -p xhim-engine -p xhim-tsf
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\crates\xhim-tsf\package.ps1
 ```
 
-输出为 `release/xhim-windows-x64.zip`，包含 `setup.ps1`、`xhim_tsf.dll`、三个模型运行文件和两份词典许可。打包不会注册输入法。分发前请核对[语料与许可](SOURCES.md)。
+输出为 `release/xhim-windows-x64.zip`，包含 `setup.ps1`、`xhim_tsf.dll`、`xhim-engine.exe`、三个模型运行文件和三份词典许可。打包不会注册输入法。分发前请核对[语料与许可](SOURCES.md)。
 
 ## 当前限制
 
 - 只提供 x64 DLL。32 位、受限应用和要求专用候选界面的宿主暂未覆盖。
-- 每个宿主进程首次组合时同步加载模型，同一进程内共享。不同进程分别占用内存，首键可能有停顿。
+- 应用通过本机命名管道与后台通信，每次组合建立一个连接。若后台意外退出，可运行 `%ProgramFiles%\XHIM\xhim-engine.exe` 重新启动。
 - 单次组合上限 256 键。为支持取消恢复，选中文本超过 4096 个 UTF-16 代码单元时交由应用处理。
 - 输入法会读取光标前最多 128 个 UTF-16 代码单元参与本次排序和判断引号方向。上文不写入词库，分步组词的按键与结果保存在本机明文文件 `%LOCALAPPDATA%\xhim\user.tsv`。标记为密码、PIN、私密的输入范围和安全模式会跳过转换，依赖宿主正确标记。

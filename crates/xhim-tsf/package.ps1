@@ -8,6 +8,7 @@ $target = if ($env:CARGO_TARGET_DIR) {
 
 $files = [ordered]@{
     'setup.ps1' = Join-Path $PSScriptRoot 'setup.ps1'
+    'xhim-engine.exe' = Join-Path $target "$arch\release\xhim-engine.exe"
     'xhim_tsf.dll' = Join-Path $target "$arch\release\xhim_tsf.dll"
 }
 foreach ($name in 'lm.int8.safetensors', 'lexicon.json', 'rank.json', 'jieba-LICENSE.txt', 'pypinyin-LICENSE.txt', 'wanxiang-LICENSE.txt') {
@@ -18,7 +19,7 @@ foreach ($name in 'lm.int8.safetensors', 'lexicon.json', 'rank.json', 'jieba-LIC
 
 Push-Location -LiteralPath $root
 try {
-    cargo build --locked --release -p xhim-tsf --target $arch --target-dir $target
+    cargo build --locked --release -p xhim-tsf -p xhim-engine --target $arch --target-dir $target
     if ($LASTEXITCODE -ne 0) { throw "Cargo build failed ($LASTEXITCODE)." }
 } finally {
     Pop-Location

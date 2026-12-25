@@ -1,7 +1,4 @@
-use super::{
-    Lifetime, State,
-    input::{Input, Key, Outcome},
-};
+use super::{Lifetime, State};
 use std::{
     cell::RefCell,
     mem::ManuallyDrop,
@@ -17,7 +14,7 @@ use windows::{
     },
     core::{BOOL, IUnknown, Interface, Ref, Result, implement},
 };
-use xhim_core::{ChinesePunctuation, Engine};
+use xhim_ipc::{Preview, Reply};
 
 type Work = Box<dyn FnOnce(u32) -> Result<()>>;
 
@@ -147,25 +144,27 @@ fn preceding(range: &ITfRange, ec: u32) -> Result<String> {
     Ok(String::from_utf16_lossy(&buf[..count as usize]))
 }
 
-pub(super) fn punctuation(ctx: &ITfContext, ec: u32, ch: char) -> Result<()> {
+// Finish reading the protected scope and context before contacting the engine.
+pub(super) fn context(ctx: &ITfContext, client: u32) -> Result<String> {
+    let output = Rc::new(RefCell::new(None));
+    let result = output.clone();
+    let target = ctx.clone();
+    request(ctx, client, TF_ES_READ | TF_ES_SYNC, move |ec| {
+        let range = selection(&target, ec)?;
+        if protected(&target, ec, &range) {
+            return Err(E_ACCESSDENIED.into());
+        }
+        result.replace(Some(preceding(&range, ec).unwrap_or_default()));
+        Ok(())
+    })?;
+    output.take().ok_or_else(|| E_FAIL.into())
+}
+
+pub(super) fn punctuation(ctx: &ITfContext, ec: u32, text: &str) -> Result<()> {
     let range = selection(ctx, ec)?;
     if protected(ctx, ec, &range) {
         return Err(E_ACCESSDENIED.into());
     }
-    let before = if matches!(ch, '"' | '\'' | '.' | ':') {
-        preceding(&range, ec).unwrap_or_default()
-    } else {
-        String::new()
-    };
-    // Standalone digits go straight to the editor. Keep a decimal point or
-    // time separator usable even before the next digit is available.
-    let text = match ch {
-        '.' if before.ends_with(|c: char| c.is_ascii_digit()) => ".",
-        ':' if before.ends_with(|c: char| c.is_ascii_digit()) => ":",
-        _ => ChinesePunctuation::after(&before)
-            .convert(ch)
-            .ok_or(E_INVALIDARG)?,
-    };
     unsafe {
         range.SetText(ec, 0, &text.encode_utf16().collect::<Vec<_>>())?;
         range.Collapse(ec, TF_ANCHOR_END)?;
@@ -291,7 +290,7 @@ impl ITfTextEditSink_Impl for Watch_Impl {
 pub(super) struct Pending {
     pub ctx: ITfContext,
     pub composition: ITfComposition,
-    pub input: Input,
+    pub preview: Preview,
     pub selection: Option<ITfRange>,
     original: Vec<u16>,
     subscriptions: Vec<(ITfSource, u32)>,
@@ -325,8 +324,6 @@ impl Pending {
                 }
                 original.truncate(n as usize);
             }
-            let context = preceding(&range, ec).unwrap_or_default();
-            let input = Input::new(owner.dictionary.borrow_mut().session(), context);
             let watch: ITfCompositionSink = Watch {
                 owner: Rc::downgrade(owner),
                 serial: owner.serial.get(),
@@ -347,7 +344,7 @@ impl Pending {
             Ok(Self {
                 ctx,
                 composition,
-                input,
+                preview: Preview::default(),
                 original,
                 subscriptions,
                 selection: None,
@@ -358,8 +355,8 @@ impl Pending {
     // An application can replace the composition before notifying us. Only strip
     // our own separators when the old range still contains exactly our preview.
     pub fn restore_keys(&self, ec: u32) -> Result<()> {
-        let preview = &self.input.display.text;
-        let keys = self.input.edit.keys();
+        let preview = &self.preview.text;
+        let keys = &self.preview.keys;
         if preview != keys {
             unsafe {
                 let range = self.composition.GetRange()?;
@@ -374,43 +371,36 @@ impl Pending {
         Ok(())
     }
 
-    pub fn apply(&mut self, ec: u32, key: Key, engine: &Engine) -> Result<Outcome> {
-        let previous = self.input.display.text.clone();
-        let outcome = self.input.apply(key, engine);
+    pub fn apply(&mut self, ec: u32, reply: Reply) -> Result<bool> {
         unsafe {
             let range = self.composition.GetRange()?;
-            match &outcome {
-                Outcome::Commit(text) => {
+            match reply {
+                Reply::Commit { text, .. } => {
                     range.SetText(ec, 0, &text.encode_utf16().collect::<Vec<_>>())?;
                     range.Collapse(ec, TF_ANCHOR_END)?;
                 }
-                Outcome::Cancel => range.SetText(ec, 0, &self.original)?,
-                Outcome::Preview => {
-                    let display = &self.input.display;
-                    if previous != display.text {
+                Reply::Cancel => range.SetText(ec, 0, &self.original)?,
+                Reply::Saved => return Err(E_UNEXPECTED.into()),
+                Reply::Preview(display) => {
+                    if self.preview.text != display.text {
                         range.SetText(ec, 0, &display.text.encode_utf16().collect::<Vec<_>>())?;
                     }
-                    let span = self.input.edit.selection();
-                    let visible = display.selection(span.clone());
+                    let visible = &display.selection;
                     let caret = self.composition.GetRange()?;
                     let mut moved = 0;
                     caret.Collapse(ec, TF_ANCHOR_END)?;
                     let n = display.text.encode_utf16().count() as i32;
                     caret.ShiftStart(ec, visible.start as i32 - n, &mut moved, ptr::null())?;
                     caret.ShiftEnd(ec, visible.end as i32 - n, &mut moved, ptr::null())?;
-                    set_selection(
-                        &self.ctx,
-                        ec,
-                        &caret,
-                        span.start == self.input.cursor && !span.is_empty(),
-                    )?;
+                    set_selection(&self.ctx, ec, &caret, display.reverse)?;
                     self.selection = Some(caret);
-                    return Ok(outcome);
+                    self.preview = display;
+                    return Ok(true);
                 }
             }
             set_selection(&self.ctx, ec, &range, false)?;
             self.composition.EndComposition(ec)?;
-            Ok(outcome)
+            Ok(false)
         }
     }
 }
