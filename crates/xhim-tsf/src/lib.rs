@@ -6,13 +6,13 @@ mod popup;
 mod registration;
 mod service;
 
+pub use service::TextSession;
+
 use std::{
-    cell::RefCell,
     ffi::{OsString, c_void},
     os::windows::ffi::OsStringExt,
     path::PathBuf,
     ptr,
-    rc::Rc,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -28,7 +28,7 @@ use windows::{
             Com::{IClassFactory, IClassFactory_Impl},
             LibraryLoader::*,
         },
-        UI::TextServices::{ITfKeyEventSink, ITfTextInputProcessor},
+        UI::TextServices::ITfTextInputProcessor,
     },
     core::{BOOL, GUID, HRESULT, IUnknown, Interface, PCWSTR, Ref, Result, implement},
 };
@@ -80,7 +80,6 @@ impl Drop for Lifetime {
 
 #[implement(IClassFactory)]
 struct Factory {
-    local: Option<LocalProfile>,
     _lifetime: Lifetime,
 }
 
@@ -108,13 +107,6 @@ impl LocalService {
         }
     }
 
-    pub fn bind(&self) -> LocalProfile {
-        LocalProfile {
-            service: self.clone(),
-            events: Rc::default(),
-        }
-    }
-
     pub fn chinese(&self) -> bool {
         self.enabled.load(Ordering::Relaxed)
     }
@@ -122,31 +114,6 @@ impl LocalService {
     /// A composition already in progress keeps its model until the next input.
     pub fn reload(&self, model: Arc<Engine>) {
         *self.model.lock().unwrap_or_else(|e| e.into_inner()) = model;
-    }
-}
-
-/// Created on the editor's STA. The COM sink never crosses threads.
-#[derive(Clone)]
-pub struct LocalProfile {
-    service: LocalService,
-    events: Rc<RefCell<Option<ITfKeyEventSink>>>,
-}
-
-impl LocalProfile {
-    pub fn factory(&self) -> IClassFactory {
-        Factory {
-            local: Some(self.clone()),
-            _lifetime: Lifetime::new(),
-        }
-        .into()
-    }
-
-    pub fn events(&self) -> Option<ITfKeyEventSink> {
-        self.events.borrow().clone()
-    }
-
-    pub fn chinese(&self) -> bool {
-        self.service.chinese()
     }
 }
 
@@ -164,7 +131,7 @@ impl IClassFactory_Impl for Factory_Impl {
         if !outer.is_null() {
             return Err(CLASS_E_NOAGGREGATION.into());
         }
-        let service: ITfTextInputProcessor = service::Processor::new(self.local.clone()).into();
+        let service: ITfTextInputProcessor = service::Processor::new().into();
         unsafe { service.query(iid, result).ok() }
     }
 
@@ -195,7 +162,6 @@ unsafe extern "system" fn DllGetClassObject(
             return CLASS_E_CLASSNOTAVAILABLE;
         }
         let factory: IClassFactory = Factory {
-            local: None,
             _lifetime: Lifetime::new(),
         }
         .into();

@@ -1,6 +1,6 @@
 //! A native RichEdit child hosted in the CPUI layout. Only its thread runs the
 //! TSF message pump, so typing in other parts of the workbench stays independent.
-mod profile;
+mod session;
 #[cfg(test)]
 mod tests;
 
@@ -8,7 +8,7 @@ use cpui::{
     Ui, Waker,
     raw_window_handle::{HasWindowHandle, RawWindowHandle},
 };
-use profile::Profile;
+use session::Session;
 use std::{
     sync::{
         Arc,
@@ -107,11 +107,11 @@ impl Trial {
                 .ok()
                 .and_then(|_| {
                     let result = (|| {
-                        let profile = Profile::start(service)?;
+                        let session = Session::start(service)?;
                         let editor = Editor::new(HWND(parent as _))?;
                         if tx.send(Ok(editor.hwnd.0 as isize)).is_ok() {
                             wake.wake();
-                            editor.run(&profile, &wake)?;
+                            editor.run(&session, &wake)?;
                         }
                         Ok(())
                     })();
@@ -268,11 +268,11 @@ impl Editor {
         }
     }
 
-    fn run(&self, profile: &Profile, wake: &Waker) -> Result<()> {
-        let pump = profile.pump()?;
+    fn run(&self, session: &Session, wake: &Waker) -> Result<()> {
+        let pump = session.pump()?;
         let mut msg = MSG::default();
         let mut ok = BOOL::default();
-        let mut chinese = profile.chinese();
+        let mut chinese = session.chinese();
         loop {
             unsafe {
                 pump.GetMessageW(&mut msg, HWND::default(), 0, 0, &mut ok)?;
@@ -281,16 +281,16 @@ impl Editor {
                 -1 => return Err(Error::from_thread()),
                 0 => return Ok(()),
                 _ if msg.hwnd == self.hwnd && msg.message == STOP => return Ok(()),
-                _ => self.dispatch(profile, &msg)?,
+                _ => self.dispatch(session, &msg)?,
             }
-            if profile.chinese() != chinese {
-                chinese = profile.chinese();
+            if session.chinese() != chinese {
+                chinese = session.chinese();
                 wake.wake();
             }
         }
     }
 
-    fn dispatch(&self, profile: &Profile, msg: &MSG) -> Result<()> {
+    fn dispatch(&self, session: &Session, msg: &MSG) -> Result<()> {
         unsafe {
             if msg.hwnd == self.hwnd {
                 if matches!(msg.message, FOCUS | CLEAR) {
@@ -299,9 +299,9 @@ impl Editor {
                         SetWindowTextW(self.hwnd, w!(""))?;
                     }
                     let _ = SetFocus(Some(self.hwnd));
-                    return profile.pin();
+                    return Ok(());
                 }
-                if profile.handle(msg)? {
+                if session.handle(msg)? {
                     return Ok(());
                 }
             }

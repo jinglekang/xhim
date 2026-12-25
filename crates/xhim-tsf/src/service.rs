@@ -5,7 +5,7 @@ mod tests;
 mod words;
 
 use super::{
-    Lifetime, LocalProfile, LocalService,
+    Lifetime, LocalService,
     input::{self, Key, Modifiers, Outcome},
     module_path,
     popup::{Panel, Popup},
@@ -378,20 +378,54 @@ impl ITfThreadFocusSink_Impl for Hooks_Impl {
     }
 }
 
-struct Binding {
-    mode: Option<mode::Registration>,
-    keys: ITfKeystrokeMgr,
+/// Document and focus notifications live as long as the editor's key sink.
+/// The installed keyboard also registers the sink for system key dispatch.
+pub struct TextSession {
     source: ITfSource,
     cookies: Vec<u32>,
+    events: ITfKeyEventSink,
     state: Rc<State>,
 }
 
-impl Drop for Binding {
+impl LocalService {
+    /// Bind directly to an editor's TSF thread, independently of the active keyboard.
+    pub fn bind(&self, manager: &ITfThreadMgr, client: u32) -> Result<TextSession> {
+        TextSession::new(manager, client, Some(self))
+    }
+}
+
+impl TextSession {
+    fn new(manager: &ITfThreadMgr, client: u32, local: Option<&LocalService>) -> Result<Self> {
+        let state = State::new(client, local);
+        let mut session = Self {
+            source: manager.cast()?,
+            cookies: Vec::new(),
+            events: Hooks {
+                state: state.clone(),
+            }
+            .into(),
+            state,
+        };
+        for id in [ITfThreadMgrEventSink::IID, ITfThreadFocusSink::IID] {
+            let cookie = unsafe { session.source.AdviseSink(&id, &session.events)? };
+            session.cookies.push(cookie);
+        }
+        Ok(session)
+    }
+
+    pub fn events(&self) -> &ITfKeyEventSink {
+        &self.events
+    }
+
+    pub fn chinese(&self) -> bool {
+        self.state.chinese()
+    }
+}
+
+impl Drop for TextSession {
     fn drop(&mut self) {
-        self.mode.take();
-        unsafe {
-            let _ = self.keys.UnadviseKeyEventSink(self.state.client);
-            for &cookie in &self.cookies {
+        for &cookie in &self.cookies {
+            unsafe {
                 let _ = self.source.UnadviseSink(cookie);
             }
         }
@@ -399,17 +433,30 @@ impl Drop for Binding {
     }
 }
 
+struct Binding {
+    mode: Option<mode::Registration>,
+    keys: ITfKeystrokeMgr,
+    session: TextSession,
+}
+
+impl Drop for Binding {
+    fn drop(&mut self) {
+        self.mode.take();
+        unsafe {
+            let _ = self.keys.UnadviseKeyEventSink(self.session.state.client);
+        }
+    }
+}
+
 #[implement(ITfTextInputProcessorEx, ITfTextInputProcessor)]
 pub(super) struct Processor {
-    local: Option<LocalProfile>,
     binding: RefCell<Option<Binding>>,
     _lifetime: Lifetime,
 }
 
 impl Processor {
-    pub(super) fn new(local: Option<LocalProfile>) -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            local,
             binding: RefCell::default(),
             _lifetime: Lifetime::new(),
         }
@@ -421,11 +468,6 @@ impl ITfTextInputProcessor_Impl for Processor_Impl {
         self.ActivateEx(manager, client, 0)
     }
     fn Deactivate(&self) -> Result<()> {
-        if let Some(local) = &self.local
-            && self.binding.borrow().is_some()
-        {
-            local.events.take();
-        }
         drop(self.binding.take());
         Ok(())
     }
@@ -438,37 +480,20 @@ impl ITfTextInputProcessorEx_Impl for Processor_Impl {
             return Ok(());
         }
         let manager = manager.ok()?;
-        let state = State::new(client, self.local.as_ref().map(|local| &local.service));
         let keys: ITfKeystrokeMgr = manager.cast()?;
-        let source: ITfSource = manager.cast()?;
-        let hooks: ITfKeyEventSink = Hooks {
-            state: state.clone(),
-        }
-        .into();
+        let session = TextSession::new(manager, client, None)?;
         unsafe {
-            keys.AdviseKeyEventSink(client, &hooks, true)?;
-            let mut binding = Binding {
-                mode: None,
-                keys,
-                source,
-                cookies: vec![],
-                state,
-            };
-            for id in [ITfThreadMgrEventSink::IID, ITfThreadFocusSink::IID] {
-                binding
-                    .cookies
-                    .push(binding.source.AdviseSink(&id, &hooks)?);
-            }
-            // Headless TSF hosts may not expose a language bar.
-            if let Some(local) = &self.local {
-                local.events.replace(Some(hooks.clone()));
-            } else {
-                binding.mode = mode::Registration::attach(manager, binding.state.clone()).ok();
-            }
-            #[cfg(test)]
-            tests::EVENTS.set(Some(hooks));
-            self.binding.replace(Some(binding));
+            keys.AdviseKeyEventSink(client, session.events(), true)?;
         }
+        // Headless TSF hosts may not expose a language bar.
+        let mode = mode::Registration::attach(manager, session.state.clone()).ok();
+        #[cfg(test)]
+        tests::EVENTS.set(Some(session.events().clone()));
+        self.binding.replace(Some(Binding {
+            mode,
+            keys,
+            session,
+        }));
         Ok(())
     }
 }

@@ -1,5 +1,7 @@
 use super::*;
+use windows::Win32::System::StationsAndDesktops::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::core::HSTRING;
 
 fn text(hwnd: HWND) -> String {
     let mut buffer = [0; 256];
@@ -7,7 +9,7 @@ fn text(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buffer[..len as usize])
 }
 
-fn exercise() -> Result<()> {
+fn exercise(frame: HWND) -> Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("user.tsv");
     let (tx, changes) = mpsc::channel();
@@ -18,31 +20,23 @@ fn exercise() -> Result<()> {
             tx.send(saved).unwrap();
         },
     );
-    let profile = Profile::start(service)?;
-    let frame = unsafe {
-        CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
-            w!("STATIC"),
-            w!(""),
-            WS_POPUP,
+    let session = Session::start(service)?;
+    let window = Editor::new(frame)?;
+    let pump = session.pump()?;
+    let edit = window.hwnd;
+    unsafe {
+        SetWindowPos(
+            edit,
+            None,
             0,
             0,
             600,
             400,
-            None,
-            None,
-            None,
-            None,
-        )?
-    };
-    let window = Editor::new(frame)?;
-    let pump = profile.pump()?;
-    let edit = window.hwnd;
-    // Keep the frame hidden. No global hooks, SendInput or foreground activation.
-    unsafe {
-        let _ = SetFocus(Some(edit));
-        SetKeyboardState(&[0; 256])?;
+            SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOZORDER,
+        )?;
+        PostMessageW(Some(edit), FOCUS, WPARAM(0), LPARAM(0))?;
     }
+    let ctrl = std::cell::Cell::new(false);
     let drain = || -> Result<()> {
         unsafe {
             let mut msg = MSG::default();
@@ -52,7 +46,16 @@ fn exercise() -> Result<()> {
                 if !ok.as_bool() {
                     return Ok(());
                 }
-                window.dispatch(&profile, &msg)?;
+                // Windows refreshes modifier state on focus changes. Apply
+                // the simulated state when the test key is actually delivered.
+                if matches!(msg.message, WM_KEYDOWN | WM_KEYUP) {
+                    let mut keys = [0; 256];
+                    if ctrl.get() {
+                        keys[VK_CONTROL.0 as usize] = 0x80;
+                    }
+                    SetKeyboardState(&keys)?;
+                }
+                window.dispatch(&session, &msg)?;
             }
         }
     };
@@ -73,6 +76,7 @@ fn exercise() -> Result<()> {
         Ok(())
     };
     drain()?;
+    assert_eq!(unsafe { GetFocus() }, edit);
     type_keys("ciku")?;
     tap(VK_SPACE)?;
     assert_eq!(text(edit), "词库");
@@ -119,29 +123,28 @@ fn exercise() -> Result<()> {
     tap(VK_RETURN)?;
     assert_eq!(text(edit), "输入法，uurufa");
     tap(VK_SHIFT)?;
-    assert!(!profile.chinese());
+    assert!(!session.chinese());
     tap(VK_A)?;
     tap(VK_OEM_COMMA)?;
     assert_eq!(text(edit), "输入法，uurufaa,");
     tap(VK_SHIFT)?;
-    assert!(profile.chinese());
-    // SetKeyboardState affects only this test thread's message queue.
-    let mut keys = [0; 256];
-    keys[VK_CONTROL.0 as usize] = 0x80;
-    unsafe {
-        SetKeyboardState(&keys)?;
-    }
+    assert!(session.chinese());
+    ctrl.set(true);
     tap(VK_SPACE)?;
-    assert!(!profile.chinese());
+    assert!(!session.chinese());
     tap(VK_SPACE)?;
+    ctrl.set(false);
+    assert!(session.chinese());
+    assert_eq!(text(edit), "输入法，uurufaa,");
+    // A key queued while the tab was visible must not close the editor or
+    // reach a different document after the parent takes focus.
     unsafe {
-        SetKeyboardState(&[0; 256])?;
+        let _ = SetFocus(Some(frame));
     }
-    assert!(profile.chinese());
+    tap(VK_A)?;
     assert_eq!(text(edit), "输入法，uurufaa,");
     unsafe {
-        let _ = SetFocus(None);
-        let _ = SetFocus(Some(edit));
+        PostMessageW(Some(edit), FOCUS, WPARAM(0), LPARAM(0))?;
     }
     drain()?;
     type_keys("uurufa")?;
@@ -161,19 +164,62 @@ fn exercise() -> Result<()> {
     type_keys("xkhe")?;
     tap(VK_SPACE)?;
     assert!(!text(edit).ends_with("行鹤输入法"));
-    drop(window);
-    unsafe {
-        DestroyWindow(frame)?;
-    }
     Ok(())
 }
 
 #[test]
-fn local_profile_routes_rich_edit_keys() -> Result<()> {
+fn local_session_routes_keys_across_threads_and_focus_changes() -> Result<()> {
+    // Even a hidden cross-thread child can take keyboard focus. Never switch
+    // the interactive desktop. Both window threads use a private one.
+    let name = HSTRING::from(format!("XHIM.Test.{}", std::process::id()));
+    let access = DESKTOP_CREATEWINDOW.0
+        | DESKTOP_CREATEMENU.0
+        | DESKTOP_READOBJECTS.0
+        | DESKTOP_WRITEOBJECTS.0;
+    let desktop = unsafe { CreateDesktopW(&name, None, None, Default::default(), access, None)? };
+    let handle = desktop.0 as isize;
+    let result = thread::spawn(move || host_editor(handle)).join();
     unsafe {
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
-        let result = exercise();
-        CoUninitialize();
-        result
+        CloseDesktop(desktop)?;
+    }
+    result.unwrap()
+}
+
+fn host_editor(desktop: isize) -> Result<()> {
+    // Match the workbench: the frame and its RichEdit child have separate
+    // message loops. Pump the parent while Windows creates/destroys the child.
+    unsafe {
+        SetThreadDesktop(HDESK(desktop as _))?;
+        let frame = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("STATIC"),
+            w!(""),
+            WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
+            0,
+            0,
+            600,
+            400,
+            None,
+            None,
+            None,
+            None,
+        )?;
+        let parent = frame.0 as isize;
+        let worker = thread::spawn(move || {
+            SetThreadDesktop(HDESK(desktop as _))?;
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+            let result = exercise(HWND(parent as _));
+            CoUninitialize();
+            result
+        });
+        let mut msg = MSG::default();
+        while !worker.is_finished() {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&msg);
+            }
+            thread::sleep(std::time::Duration::from_millis(1));
+        }
+        DestroyWindow(frame)?;
+        worker.join().unwrap()
     }
 }
