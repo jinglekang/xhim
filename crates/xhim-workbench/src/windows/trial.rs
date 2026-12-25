@@ -90,12 +90,18 @@ impl Trial {
         }
     }
 
-    fn start(&mut self, parent: HWND, model: Arc<Engine>, root: &std::path::Path, wake: Waker) {
+    fn start(
+        &mut self,
+        parent: HWND,
+        model: Arc<Engine>,
+        personal: &Arc<xhim_core::words::Personal>,
+        wake: Waker,
+    ) {
         let (tx, rx) = mpsc::channel();
         let (words, updates) = mpsc::channel();
         self.word_updates = Some(updates);
         let redraw = wake.clone();
-        let server = match Server::local(model, Some(root.to_owned()), move |ok| {
+        let server = match Server::local(model, Some(personal.clone()), move |ok| {
             let _ = words.send(ok);
             redraw.wake();
         }) {
@@ -142,7 +148,7 @@ impl Trial {
         ui: &mut Ui<'_>,
         area: cpui::Rect,
         model: &Arc<Engine>,
-        root: &std::path::Path,
+        personal: &Arc<xhim_core::words::Personal>,
     ) {
         let Ok(handle) = ui.window_handle() else {
             return;
@@ -156,7 +162,7 @@ impl Trial {
                 let style = GetWindowLongPtrW(parent, GWL_STYLE);
                 SetWindowLongPtrW(parent, GWL_STYLE, style | WS_CLIPCHILDREN.0 as isize);
             }
-            self.start(parent, model.clone(), root, ui.waker());
+            self.start(parent, model.clone(), personal, ui.waker());
         }
         if let Some(rx) = &self.events {
             for event in rx.try_iter() {

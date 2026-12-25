@@ -80,8 +80,7 @@ struct Workbench {
 }
 impl Workbench {
     fn new(engine: Arc<Engine>, store: Store) -> Self {
-        let mut personal = Session::default();
-        personal.set_dictionary(store.words.entries.clone());
+        let personal = store.personal.session();
         Self {
             engine,
             store,

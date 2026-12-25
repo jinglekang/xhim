@@ -73,6 +73,7 @@ fn write_local(path: &Path, data: &[u8]) -> Result<()> {
 pub struct Store {
     pub root: PathBuf,
     pub cases: Vec<Case>,
+    pub personal: std::sync::Arc<xhim_core::words::Personal>,
     pub words: xhim_core::words::Dictionary,
 }
 impl Store {
@@ -83,8 +84,14 @@ impl Store {
         } else {
             vec![]
         };
-        let words = xhim_core::words::Dictionary::load(&root.join("user.tsv"))?;
-        Ok(Self { root, cases, words })
+        let personal = xhim_core::words::Personal::open(&root)?;
+        let words = personal.words();
+        Ok(Self {
+            root,
+            cases,
+            personal,
+            words,
+        })
     }
     pub fn save(&mut self, case: Case) -> Result<()> {
         ensure!(
@@ -129,14 +136,17 @@ impl Store {
             .collect()
     }
     pub fn save_word(&mut self, original: Option<&str>, code: &str, text: &str) -> Result<()> {
-        self.words
-            .save(&self.root.join("user.tsv"), original, code, text)
+        self.personal.save(&self.words, original, code, text)?;
+        self.words = self.personal.words();
+        Ok(())
     }
     pub fn remove_word(&mut self, key: &str) -> Result<()> {
-        self.words.remove(&self.root.join("user.tsv"), key)
+        self.personal.remove(&self.words, key)?;
+        self.words = self.personal.words();
+        Ok(())
     }
     pub fn reload_words(&mut self) -> Result<bool> {
-        let words = xhim_core::words::Dictionary::load(&self.root.join("user.tsv"))?;
+        let words = self.personal.refresh()?;
         if self.words == words {
             return Ok(false);
         }

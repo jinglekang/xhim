@@ -134,6 +134,21 @@ impl Preedit {
         true
     }
 
+    /// Only a deliberate alternative for the entire preedit can affect frequency.
+    pub fn alternative(&self, engine: &Engine, result: &Composition, text: &str) -> bool {
+        !self.is_local()
+            && self.locks.is_empty()
+            && result.active == (0..self.keys.len())
+            && result.code == self.keys
+            && crate::frequency::Pair::new(&self.keys, text).is_some()
+            && result
+                .items
+                .iter()
+                .skip(1)
+                .any(|row| row.kind == "exact" && row.text == text)
+            && engine.matches_word(&self.keys, text)
+    }
+
     /// A whole word deliberately assembled from a locked start and a final pick.
     /// The surrounding document and any default-converted clauses are excluded.
     pub fn assembled_word(&self, engine: &Engine, result: &Composition, text: &str) -> bool {

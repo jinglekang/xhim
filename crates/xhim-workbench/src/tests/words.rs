@@ -1,56 +1,38 @@
 use super::*;
-use xhim_core::words::Dictionary;
+use xhim_core::words::Personal;
 
 #[test]
 fn learning_across_clients_respects_pins_and_detects_stale_edits() {
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("user.tsv");
+    let other = Personal::open(dir.path()).unwrap();
     let mut editor = Store::load(dir.path().into()).unwrap();
-    assert!(Dictionary::learn(&file, "xkhe", "行鹤").unwrap());
-    assert!(!Dictionary::learn(&file, "xkhe", "行鹤").unwrap());
+    assert!(other.learn("xkhe", "行鹤").unwrap());
+    assert!(!other.learn("xkhe", "行鹤").unwrap());
     // The editor was open before the IME created the first entry.
     editor.save_word(None, "ai", "AI").unwrap();
     assert!(editor.words.is_learned("xkhe"));
-    assert!(!Dictionary::learn(&file, "ai", "爱").unwrap());
-    assert!(Dictionary::learn(&file, "xkhe", "星鹤").unwrap());
+    assert!(!other.learn("ai", "爱").unwrap());
+    assert!(other.learn("xkhe", "星鹤").unwrap());
     assert!(editor.remove_word("xkhe").is_err());
     assert!(editor.reload_words().unwrap());
     assert_eq!(editor.words.entries["xkhe"], "星鹤");
     editor.save_word(Some("xkhe"), "xkhe", "行鹤").unwrap();
     assert!(!editor.words.is_learned("xkhe"));
-    assert!(!Dictionary::learn(&file, "xkhe", "星鹤").unwrap());
-    let words = Dictionary::load(&file).unwrap();
+    assert!(!other.learn("xkhe", "星鹤").unwrap());
+    let words = other.refresh().unwrap();
     assert_eq!(words.entries["ai"], "AI");
     assert_eq!(words.entries["xkhe"], "行鹤");
     assert!(!words.is_learned("xkhe"));
 }
 
 #[test]
-fn learning_never_overwrites_invalid_or_locked_data() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("user.tsv");
-    for bad in ["broken", "xkhe\t行鹤\tinvalid\n", "a\t1\nA\t2\n"] {
-        std::fs::write(&file, bad).unwrap();
-        assert!(Dictionary::learn(&file, "xkhe", "行鹤").is_err());
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), bad);
-    }
-    std::fs::write(&file, "ai\tAI\n").unwrap();
-    let lock = std::fs::File::open(file.with_extension("lock")).unwrap();
-    lock.lock().unwrap();
-    assert!(Dictionary::learn(&file, "xkhe", "行鹤").is_err());
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "ai\tAI\n");
-    drop(lock);
-    assert!(Dictionary::learn(&file, "xkhe", "行鹤").unwrap());
-}
-
-#[test]
 fn learned_word_can_be_found_and_deleted_without_affecting_clean_results() {
     let (dir, mut app) = test_app();
-    let file = dir.path().join("user.tsv");
+    let other = Personal::open(dir.path()).unwrap();
     app.keys = "xkheuurufa".into();
     app.refresh(true);
     let clean = app.result.clone();
-    assert!(Dictionary::learn(&file, "xkhe", "行鹤").unwrap());
+    assert!(other.learn("xkhe", "行鹤").unwrap());
     let mut ctx = Context::new(view::theme().with_motion_effect(cpui::MotionEffect::Popup, false));
     let mut surface = Offscreen::new(1040., 700., 1.).unwrap();
     render(&mut ctx, &mut surface, &mut app);
@@ -64,16 +46,16 @@ fn learned_word_can_be_found_and_deleted_without_affecting_clean_results() {
     click(&mut ctx, &mut surface, &mut app, "删除词条");
     click(&mut ctx, &mut surface, &mut app, "删除");
     assert_eq!(app.result, clean);
-    assert!(Dictionary::load(&file).unwrap().entries.is_empty());
+    assert!(other.refresh().unwrap().entries.is_empty());
 }
 
 #[test]
 fn existing_words_can_be_found_renamed_and_removed() {
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("user.tsv");
-    std::fs::write(&file, "\u{feff}XH\t行鹤\r\nml\tMachine Learning\r\n").unwrap();
     let load = || Store::load(dir.path().into()).unwrap();
     let mut store = load();
+    store.save_word(None, "XH", "行鹤").unwrap();
+    store.save_word(None, "ml", "Machine Learning").unwrap();
     store.save_word(None, "XHIM", "行鹤输入法").unwrap();
     assert_eq!(
         store.find_words(" XH "),
@@ -83,14 +65,14 @@ fn existing_words_can_be_found_renamed_and_removed() {
     assert_eq!(store.find_words("learning"), [("ml", "Machine Learning")]);
     assert!(store.find_words("不存在").is_empty());
     assert_eq!(store.find_words("").len(), 3);
-    let before = std::fs::read(&file).unwrap();
+    let before = load().words;
     assert!(store.save_word(None, "xh", "重复").is_err());
     assert!(store.save_word(Some("ml"), "Xh", "冲突").is_err());
     assert!(store.save_word(Some("ml"), "ml", " ").is_err());
     assert!(store.save_word(Some("ml"), "x,h", "标点").is_err());
     assert!(store.save_word(Some("ml"), "x", "换\n行").is_err());
     assert!(store.remove_word("missing").is_err());
-    assert_eq!(before, std::fs::read(&file).unwrap());
+    assert_eq!(before, load().words);
     assert_eq!(store.words, load().words);
     store.save_word(Some("xh"), "XH2", "行鹤双拼").unwrap();
     assert_eq!(
@@ -99,19 +81,6 @@ fn existing_words_can_be_found_renamed_and_removed() {
     );
     store.remove_word("xh2").unwrap();
     assert_eq!(load().find_words("xh"), [("xhim", "行鹤输入法")]);
-}
-
-#[test]
-fn failed_write_leaves_the_dictionary_intact() {
-    let (dir, mut app) = test_app();
-    app.store.save_word(None, "xh", "行鹤").unwrap();
-    let old = app.store.words.clone();
-    let tmp = dir.path().join(format!("user.{}.tmp", std::process::id()));
-    std::fs::create_dir(tmp).unwrap();
-    assert!(app.store.save_word(Some("xh"), "xh2", "改名").is_err());
-    assert!(app.store.remove_word("xh").is_err());
-    assert_eq!(app.store.words, old);
-    assert_eq!(Store::load(dir.path().into()).unwrap().words, old);
 }
 
 pub(super) fn click(ctx: &mut Context, surface: &mut Offscreen, app: &mut Workbench, label: &str) {
@@ -219,4 +188,28 @@ fn quick_add_then_search_and_remove_only_the_matching_word() {
     assert_eq!(saved.find_words(""), [("aaa", "其他词")]);
     click(&mut ctx, &mut surface, &mut app, "清空搜索");
     assert!(app.words.query.is_empty());
+}
+
+#[test]
+fn analysis_can_show_learned_order_without_writing_its_own_experiments() {
+    let (dir, mut app) = test_app();
+    let code = "buzdxm";
+    for _ in 0..3 {
+        app.store.personal.record(code, "不在线");
+    }
+    app.keys = code.into();
+    app.refresh(true);
+    assert_eq!(app.result.text(0), "不再现");
+    app.use_personal = true;
+    app.refresh(true);
+    assert_eq!(app.result.text(0), "不在线");
+    let index = app.result.rank("不再现").unwrap() - 1;
+    app.insert(Some(index));
+    drop(app);
+    let reopened = Personal::open(dir.path()).unwrap();
+    assert_eq!(
+        reopened.session().compose(&ENGINE, code, "", false).text(0),
+        "不在线"
+    );
+    assert!(reopened.words().entries.is_empty());
 }

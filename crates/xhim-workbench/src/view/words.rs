@@ -186,8 +186,7 @@ impl Workbench {
     }
 
     fn sync_words(&mut self) {
-        self.personal
-            .set_dictionary(self.store.words.entries.clone());
+        self.personal.set_pins(self.store.words.entries.clone());
         if self.use_personal {
             self.refresh(true);
         }

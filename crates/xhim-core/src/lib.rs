@@ -1,5 +1,6 @@
 //! Offline decoding for XHIM. Share an Engine, keep one Session per input context.
 mod compose;
+mod frequency;
 mod lexicon;
 mod ranking;
 pub mod words;
@@ -440,7 +441,7 @@ impl Engine {
         raw: &str,
         context: &str,
         options: QueryOptions,
-        preferred: Option<&String>,
+        preferences: Option<&frequency::Preferences>,
         pins: Option<&BTreeMap<String, String>>,
     ) -> Vec<Candidate> {
         let pool = self.search(raw, context, options, pins);
@@ -487,6 +488,10 @@ impl Engine {
         if let Some((ranker, lm)) = rank {
             ranker.rerank(lm, raw, context, &mut rows);
         }
+        if let Some(scores) = preferences.and_then(|p| p.frequencies.as_ref()) {
+            scores.adjust(raw, &mut rows);
+        }
+        let preferred = preferences.and_then(|p| p.temporary.get(&k));
         for r in &mut rows {
             if Some(&r.text) == preferred && r.is_exact() {
                 r.cost -= 10.;

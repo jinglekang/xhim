@@ -28,7 +28,7 @@ impl Workbench {
                 }
                 force = ui
                     .checkbox(&mut self.use_personal, "个人偏好")
-                    .tooltip("启用本机自定义词和本次选词记忆")
+                    .tooltip("使用本机自定义词和词频。分析中的改选仅本次有效")
                     .changed();
                 self.focus_code |= force;
             });

@@ -3,14 +3,12 @@
 
 mod input;
 mod popup;
-mod words;
 
 use input::{Input, Outcome};
 use popup::{Panel, Popup};
 use std::{
     cell::Cell,
     io::{self, ErrorKind},
-    path::PathBuf,
     rc::Rc,
     sync::{Arc, Mutex},
     thread::{self, JoinHandle},
@@ -23,14 +21,14 @@ use windows::Win32::{
     },
     UI::WindowsAndMessaging::{GetWindowThreadProcessId, PostMessageW},
 };
-use xhim_core::{ChinesePunctuation, Engine};
+use xhim_core::{ChinesePunctuation, Engine, words::Personal};
 use xhim_ipc::{
     ACTION, Connection, Endpoint, Key, Listener, NEXT, PREVIOUS, Preview, Reply, Request, Stop,
 };
 
 struct Runtime {
     model: Mutex<Arc<Engine>>,
-    dictionary: Mutex<words::Dictionary>,
+    personal: Option<Arc<Personal>>,
     word_update: Box<dyn Fn(bool) + Send + Sync>,
 }
 
@@ -45,13 +43,13 @@ impl Server {
     pub fn start(
         endpoint: Endpoint,
         model: Arc<Engine>,
-        root: Option<PathBuf>,
+        personal: Option<Arc<Personal>>,
         word_update: impl Fn(bool) + Send + Sync + 'static,
     ) -> io::Result<Self> {
         let (mut listener, stop) = Listener::bind(endpoint.clone())?;
         let runtime = Arc::new(Runtime {
             model: Mutex::new(model),
-            dictionary: Mutex::new(words::Dictionary::new(root)),
+            personal,
             word_update: Box::new(word_update),
         });
         // A trial editor can live on an isolated desktop. Keep its popups there too.
@@ -95,10 +93,10 @@ impl Server {
 
     pub fn local(
         model: Arc<Engine>,
-        root: Option<PathBuf>,
+        personal: Option<Arc<Personal>>,
         word_update: impl Fn(bool) + Send + Sync + 'static,
     ) -> io::Result<Self> {
-        Self::start(Endpoint::local()?, model, root, word_update)
+        Self::start(Endpoint::local()?, model, personal, word_update)
     }
 
     pub fn endpoint(&self) -> Endpoint {
@@ -161,7 +159,12 @@ impl Runtime {
             return Err(ErrorKind::InvalidInput.into());
         }
         let model = self.model.lock().unwrap().clone();
-        let mut input = Input::new(self.dictionary.lock().unwrap().session(), context);
+        let session = self
+            .personal
+            .as_ref()
+            .map(|p| p.session())
+            .unwrap_or_default();
+        let mut input = Input::new(session, context);
         let mut window = None;
         let revision = Rc::new(Cell::new(0usize));
         loop {
@@ -174,21 +177,30 @@ impl Runtime {
             match input.apply(key, &model) {
                 Outcome::Cancel => return pipe.send(&Reply::Cancel),
                 Outcome::Commit(text) => {
-                    let learn = matches!(key, Key::Pick(_) | Key::Confirm)
-                        && input.edit.assembled_word(&model, &input.candidates, &text);
+                    let explicit = matches!(key, Key::Pick(_) | Key::Confirm);
+                    let assembled =
+                        explicit && input.edit.assembled_word(&model, &input.candidates, &text);
+                    let alternative =
+                        explicit && input.edit.alternative(&model, &input.candidates, &text);
+                    let learn = self.personal.is_some() && (assembled || alternative);
                     pipe.send(&Reply::Commit {
                         text: text.clone(),
                         learn,
                     })?;
-                    // Only learn a word after the application accepted the commit.
-                    if learn && matches!(pipe.receive(Some(&stop))?, Request::Learn) {
-                        let saved = self
-                            .dictionary
-                            .lock()
-                            .unwrap()
-                            .learn(input.edit.keys(), &text);
-                        if let Some(ok) = saved {
-                            (self.word_update)(ok);
+                    // Only learn after the application accepted the commit.
+                    if learn
+                        && let Some(personal) = &self.personal
+                        && matches!(pipe.receive(Some(&stop))?, Request::Learn)
+                    {
+                        let keys = input.edit.keys().to_owned();
+                        drop(input);
+                        if assembled {
+                            match personal.learn(&keys, &text) {
+                                Ok(false) => {}
+                                result => (self.word_update)(result.is_ok()),
+                            }
+                        } else {
+                            personal.record(&keys, &text);
                         }
                         pipe.send(&Reply::Saved)?;
                     }

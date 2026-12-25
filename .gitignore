@@ -12,6 +12,8 @@
 *.log
 user.tsv
 user.tsv.tmp
+user.db
+user.db-*
 
 # Python training environment
 .venv/

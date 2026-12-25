@@ -464,3 +464,32 @@ fn edit_limit_and_selection_replacement() {
     input.apply(Key::Erase(false), &engine);
     assert_eq!(input.edit.keys().len(), MAX_KEYS - 1);
 }
+
+#[test]
+fn frequency_requires_an_exact_short_chinese_alternative() {
+    let engine = shared_model().unwrap();
+    let eligible = |i: &Input, text: &str| i.edit.alternative(&engine, &i.candidates, text);
+    let mut input = type_keys(&engine, "buzdxm");
+    assert!(eligible(&input, "不在线"));
+    for excluded in ["不再现", "不在线。", "不", "不在", "buzdxm", "错误词"] {
+        assert!(!eligible(&input, excluded));
+    }
+    pick(&mut input, &engine, "不");
+    assert!(!eligible(&input, "不在线"));
+    // The same spelling can also have perfectly valid Chinese alternatives.
+    for (code, text) in [
+        ("aidamoxk", "AI大模型"),
+        ("code", "code"),
+        ("scrollWidth", "scrollWidth"),
+    ] {
+        let i = type_keys(&engine, code);
+        assert!(i.candidates.rank(text).is_some());
+        assert!(!eligible(&i, text));
+    }
+    for code in ["buzdxm,", "buzdx", "buzdxm100", "ai", "woysxkheuurufa"] {
+        let i = type_keys(&engine, code);
+        for row in i.candidates.items.iter() {
+            assert!(!eligible(&i, &row.text), "unexpected learning for {code}");
+        }
+    }
+}

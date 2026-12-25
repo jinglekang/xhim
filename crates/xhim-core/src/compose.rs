@@ -259,11 +259,16 @@ impl Composition {
 pub struct Session {
     cache: HashMap<(String, String, bool), Arc<[Candidate]>>,
     version: String,
-    memory: HashMap<String, String>,
+    preferences: crate::frequency::Preferences,
     pins: Arc<BTreeMap<String, String>>,
 }
 
 impl Session {
+    pub(crate) fn with_frequencies(mut self, scores: Arc<crate::frequency::Frequencies>) -> Self {
+        self.preferences.frequencies = Some(scores);
+        self
+    }
+
     pub fn with_dictionary(pins: Arc<BTreeMap<String, String>>) -> Self {
         Self {
             pins,
@@ -271,18 +276,24 @@ impl Session {
         }
     }
 
+    pub fn set_pins(&mut self, pins: Arc<BTreeMap<String, String>>) {
+        self.pins = pins;
+        self.cache.clear();
+    }
+
     pub fn set_dictionary(&mut self, words: impl IntoIterator<Item = (String, String)>) {
-        self.pins = Arc::new(
+        self.set_pins(Arc::new(
             words
                 .into_iter()
                 .map(|(k, v)| (k.to_ascii_lowercase(), v))
                 .collect(),
-        );
-        self.cache.clear();
+        ));
     }
     pub fn remember(&mut self, code: &str, text: &str) {
         if !code.is_empty() {
-            self.memory.insert(code.to_ascii_lowercase(), text.into());
+            self.preferences
+                .temporary
+                .insert(code.to_ascii_lowercase(), text.into());
             self.cache.clear();
         }
     }
@@ -332,6 +343,12 @@ impl Session {
         options: QueryOptions,
         edit: Option<&Preedit>,
     ) -> Composition {
+        if let Some(scores) = &self.preferences.frequencies
+            && self.preferences.version != scores.version()
+        {
+            self.preferences.version = scores.version();
+            self.cache.clear();
+        }
         if self.version != engine.fingerprint {
             self.version.clone_from(&engine.fingerprint);
             self.cache.clear();
@@ -381,7 +398,7 @@ impl Session {
                         s,
                         &key.1,
                         options,
-                        self.memory.get(&lower),
+                        Some(&self.preferences),
                         (!self.pins.is_empty()).then_some(self.pins.as_ref()),
                     );
                     if let Some(pin) = self.pins.get(&lower) {

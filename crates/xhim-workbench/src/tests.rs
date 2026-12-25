@@ -187,7 +187,8 @@ fn render_scenarios() {
                 ]
                 .into_iter()
                 .map(|(k, v)| (k.into(), v.into()))
-                .collect();
+                .collect::<std::collections::BTreeMap<_, _>>()
+                .into();
             }
             app.words.query = match name {
                 "words-filter" | "words-edit" | "words-delete" => "行鹤",

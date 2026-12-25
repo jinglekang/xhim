@@ -44,11 +44,11 @@ fn spelling_keys(code: &str, first: &str, last: &str) -> (VIRTUAL_KEY, VIRTUAL_K
 
 fn exercise(frame: HWND) -> Result<()> {
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("user.tsv");
+    let personal = xhim_core::words::Personal::open(dir.path()).unwrap();
     let (tx, changes) = mpsc::channel();
     let server = Server::local(
         crate::tests::ENGINE.clone(),
-        Some(dir.path().to_owned()),
+        Some(personal.clone()),
         move |saved| {
             tx.send(saved).unwrap();
         },
@@ -111,52 +111,67 @@ fn exercise(frame: HWND) -> Result<()> {
     };
     drain()?;
     assert_eq!(unsafe { GetFocus() }, edit);
-    type_keys("ciku")?;
-    // An earlier keystroke may already have shown the panel. Wait for it to
-    // reach the final caret before clicking, or the revision guard rejects it.
-    assert_eq!(text(edit), "ci'ku");
-    let mut caret = POINT::default();
-    unsafe {
-        GetCaretPos(&mut caret)?;
-        ClientToScreen(edit, &mut caret).ok()?;
-    }
-    let mut bounds = RECT::default();
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    let popup = loop {
-        if let Ok(hwnd) = unsafe { FindWindowW(None, w!("行鹤候选")) }
-            && unsafe { IsWindowVisible(hwnd) }.as_bool()
-            && unsafe { GetWindowRect(hwnd, &mut bounds) }.is_ok()
-            && bounds.left.abs_diff(caret.x) <= 2
-        {
-            break hwnd;
+    let click_candidate = |keys: &str, preedit: &str, row: i32, expected: &str| -> Result<()> {
+        type_keys(keys)?;
+        // An earlier keystroke may already have shown the panel. Wait for it to
+        // reach the final caret before clicking, or the revision guard rejects it.
+        assert_eq!(text(edit), preedit);
+        let mut caret = POINT::default();
+        unsafe {
+            GetCaretPos(&mut caret)?;
+            ClientToScreen(edit, &mut caret).ok()?;
         }
-        assert!(
-            std::time::Instant::now() < until,
-            "popup {bounds:?} did not reach {caret:?}"
-        );
-        drain()?;
-        thread::sleep(std::time::Duration::from_millis(1));
+        let mut bounds = RECT::default();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let popup = loop {
+            if let Ok(hwnd) = unsafe { FindWindowW(None, w!("行鹤候选")) }
+                && unsafe { IsWindowVisible(hwnd) }.as_bool()
+                && unsafe { GetWindowRect(hwnd, &mut bounds) }.is_ok()
+                && bounds.left.abs_diff(caret.x) <= 2
+            {
+                break hwnd;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "popup {bounds:?} did not reach {caret:?}"
+            );
+            drain()?;
+            thread::sleep(std::time::Duration::from_millis(1));
+        };
+        unsafe {
+            let mut pid = 0;
+            GetWindowThreadProcessId(popup, Some(&mut pid));
+            assert_eq!(pid, std::process::id());
+            PostMessageW(
+                Some(popup),
+                WM_LBUTTONUP,
+                WPARAM(0),
+                LPARAM((((bounds.bottom - bounds.top) * (row * 2 + 1) / 10) as isize) << 16 | 40),
+            )?;
+        }
+        while text(edit) != expected && std::time::Instant::now() < until {
+            drain()?;
+            thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(unsafe { GetFocus() }, edit);
+        assert_eq!(text(edit), expected);
+        unsafe {
+            SetWindowTextW(edit, w!(""))?;
+        }
+        Ok(())
     };
-    unsafe {
-        let mut pid = 0;
-        GetWindowThreadProcessId(popup, Some(&mut pid));
-        assert_eq!(pid, std::process::id());
-        PostMessageW(
-            Some(popup),
-            WM_LBUTTONUP,
-            WPARAM(0),
-            LPARAM((18 << 16) | 40),
-        )?;
+    click_candidate("ciku", "ci'ku", 0, "词库")?;
+    click_candidate("buzdxm", "bu'zd'xm", 3, "不在线")?;
+    for key in [VK_2, VK_2, VK_SPACE] {
+        type_keys("buzdxm")?;
+        tap(key)?;
+        assert_eq!(text(edit), "不在线");
+        unsafe {
+            SetWindowTextW(edit, w!(""))?;
+        }
     }
-    while text(edit) != "词库" && std::time::Instant::now() < until {
-        drain()?;
-        thread::sleep(std::time::Duration::from_millis(1));
-    }
-    assert_eq!(unsafe { GetFocus() }, edit);
-    assert_eq!(text(edit), "词库");
-    unsafe {
-        SetWindowTextW(edit, w!(""))?;
-    }
+    assert!(changes.try_recv().is_err());
+    assert!(personal.words().entries.is_empty());
     type_keys("ciku")?;
     tap(VK_DOWN)?;
     assert_eq!(text(edit), "ci'ku");
@@ -174,7 +189,7 @@ fn exercise(frame: HWND) -> Result<()> {
     tap(VK_ESCAPE)?;
     assert_eq!(text(edit), "");
     assert!(changes.try_recv().is_err());
-    assert!(!file.exists());
+    assert!(personal.words().entries.is_empty());
     type_keys("xkhe")?;
     for choice in [first, last] {
         for _ in VK_1.0..choice.0 {
@@ -184,7 +199,7 @@ fn exercise(frame: HWND) -> Result<()> {
     }
     assert_eq!(text(edit), "行鹤");
     assert_eq!(changes.try_recv(), Ok(true));
-    let saved = xhim_core::words::Dictionary::load(&file).unwrap();
+    let saved = personal.words();
     assert!(saved.is_learned("xkhe"));
     assert_eq!(saved.entries["xkhe"], "行鹤");
     type_keys("xkhe")?;
@@ -238,15 +253,17 @@ fn exercise(frame: HWND) -> Result<()> {
     tap(VK_1)?;
     assert!(text(edit).ends_with("输入法"));
     // Dictionary changes take effect on the next composition only.
-    std::fs::write(&file, "xkhe\t行鹤\n").unwrap();
+    assert_eq!(personal.words().entries["xkhe"], "行鹤");
     type_keys("xkhe")?;
-    std::fs::write(&file, "xkhe\t行鹤输入法\n").unwrap();
+    personal
+        .save(&personal.words(), Some("xkhe"), "xkhe", "行鹤输入法")
+        .unwrap();
     tap(VK_SPACE)?;
     assert!(text(edit).ends_with("行鹤"));
     type_keys("xkhe")?;
     tap(VK_SPACE)?;
     assert!(text(edit).ends_with("行鹤输入法"));
-    std::fs::remove_file(&file).unwrap();
+    personal.remove(&personal.words(), "xkhe").unwrap();
     type_keys("xkhe")?;
     tap(VK_SPACE)?;
     assert!(!text(edit).ends_with("行鹤输入法"));

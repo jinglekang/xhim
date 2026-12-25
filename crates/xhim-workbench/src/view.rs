@@ -235,7 +235,7 @@ impl Workbench {
                             MUTED
                         });
                     } else if self.tab == Tab::Typing {
-                        ui.text("分步选出的新词会存入本机自定义词")
+                        ui.text("改选短词会调整本机排序，分步组词会存入自定义词")
                             .muted()
                             .text_sm();
                     } else {
@@ -282,7 +282,8 @@ impl Workbench {
                                 .canvas(Sizing::Grow(1.), Sizing::Grow(1.))
                                 .paint(|_| {})
                                 .rect();
-                            self.trial.place(ui, rect, &self.engine, &self.store.root);
+                            self.trial
+                                .place(ui, rect, &self.engine, &self.store.personal);
                         }
                     });
             });

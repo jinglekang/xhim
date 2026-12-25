@@ -1,0 +1,133 @@
+use super::*;
+use crate::Candidate;
+use std::{
+    hint::black_box,
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::System::{
+    ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
+    Threading::GetCurrentProcess,
+};
+
+fn private_bytes() -> usize {
+    let mut info = PROCESS_MEMORY_COUNTERS_EX {
+        cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as _,
+        ..Default::default()
+    };
+    unsafe {
+        assert_ne!(
+            GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut info).cast(), info.cb),
+            0
+        );
+    }
+    info.PrivateUsage
+}
+
+fn code(mut n: usize) -> String {
+    (0..6)
+        .map(|_| {
+            let c = (b'a' + (n % 26) as u8) as char;
+            n /= 26;
+            c
+        })
+        .collect()
+}
+
+fn seed(root: &Path, size: usize) -> Result<Vec<Candidate>> {
+    drop(Personal::open(root)?);
+    let rows = (0..64)
+        .map(|i| Candidate {
+            text: format!("测试{}", char::from_u32(0x4e00 + i).unwrap()),
+            parts: Vec::new(),
+            syllables: Vec::new(),
+            kind: "exact",
+            cost: i as f64 * 0.01,
+        })
+        .collect::<Vec<_>>();
+    let mut db = Connection::open(root.join("user.db"))?;
+    let tx = db.transaction()?;
+    let time = now();
+    {
+        let mut insert = tx.prepare("INSERT INTO frequency VALUES(?,?,?,?,?,?)")?;
+        for i in 0..size {
+            let count = (i % 4 + 1) as i64;
+            insert.execute(rusqlite::params![
+                code(i / 64),
+                rows[i % 64].text,
+                count,
+                count,
+                time,
+                (i + 1) as i64
+            ])?;
+        }
+    }
+    tx.commit()?;
+    Ok(rows)
+}
+
+fn p95(mut times: Vec<Duration>) -> Duration {
+    times.sort_unstable();
+    times[(times.len() * 95).div_ceil(100) - 1]
+}
+
+// A small smoke test runs in CI. The full sweep runs alone in an optimized
+// process so that memory and timings aren't polluted by other model tests.
+#[test]
+fn frequency_budget() -> Result<()> {
+    let full = std::env::var_os("XHIM_FREQUENCY_BENCH").is_some();
+    for size in [1_000, 10_000, 100_000, 1_000_000] {
+        let dir = tempdir()?;
+        let rows = seed(dir.path(), size)?;
+        let bytes = fs::metadata(dir.path().join("user.db"))?.len();
+        let initial = private_bytes();
+        let t = Instant::now();
+        let personal = Personal::open(dir.path())?;
+        let load = t.elapsed();
+        let memory = private_bytes().saturating_sub(initial);
+        assert_eq!(
+            personal.index.scores.counts.read().unwrap().entries.len(),
+            size
+        );
+        let mut samples = [Duration::ZERO; 2];
+        for (slot, width) in samples.iter_mut().zip([20, 64]) {
+            let mut times = Vec::new();
+            for i in 0..if full { 20_000 } else { 100 } {
+                let raw = code((i * 7919) % (size / 64));
+                let mut candidates = rows[..width].to_owned();
+                let t = Instant::now();
+                personal
+                    .index
+                    .scores
+                    .adjust(black_box(&raw), &mut candidates);
+                candidates.sort_by(|a, b| a.cost.total_cmp(&b.cost));
+                times.push(t.elapsed());
+                assert_eq!(candidates[0].text, rows[3].text);
+            }
+            *slot = p95(times);
+        }
+        let mut front = Vec::new();
+        let mut disk = Vec::new();
+        for i in 0..if full { 200 } else { 5 } {
+            let raw = code((i * 7919) % (size / 64));
+            let t = Instant::now();
+            personal.record(&raw, "测试一");
+            front.push(t.elapsed());
+            personal.refresh()?;
+            disk.push(t.elapsed());
+        }
+        println!(
+            "{size}: db={:.2} MiB, private=+{:.2} MiB, open={load:?}, p95 20={:?} 64={:?} queue={:?} durable={:?}",
+            bytes as f64 / 1048576.,
+            memory as f64 / 1048576.,
+            samples[0],
+            samples[1],
+            p95(front),
+            p95(disk)
+        );
+        if !full {
+            break;
+        }
+        assert!(samples.into_iter().all(|t| t < Duration::from_micros(100)));
+    }
+    Ok(())
+}

@@ -22,7 +22,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
-    let server = Server::start(endpoint, model, words::user_dir().ok(), |_| {})?;
+    let personal = words::user_dir()
+        .and_then(|root| words::Personal::open(&root))
+        .ok();
+    let server = Server::start(endpoint, model, personal, |_| {})?;
     Ok(server.run()?)
 }
 

@@ -1,11 +1,21 @@
-//! Local dictionary shared by the native clients for shortcuts and learned words.
+//! Local custom words and frequency learning shared by native clients.
+mod database;
+#[cfg(test)]
+mod tests;
+use crate::{
+    Session,
+    frequency::{Frequencies, Pair, now},
+};
 use anyhow::{Context, Result, ensure};
+use database::Database;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
-    io::Write,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    sync::{
+        Arc, RwLock,
+        mpsc::{self, Sender},
+    },
+    thread::{self, JoinHandle},
 };
 
 pub fn user_dir() -> Result<PathBuf> {
@@ -30,145 +40,166 @@ pub fn validate(code: &str, text: &str) -> Result<()> {
 
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct Dictionary {
-    pub entries: BTreeMap<String, String>,
-    learned: BTreeSet<String>,
+    pub entries: Arc<BTreeMap<String, String>>,
+    learned: Arc<BTreeSet<String>>,
 }
 
 impl Dictionary {
-    pub fn load(path: &Path) -> Result<Self> {
-        let data = match fs::read_to_string(path) {
-            Ok(data) => data,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => return Err(e.into()),
-        };
-        let mut words = Self::default();
-        for line in data
-            .trim_start_matches('\u{feff}')
-            .lines()
-            .filter(|x| !x.is_empty())
-        {
-            let (key, value) = line
-                .split_once('\t')
-                .context("自定义词格式错误，原文件未修改")?;
-            let key = key.to_ascii_lowercase();
-            let text = if let Some(text) = value.strip_suffix("\tauto") {
-                words.learned.insert(key.clone());
-                text
-            } else {
-                value
-            };
-            validate(&key, text)?;
-            ensure!(
-                words.entries.insert(key, text.to_owned()).is_none(),
-                "自定义词按键重复，原文件未修改"
-            );
-        }
-        Ok(words)
-    }
-
     pub fn is_learned(&self, key: &str) -> bool {
         self.learned.contains(key)
     }
 
-    pub fn learn(path: &Path, key: &str, text: &str) -> Result<bool> {
-        validate(key, text)?;
-        let mut changed = false;
-        Self::update(path, |words| {
-            if let Some(saved) = words.entries.get(key)
-                && (!words.is_learned(key) || saved == text)
-            {
-                return Ok(false);
-            }
-            words.entries.insert(key.into(), text.into());
-            words.learned.insert(key.into());
-            changed = true;
-            Ok(true)
-        })?;
-        Ok(changed)
+    fn original(&self, code: &str) -> Result<Word> {
+        Ok(Word {
+            code: code.into(),
+            text: self.entries.get(code).context("原词条不存在")?.clone(),
+            learned: self.is_learned(code),
+        })
+    }
+
+    fn insert(&mut self, word: Word) {
+        if word.learned {
+            Arc::make_mut(&mut self.learned).insert(word.code.clone());
+        } else {
+            Arc::make_mut(&mut self.learned).remove(&word.code);
+        }
+        Arc::make_mut(&mut self.entries).insert(word.code, word.text);
+    }
+}
+
+struct Word {
+    code: String,
+    text: String,
+    learned: bool,
+}
+
+struct Selection {
+    code: String,
+    text: String,
+    pair: Pair,
+    time: i64,
+}
+
+enum Command {
+    Select(Selection),
+    // Both None is a barrier: flush earlier selections and read external edits.
+    Edit(Option<Word>, Option<Word>, Sender<Result<bool>>),
+}
+
+#[derive(Default)]
+struct Index {
+    words: RwLock<Dictionary>,
+    scores: Arc<Frequencies>,
+}
+
+/// One worker owns the database connection. Composition threads only take
+/// in-memory snapshots. The last owner drains accepted selections on exit.
+pub struct Personal {
+    index: Arc<Index>,
+    queue: Option<Sender<Command>>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Personal {
+    pub fn open(root: &Path) -> Result<Arc<Self>> {
+        let index = Arc::new(Index::default());
+        let database = Database::open(root, index.clone())?;
+        let (tx, rx) = mpsc::channel();
+        let worker = thread::Builder::new()
+            .name("xhim-personal".into())
+            .spawn(move || database.run(rx))?;
+        Ok(Arc::new(Self {
+            index,
+            queue: Some(tx),
+            worker: Some(worker),
+        }))
+    }
+
+    pub fn words(&self) -> Dictionary {
+        self.index.words.read().unwrap().clone()
+    }
+
+    pub fn session(&self) -> Session {
+        Session::with_dictionary(self.words().entries).with_frequencies(self.index.scores.clone())
+    }
+
+    fn edit(&self, old: Option<Word>, new: Option<Word>) -> Result<bool> {
+        let (tx, rx) = mpsc::channel();
+        self.queue
+            .as_ref()
+            .unwrap()
+            .send(Command::Edit(old, new, tx))
+            .map_err(|_| anyhow::anyhow!("个人词库不可用"))?;
+        rx.recv().context("个人词库不可用")?
+    }
+
+    pub fn refresh(&self) -> Result<Dictionary> {
+        self.edit(None, None)?;
+        Ok(self.words())
     }
 
     pub fn save(
-        &mut self,
-        path: &Path,
+        &self,
+        snapshot: &Dictionary,
         original: Option<&str>,
         code: &str,
         text: &str,
     ) -> Result<()> {
         validate(code, text)?;
-        let key = code.to_ascii_lowercase();
-        *self = Self::update(path, |words| {
-            ensure!(
-                original == Some(key.as_str()) || !words.entries.contains_key(&key),
-                "按键 {key} 已有首选词，请在自定义词列表中编辑"
-            );
-            if let Some(old) = original {
-                self.remove_checked(words, old)?;
-            }
-            words.entries.insert(key, text.into());
-            Ok(true)
-        })?;
+        let old = original.map(|key| snapshot.original(key)).transpose()?;
+        self.edit(
+            old,
+            Some(Word {
+                code: code.to_ascii_lowercase(),
+                text: text.into(),
+                learned: false,
+            }),
+        )?;
         Ok(())
     }
 
-    pub fn remove(&mut self, path: &Path, key: &str) -> Result<()> {
-        *self = Self::update(path, |words| {
-            self.remove_checked(words, key)?;
-            Ok(true)
-        })?;
+    pub fn remove(&self, snapshot: &Dictionary, code: &str) -> Result<()> {
+        self.edit(Some(snapshot.original(code)?), None)?;
         Ok(())
     }
 
-    fn remove_checked(&self, current: &mut Self, key: &str) -> Result<()> {
-        let expected = self.entries.get(key).context("原词条不存在")?;
-        ensure!(
-            current.entries.get(key) == Some(expected)
-                && current.is_learned(key) == self.is_learned(key),
-            "词条已更新，请重新打开自定义词后操作"
-        );
-        current.entries.remove(key);
-        current.learned.remove(key);
-        Ok(())
+    pub fn learn(&self, code: &str, text: &str) -> Result<bool> {
+        validate(code, text)?;
+        self.edit(
+            None,
+            Some(Word {
+                code: code.to_ascii_lowercase(),
+                text: text.into(),
+                learned: true,
+            }),
+        )
     }
 
-    // A TSF service can run in many applications. Lock a stable sidecar, then
-    // read the current file under the lock before atomically replacing it.
-    fn update(path: &Path, change: impl FnOnce(&mut Self) -> Result<bool>) -> Result<Self> {
-        fs::create_dir_all(path.parent().context("缺少数据目录")?)?;
-        let lock = fs::File::options()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(path.with_extension("lock"))?;
-        let start = Instant::now();
-        loop {
-            match lock.try_lock() {
-                Ok(()) => break,
-                Err(fs::TryLockError::WouldBlock) if start.elapsed() < Duration::from_millis(8) => {
-                    std::thread::sleep(Duration::from_millis(1))
-                }
-                Err(e) => return Err(e.into()),
-            }
+    /// Called only after the host acknowledged an explicit alternative.
+    pub fn record(&self, code: &str, text: &str) {
+        let Some(pair) = Pair::new(code, text) else {
+            return;
+        };
+        let time = now();
+        self.index.scores.record(pair, time);
+        let _ = self
+            .queue
+            .as_ref()
+            .unwrap()
+            .send(Command::Select(Selection {
+                code: code.into(),
+                text: text.into(),
+                pair,
+                time,
+            }));
+    }
+}
+
+impl Drop for Personal {
+    fn drop(&mut self) {
+        self.queue.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
         }
-        let mut words = Self::load(path)?;
-        if change(&mut words)? {
-            let mut data = String::new();
-            for (key, text) in &words.entries {
-                data.push_str(key);
-                data.push('\t');
-                data.push_str(text);
-                if words.is_learned(key) {
-                    data.push_str("\tauto");
-                }
-                data.push('\n');
-            }
-            let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-            let mut file = fs::File::create(&tmp)?;
-            file.write_all(data.as_bytes())?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(tmp, path)?;
-        }
-        Ok(words)
     }
 }

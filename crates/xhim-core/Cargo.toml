@@ -8,7 +8,14 @@ publish = false
 anyhow = "1"
 indexmap = { version = "2", features = ["serde"] }
 regex = "1"
+rusqlite = { version = "0.40.2", features = ["bundled"] }
 xhim-model = { path = "../xhim-model" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_ProcessStatus", "Win32_System_Threading"] }
