@@ -658,6 +658,15 @@ impl Engine {
                     // so rare characters aren't penalized again at each step.
                     let lm = if e.kind == "personal" {
                         lm.min(e.lex)
+                    } else if two_syllables
+                        && context.is_empty()
+                        && i == 0
+                        && e.to == n
+                        && e.kind == "zh"
+                        && e.lex <= 14.
+                        && !self.lex.en.contains_key(raw)
+                    {
+                        xhim_model::pair_cost(state, lm, e.lex)
                     } else if e.kind == "name" {
                         // The LM sees a single unknown token for all names.
                         // Charge the spelling length beyond the fixed token cost.
@@ -724,7 +733,12 @@ impl Engine {
             .filter(|_| raw == k);
         // The linear ranker was trained on alphabetic queries only.
         let letters = ranked.filter(|_| !k.bytes().any(|b| b.is_ascii_digit()));
+        let calibrate = raw.len() == 4
+            && window.is_empty()
+            && !self.lex.en.contains_key(raw)
+            && letters.is_some_and(|(_, lm)| ranking::sparse_pair(lm, raw, &pool));
         let mut offset = None;
+        let (mut before, mut after) = (f64::INFINITY, f64::INFINITY);
         let mut rows = Vec::new();
         for mut r in pool {
             if analysis.is_some() {
@@ -742,6 +756,11 @@ impl Engine {
                 r.row.cost = pred + *offset.get_or_insert(r.row.cost - pred);
                 if r.row.kind == "exact" {
                     r.row.cost -= self.term_bonus(&r, &features);
+                    if calibrate && let Some(language) = &self.language {
+                        before = before.min(r.row.cost);
+                        r.row.cost -= ranker.pair_prior(language, &r);
+                        after = after.min(r.row.cost);
+                    }
                 }
             }
             // A short-code edge spans the entire query. In a partial edge only
@@ -765,12 +784,19 @@ impl Engine {
             }
             rows.push(r.row);
         }
+        // Neighbor corrections use the search cost, not the pair prior.
+        // Keep their margin to the best exact route on the same scale.
+        if options.correct && after < before {
+            for row in rows.iter_mut().filter(|r| r.kind == "correct") {
+                row.cost -= before - after;
+            }
+        }
         if raw == k {
             self.restore_case(&mut rows, context);
         }
         if let Some((ranker, lm)) = ranked {
             if letters.is_some() {
-                ranker.rerank(lm, raw, context, &mut rows);
+                ranker.rerank(lm, raw, context, &mut rows, calibrate);
                 self.spelling_alternatives(&mut rows);
             } else {
                 self.rank_numbers(raw, &mut rows);

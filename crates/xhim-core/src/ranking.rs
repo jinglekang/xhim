@@ -9,6 +9,20 @@ pub(super) struct Ranker {
     endings: HashMap<char, f64>,
 }
 
+// Without explicit entries, require at least one plausible whole word.
+// If complete homophones already exceed a page, preserve their fine-grained
+// ranking and the effect of personal selection counts.
+pub(super) fn sparse_pair(lm: &Model, raw: &str, pool: &[Route]) -> bool {
+    let mut han = pool
+        .iter()
+        .filter(|r| r.row.kind == "exact" && r.chinese_ends == r.ends);
+    match han.clone().filter(|r| r.ends.is_power_of_two()).count() {
+        0 => han.any(|r| lm.word_score(raw, &r.row.text).is_some_and(|s| s >= 6.)),
+        1..=5 => true,
+        _ => false,
+    }
+}
+
 impl Ranker {
     pub fn read(data: &[u8]) -> Result<Self> {
         let model: Self = serde_json::from_slice(data)?;
@@ -22,7 +36,41 @@ impl Ranker {
         Ok(model)
     }
 
-    pub fn rerank(&self, lm: &Model, raw: &str, context: &str, rows: &mut [Candidate]) {
+    // A standalone word need not be a likely sentence opening. Use more
+    // conversational evidence for pairs without their own dictionary entry.
+    pub(super) fn pair_prior(&self, language: &xhim_model::Language, route: &Route) -> f64 {
+        if route.chinese_ends != route.ends {
+            return 0.;
+        }
+        let whole = route.ends.is_power_of_two();
+        // A phrase ending in a particle needs preceding text to justify
+        // a dialogue bonus over a standalone noun.
+        if !whole
+            && route
+                .row
+                .text
+                .ends_with(|ch| self.endings.contains_key(&ch))
+        {
+            return 0.;
+        }
+        let [_, _, chat] = language.grammar.score(&route.row.text, true);
+        let evidence = (19. - chat).clamp(0., 8.);
+        let prior = 0.6 * (route.lm - 11.).clamp(0., 10.);
+        if whole {
+            prior + 0.2 * evidence + 0.1 * (14. - route.lex).clamp(0., 8.)
+        } else {
+            prior + 0.4 * evidence
+        }
+    }
+
+    pub fn rerank(
+        &self,
+        lm: &Model,
+        raw: &str,
+        context: &str,
+        rows: &mut [Candidate],
+        calibrate: bool,
+    ) {
         if !raw.len().is_multiple_of(2) {
             return;
         }
@@ -52,7 +100,7 @@ impl Ranker {
         };
         let unsegmented = first.parts.len() == first.syllables.len();
         if raw.len() >= 4 {
-            rerank_chinese(lm, raw, context, rows, unsegmented);
+            rerank_chinese(lm, raw, context, rows, unsegmented, calibrate);
         }
         if raw.len() >= 6 {
             rerank_prefix(lm, raw, rows);
@@ -308,7 +356,14 @@ pub(super) fn pair_evidence(lm: &Model, raw: &str, text: &str) -> Option<f64> {
     (cross < weaker).then(|| (weaker - 3.).min(5.))
 }
 
-fn rerank_chinese(lm: &Model, raw: &str, context: &str, rows: &mut [Candidate], unsegmented: bool) {
+fn rerank_chinese(
+    lm: &Model,
+    raw: &str,
+    context: &str,
+    rows: &mut [Candidate],
+    unsegmented: bool,
+    calibrate: bool,
+) {
     // The learned whole-word model ends at four syllables. For longer
     // dictionary expressions only break near-ties against fragmented paths.
     if raw.len() > 8 {
@@ -325,7 +380,14 @@ fn rerank_chinese(lm: &Model, raw: &str, context: &str, rows: &mut [Candidate], 
             return 0.;
         }
         let floor = if unsegmented { 4. } else { 8. };
-        (lm.word_score(raw, &row.text).unwrap_or_default() - floor).clamp(0., 8.)
+        let score = lm.word_score(raw, &row.text).unwrap_or_default();
+        let bonus = (score - floor).clamp(0., 8.);
+        // Keep chance pairings behind well-supported standalone words.
+        if calibrate && row.kind == "exact" {
+            bonus - 0.5 * (10. - score).clamp(0., 12.)
+        } else {
+            bonus
+        }
     };
     if score_whole {
         for row in rows.iter_mut().filter(|r| is_full_chinese(r, raw.len())) {

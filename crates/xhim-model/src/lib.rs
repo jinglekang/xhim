@@ -37,6 +37,20 @@ impl Language {
 }
 
 pub type State = [usize; 4];
+
+const UNKNOWN: usize = 1;
+const UNKNOWN_COST: f64 = 5.;
+
+/// Limit the penalty for dictionary entries outside the short-context
+/// vocabulary. Only the two most recent tokens belong to the word.
+pub fn pair_cost(state: State, cost: f64, dictionary: f64) -> f64 {
+    if state[2..].contains(&UNKNOWN) {
+        cost.min(dictionary + UNKNOWN_COST)
+    } else {
+        cost
+    }
+}
+
 pub struct Model {
     ids: HashMap<String, usize>,
     dim: usize,
@@ -269,7 +283,7 @@ impl Model {
         let fallback = match s.as_bytes().first() {
             Some(b'a'..=b'z' | b'A'..=b'Z') => 2,
             Some(b'0'..=b'9') => 3,
-            _ => 1,
+            _ => UNKNOWN,
         };
         let lowercase;
         let key = if s.bytes().any(|b| b.is_ascii_uppercase()) {
@@ -322,7 +336,7 @@ impl Model {
 
 fn unknown_cost(id: usize) -> f64 {
     match id {
-        1 => 5.,
+        UNKNOWN => UNKNOWN_COST,
         2 => 3.,
         _ => 0.,
     }

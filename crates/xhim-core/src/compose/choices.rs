@@ -25,6 +25,8 @@ pub struct RankedChoice {
     pub score: u8,
 }
 
+const MATCHING_PREFIX_GAP: f64 = 1.5;
+
 impl Engine {
     fn choice_kind(row: &Candidate, word_score: f64) -> ChoiceKind {
         use ChoiceKind::*;
@@ -54,6 +56,7 @@ impl Engine {
             && code.bytes().all(|b| b.is_ascii_lowercase())
             && edit.can_lock_prefix(result)
             && self.lex.cn.contains_key(&code[..2]);
+        let standalone = prefixes && code.len() == 4 && !self.lex.en.contains_key(code);
         let mut actions = Vec::new();
         for (i, row) in result.items.iter().enumerate() {
             let word_score = self
@@ -67,7 +70,15 @@ impl Engine {
                 // Strong homophones can compete with prefix selections even
                 // when the sentence model strongly prefers the first word.
                 match kind {
-                    ChoiceKind::Word => gap /= 1. + (word_score - 7.).clamp(0., 1.5),
+                    ChoiceKind::Word => {
+                        let support = 1. + (word_score - 7.).clamp(0., 1.5);
+                        gap /= support;
+                        // Strong words can overtake unrelated initials without
+                        // also pushing the matching first character down.
+                        if standalone && gap > MATCHING_PREFIX_GAP {
+                            gap = MATCHING_PREFIX_GAP + (gap - MATCHING_PREFIX_GAP) / support;
+                        }
+                    }
                     ChoiceKind::Phrase => gap += 6.,
                     _ => {}
                 }
@@ -107,7 +118,7 @@ impl Engine {
             if let Some((_, min)) = entries.first() {
                 for (text, cost) in entries {
                     let gap = if first.text.starts_with(text) {
-                        1.5
+                        MATCHING_PREFIX_GAP
                     } else {
                         3. + (cost - min).max(0.)
                     };

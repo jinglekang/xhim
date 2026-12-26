@@ -217,6 +217,9 @@ fn check_first(keys: &str, goal: &str) {
 #[test]
 fn sentence_ranking_preserves_words_spelling_and_personal_choices() {
     for (keys, goal) in [
+        ("woqujpni", "我去接你"),
+        ("xmbuysdgwo", "先不用等我"),
+        ("kkdidclema", "快递到了吗"),
         ("lmjpyidakd", "连接已打开"),
         ("tahdmwhvwodexb", "他还没回我的信"),
         ("lmjpdcuuxkyeweb", "链接到属性页Web"),
@@ -331,6 +334,44 @@ fn mixed_numbers_keep_identifiers_and_literal_fallbacks() {
 }
 
 #[test]
+fn standalone_pair_scoring_preserves_english_spellings() {
+    use xhim_core::{Choice, Preedit};
+    check_first("site", "site");
+    for keys in ["make", "like", "live", "keys", "cell", "days"] {
+        let mut edit = Preedit::default();
+        edit.sync(keys, 4..4);
+        let result = Session::default().compose_edit(&ENGINE, &edit, "", false);
+        assert!(
+            ENGINE.choices(&edit, &result).iter().take(5).any(
+                |choice| matches!(choice.target, Choice::Whole(i) if result.items[i].text == keys)
+            ),
+            "{keys}"
+        );
+    }
+}
+
+#[test]
+fn supported_homophones_share_the_first_page_with_the_matching_initial() {
+    use xhim_core::{Choice, Preedit};
+
+    let mut edit = Preedit::default();
+    edit.sync("uiys", 4..4);
+    let result = Session::default().compose_edit(&ENGINE, &edit, "", false);
+    let choices = ENGINE.choices(&edit, &result);
+    let page: Vec<_> = choices
+        .iter()
+        .take(5)
+        .map(|choice| match &choice.target {
+            Choice::Whole(i) => result.items[*i].text.as_str(),
+            Choice::Prefix(prefix) => prefix.text.as_str(),
+        })
+        .collect();
+    assert_eq!(page[0], "使用");
+    assert!(page.contains(&"使"));
+    assert!(page.contains(&"试用"));
+}
+
+#[test]
 fn common_words_zero_initials_and_identifiers() {
     for (keys, goal) in [
         ("xnheulpb", "小鹤双拼"),
@@ -339,6 +380,11 @@ fn common_words_zero_initials_and_identifiers() {
         ("woaini", "我爱你"),
         ("uurufa", "输入法"),
         ("ciku", "词库"),
+        ("hehe", "呵呵"),
+        ("aoye", "熬夜"),
+        ("vfhj", "震撼"),
+        ("pgrf", "烹饪"),
+        ("pgji", "抨击"),
         ("wwxb", "微信"),
         ("wwbo", "微博"),
         ("ucde", "少的"),
@@ -549,6 +595,31 @@ fn training_path_precedes_case_restoration_and_reranking() {
         dictionary.query("nihc", "", Default::default())[0].text,
         "你好"
     );
+}
+
+#[test]
+fn pair_calibration_preserves_neighbor_corrections() {
+    for (mistyped, keys, word) in [
+        ("iijm", "uijm", "时间"),
+        ("xnzd", "xmzd", "现在"),
+        ("rrjn", "rrjm", "软件"),
+        ("ievi", "uevi", "设置"),
+        ("uuku", "uuju", "数据"),
+    ] {
+        let mut session = Session::default();
+        let result = session.compose(&ENGINE, mistyped, "", true);
+        assert_eq!(result.text(0), word, "{mistyped}");
+        assert_eq!(result.items[0].kind, "correct");
+        assert!(
+            session
+                .compose(&ENGINE, mistyped, "", false)
+                .rank(word)
+                .is_none()
+        );
+        let result = session.compose(&ENGINE, keys, "", true);
+        assert_eq!(result.text(0), word, "{keys}");
+        assert_eq!(result.items[0].kind, "exact");
+    }
 }
 
 #[test]

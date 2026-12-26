@@ -13,6 +13,7 @@ from adapt_terms import dictionary_examples, examples
 from prepare import document_split, finalize_training, sentence_key, tokenize
 from rank import ending_scores
 from export import deployment_rows, select_rows
+from train_words import reading_support
 from technical import useful_clue
 from train_grams import mark, associations, conversation_phrases, linked, ROW
 
@@ -61,11 +62,16 @@ def check_associations():
 
 def check_deployment_rows():
     vocab = ["<s>", "<unk>", "<en>", "<num>", "一", "two", "三", "ai"]
-    ids, words = deployment_rows(vocab, ["aa一", "bb四", "cc三"], [])
+    groups = {2: [("一行", ("yi", "hh"), 5000), ("行三", ("xk", "sj"), 200),
+                  ("行一", ("hh", "yi"), 100)]}
+    support = reading_support(groups)
+    assert support == {"yi一": 5000, "hh行": 5000, "xk行": 200, "sj三": 200}
+    labels = sorted(support)
+    ids, words = deployment_rows(vocab, labels, [], [support[r] for r in labels])
     assert [vocab[i] for i in ids] == vocab[:5] + ["三", "two", "ai"]
-    assert words == [0, 2]
+    assert [labels[i] for i in words] == ["hh行", "sj三", "yi一"]
     vocab += [f"term{i}" for i in range(400)] + ["nginx", "unused"]
-    ids, _ = deployment_rows(vocab, [], ["nginx"])
+    ids, _ = deployment_rows(vocab, [], ["nginx"], [])
     assert ids[-1] == len(vocab) - 2 and len(vocab) - 1 not in ids
     blocks = np.arange(4*3*2).reshape(4, 3, 2)
     actual = select_rows(blocks.reshape(-1, 2), 3, [2, 0])

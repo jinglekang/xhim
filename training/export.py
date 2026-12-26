@@ -11,7 +11,7 @@ from paths import CHECKPOINTS, MODEL, PROCESSED
 MAX_MODEL_BYTES = 50_000_000
 
 
-def deployment_rows(vocab, readings, adapted):
+def deployment_rows(vocab, readings, adapted, support):
     adapted = set(adapted)
     if not adapted.issubset(vocab):
         raise ValueError("Adapted terms missing from vocabulary")
@@ -23,7 +23,12 @@ def deployment_rows(vocab, readings, adapted):
     tokens.extend(i for rank, i in enumerate(english)
                   if rank < 384 or len(vocab[i]) <= 2 or vocab[i] in adapted)
     kept = {vocab[i] for i in tokens}
-    return tokens, [i for i, reading in enumerate(readings) if reading[2:] in kept]
+    # The short-context LM and the word scorer have independent vocabularies.
+    # Keep a reading supported by a frequent word even if its character
+    # would map to <unk> in the sentence model.
+    pronunciations = [i for i, (reading, freq) in enumerate(zip(readings, support, strict=True))
+                      if reading[2:] in kept or freq >= 5000]
+    return tokens, pronunciations
 
 
 def select_rows(array, size, ids):
@@ -91,7 +96,7 @@ def export(checkpoint, words_checkpoint, context_checkpoint, destination):
     labels = context["labels"]
     if not labels or labels != sorted(set(labels)) or context["vocab"] != vocab:
         raise ValueError("Invalid homophone vocabulary")
-    tokens, pronunciations = deployment_rows(vocab, readings, saved["adapted"])
+    tokens, pronunciations = deployment_rows(vocab, readings, saved["adapted"], words["support"])
     tensors["output.bias"] = tensors["output.bias"][tokens]
     for name, tensor, rows, width in [
         ("homophone", context["weight"], len(labels), dim),

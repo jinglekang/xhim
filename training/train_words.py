@@ -20,9 +20,19 @@ def examples():
     for word, keys, freq, _ in data["words"]:
         seq = tuple(keys[i:i+2] for i in range(0, len(keys), 2))
         groups[len(word)].append((word, seq, freq))
-    vocab = sorted({k+c for group in groups.values() for word, seq, _ in group
-                    for c, k in zip(word, seq)})
-    return groups, vocab, report["sha256"]
+    return groups, report["sha256"]
+
+
+def reading_support(groups):
+    # A common word can contain a character rarely seen in running text.
+    # Keep its evidence specific to the pronunciation used by that word.
+    support = {}
+    for group in groups.values():
+        for word, seq, freq in group:
+            for char, key in zip(word, seq, strict=True):
+                reading = key + char
+                support[reading] = max(support.get(reading, 0), freq)
+    return support
 
 
 def packed(ids, size):
@@ -89,7 +99,9 @@ def train():
     torch.manual_seed(SEED)
     cn = json.loads((PROCESSED / "lexicon.json").read_text(encoding="utf8"))["cn"]
     excluded = held_out()
-    groups, vocab, digest = examples()
+    groups, digest = examples()
+    support = reading_support(groups)
+    vocab = sorted(support)
     counts = {n: len(words) for n, words in groups.items()}
     print("Dictionary positives", counts, flush=True)
     data = list(batches(groups, vocab, cn, excluded))
@@ -114,7 +126,8 @@ def train():
     if not torch.isfinite(embedding.weight).all():
         raise ValueError("Invalid word weights")
     tmp = CHECKPOINTS / "words.pt.tmp"
-    torch.save({"weight": embedding.weight.detach().cpu(), "vocab": vocab}, tmp)
+    torch.save({"weight": embedding.weight.detach().cpu(), "vocab": vocab,
+                "support": [support[r] for r in vocab]}, tmp)
     tmp.replace(CHECKPOINTS / "words.pt")
     info = dict(dictionary_sha256=digest, samples=counts, dim=DIM, seed=SEED, epochs=EPOCHS, batch=BATCH)
     (REPORTS / "words.json").write_text(json.dumps(info, indent=2)+"\n", encoding="utf8")

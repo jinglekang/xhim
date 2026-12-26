@@ -232,6 +232,11 @@ impl<'a> Analysis<'a> {
     }
 
     pub(super) fn rerank(&self, rows: &mut Vec<Candidate>, lm: &Model, lex: &super::Lexicon) {
+        self.rank_splits(rows, lm, lex);
+        self.collocations(rows, lm);
+    }
+
+    fn rank_splits(&self, rows: &mut Vec<Candidate>, lm: &Model, lex: &super::Lexicon) {
         let Some(first) = best_index(rows) else {
             return;
         };
@@ -335,6 +340,83 @@ impl<'a> Analysis<'a> {
             }
         }
     }
+
+    // Resolve close Chinese readings inside the winning split. Anchor its
+    // best cost so that a Latin or mixed split cannot gain or lose first place.
+    fn collocations(&self, rows: &mut [Candidate], lm: &Model) {
+        if self.phonetic.is_none() || self.keys.is_none() {
+            return;
+        }
+        let Some(first) = best_index(rows) else {
+            return;
+        };
+        let chinese = |r: &Candidate| r.kind == "exact" && r.syllables.len() * 2 == self.raw.len();
+        if !chinese(&rows[first]) {
+            return;
+        }
+        const LIMIT: usize = 5;
+        let floor = rows[first].cost;
+        let mut close: Vec<_> = rows
+            .iter_mut()
+            .filter(|r| r.cost <= floor + 6. && chinese(r))
+            .collect();
+        if close.len() < 2 {
+            return;
+        }
+        close.sort_by(|a, b| a.cost.total_cmp(&b.cost));
+        close.truncate(LIMIT);
+        // A rare name can lose to much more common words. Trust the
+        // encyclopedia only when the entire group fits that domain.
+        let mut evidence = [[0.; 3]; LIMIT];
+        let mut encyclopedia = f64::INFINITY;
+        let mut other = f64::INFINITY;
+        for (row, score) in close.iter().zip(&mut evidence) {
+            *score = self.model.grammar.score(&row.text, true);
+            let [w, d, c] = *score;
+            encyclopedia = encyclopedia.min(w);
+            other = other.min(c.min(d - 1.6));
+        }
+        let encyclopedic = encyclopedia + 6. <= other;
+        let mut best = floor;
+        for i in 1..close.len() {
+            let gap = evidence[i][0] - evidence[0][0];
+            if encyclopedic && gap.abs() >= 1. {
+                close[i].cost += 0.5 * gap.clamp(-6., 6.);
+            }
+            // A weak phonetic reading needs support from at least one
+            // domain before a local word can overturn the full sentence.
+            let phonetic = self.aligned(&close[i].text).0[3];
+            let supported = evidence[i].into_iter().zip(evidence[0]).any(|(a, b)| a < b);
+            if phonetic <= 1. || phonetic <= 5. && supported {
+                close[i].cost -= self.phrase_gain(lm, &close[0].text, &close[i].text);
+            }
+            best = best.min(close[i].cost);
+        }
+        for row in close {
+            row.cost += floor - best;
+        }
+    }
+
+    // Three- and four-syllable spans can straddle dictionary boundaries.
+    // Compare changed windows only and cap credit for overlapping phrases.
+    fn phrase_gain(&self, lm: &Model, first: &str, other: &str) -> f64 {
+        let mut gain = 0.;
+        for n in [3, 4] {
+            for end in n..=self.raw.len() / 2 {
+                let bytes = 3 * (end - n)..3 * end;
+                if let (Some(a), Some(b)) = (first.get(bytes.clone()), other.get(bytes))
+                    && a != b
+                {
+                    let code = &self.raw[2 * (end - n)..2 * end];
+                    let score =
+                        |word| (lm.word_score(code, word).unwrap_or_default() - 4.).clamp(0., 4.);
+                    gain += score(b) - score(a);
+                }
+            }
+        }
+        gain.clamp(-4., 4.)
+    }
+
     fn compare(&self, rows: &mut [Candidate]) {
         if self.raw.len() > 32 {
             return;
