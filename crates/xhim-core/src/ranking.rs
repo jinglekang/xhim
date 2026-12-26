@@ -28,6 +28,7 @@ impl Ranker {
         // of the sentence model.
         if raw.len() > 8 {
             rerank_sentence(lm, rows);
+            review_substitutions(lm, raw, context, rows);
         }
     }
 
@@ -50,6 +51,42 @@ impl Ranker {
         let mut before = context.chars().rev();
         if raw.len() >= 6 || (0..2).all(|_| matches!(before.next(), Some('一'..='鿿'))) {
             self.score_boundary(lm, raw, rows);
+        }
+    }
+
+    // For a mixed clause, only reconsider the final independent syllable.
+    // Keep the English spelling, numbers and all previous characters fixed.
+    pub(super) fn score_mixed_ending(&self, raw: &str, rows: &mut [Candidate]) {
+        let Some(first) = rows.iter().min_by(|a, b| a.cost.total_cmp(&b.cost)) else {
+            return;
+        };
+        if first.kind != "exact"
+            || is_full_chinese(first, raw.len())
+            || first.syllables.len() < 2
+            || !ends_in_single(first)
+            || first.syllables.last().is_none_or(|r| r.end != raw.len())
+        {
+            return;
+        }
+        let Some((pos, _)) = first.text.char_indices().next_back() else {
+            return;
+        };
+        let prefix = &first.text[..pos];
+        let floor = first.cost - 1.;
+        let candidate = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, row)| {
+                if row.kind != "exact" || row.syllables != first.syllables || !ends_in_single(row) {
+                    return None;
+                }
+                let mut ending = row.text.strip_prefix(prefix)?.chars();
+                let score = self.endings.get(&ending.next()?)?;
+                ending.next().is_none().then_some((i, row.cost - score))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((i, cost)) = candidate {
+            rows[i].cost = cost.max(floor);
         }
     }
 
@@ -106,6 +143,65 @@ fn local_alternative(first: &str, other: &str) -> bool {
         }
     }
     start.is_some()
+}
+
+// Only reconsider the first five results. A local substitution is meaningful
+// when both paths consume exactly the same Chinese syllables.
+fn review_substitutions(lm: &Model, raw: &str, context: &str, rows: &mut [Candidate]) {
+    const MAX_BONUS: f64 = 3.;
+    rows.sort_by(|a, b| a.cost.total_cmp(&b.cost));
+    let Some((first, rest)) = rows.split_first_mut() else {
+        return;
+    };
+    if first.kind != "exact"
+        || first.syllables.is_empty()
+        || first.syllables.len() + super::WORD.find_iter(&first.text).count() < 4
+    {
+        return;
+    }
+    let mut margin = lm.substitution_scorer(context, &first.text);
+    for row in rest.iter_mut().take(4) {
+        if row.cost >= first.cost + MAX_BONUS {
+            break;
+        }
+        if row.kind == "exact"
+            && row.syllables == first.syllables
+            && let Some(delta) = margin(&row.text)
+        {
+            let bonus = (0.5 * delta).clamp(0., MAX_BONUS);
+            if row.cost - bonus >= first.cost || !breaks_word(lm, raw, first, &row.text) {
+                row.cost -= bonus;
+            }
+        }
+    }
+}
+
+// The sentence model can prefer a frequent character inside a rare name
+// or technical term. Guard a confident three- or four-syllable reading
+// when the competing spelling has little support at the same position.
+fn breaks_word(lm: &Model, raw: &str, first: &Candidate, other: &str) -> bool {
+    for n in [3, 4] {
+        for (i, span) in first.syllables.windows(n).enumerate() {
+            let start = span[0].start;
+            let end = span[n - 1].end;
+            if end - start != 2 * n {
+                continue;
+            }
+            // Each previous Han character occupies three UTF-8 bytes for
+            // two keys. Literal English and digits keep their byte length.
+            let bytes = start + i..end + i + n;
+            if let (Some(word), Some(alt)) = (first.text.get(bytes.clone()), other.get(bytes))
+                && word != alt
+                && lm
+                    .word_score(&raw[start..end], word)
+                    .is_some_and(|s| s >= 6.)
+                && lm.word_score(&raw[start..end], alt).unwrap_or_default() < 5.
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn rerank_sentence(lm: &Model, rows: &mut [Candidate]) {

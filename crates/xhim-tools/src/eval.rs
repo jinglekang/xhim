@@ -1,6 +1,6 @@
 mod context;
 mod frequent;
-pub use context::context_coverage;
+pub use context::{context_coverage, daily_coverage};
 pub use frequent::frequent_words;
 
 use crate::metrics::{
@@ -31,6 +31,7 @@ fn fingerprint() -> Result<String> {
     // Use the source compiled into this build. Normalize line endings across checkouts.
     for source in [
         include_str!("../../xhim-model/src/lib.rs"),
+        include_str!("../../xhim-model/src/cloze.rs"),
         include_str!("../../xhim-core/src/lib.rs"),
         include_str!("../../xhim-core/src/lexicon.rs"),
         include_str!("../../xhim-core/src/ranking.rs"),

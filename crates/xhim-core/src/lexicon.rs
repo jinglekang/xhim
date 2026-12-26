@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 type Word = (String, f64);
 type Index = HashMap<String, Vec<Word>>;
 pub(crate) const MAX_CN_KEYS: usize = 14;
+const LETTERS: usize = 27; // zero marks either word boundary
 
 #[derive(Deserialize)]
 pub(crate) struct Lexicon {
@@ -22,7 +23,11 @@ pub(crate) struct Lexicon {
     #[serde(skip)]
     english: Index,
     #[serde(skip)]
+    pub acronym_bonus: HashMap<String, f64>,
+    #[serde(skip)]
     adjacent: HashMap<u8, Vec<u8>>,
+    #[serde(skip)]
+    letters: Vec<f64>,
 }
 pub(crate) struct Edge {
     pub to: usize,
@@ -62,6 +67,22 @@ impl Lexicon {
                 k.is_ascii() && !k.is_empty() && *count > 0. && word.to_ascii_lowercase() == *k,
                 "Invalid English entry"
             );
+            // Convert the Chinese costs back to counts using the same scale
+            // as training/lexicon.py. Ambiguous codes such as UI (是, 时)
+            // should get little or no extra credit for the English reading.
+            if k.len() == 2 && *count >= 1600. && word.bytes().all(|b| b.is_ascii_uppercase()) {
+                let han: f64 = lex
+                    .cn
+                    .get(k)
+                    .into_iter()
+                    .flatten()
+                    .map(|(_, cost)| 65e6 * (-cost).exp())
+                    .sum();
+                let bonus = (6.5 - (han / count).ln_1p()).max(0.);
+                if bonus > 0. {
+                    lex.acronym_bonus.insert(word.clone(), bonus);
+                }
+            }
             if *count >= 100. || lex.pinned.contains(k) {
                 for j in 2..k.len() {
                     lex.english
@@ -93,7 +114,104 @@ impl Lexicon {
                 }
             }
         }
+        lex.train_spelling();
         Ok(lex)
+    }
+
+    // Character trigrams cost one small table. Count each distinct English
+    // spelling once so frequent acronyms do not dominate unfamiliar names.
+    fn train_spelling(&mut self) {
+        self.letters = vec![0.25; LETTERS * LETTERS * LETTERS];
+        for word in self
+            .en
+            .keys()
+            .filter(|s| s.len() >= 4 && s.bytes().all(|b| b.is_ascii_lowercase()))
+        {
+            let mut state = 0;
+            for b in word.bytes().map(|b| usize::from(b - b'a' + 1)).chain([0]) {
+                self.letters[state * LETTERS + b] += 1.;
+                state = state % LETTERS * LETTERS + b;
+            }
+        }
+        for chunk in self.letters.chunks_mut(LETTERS) {
+            let total: f64 = chunk.iter().sum();
+            for count in chunk {
+                *count = (total / *count).ln();
+            }
+        }
+    }
+
+    fn chinese_run(&self, s: &str) -> bool {
+        s.len().is_multiple_of(2)
+            && (0..s.len())
+                .step_by(2)
+                .all(|i| self.cn.contains_key(&s[i..i + 2]))
+    }
+
+    // Protect known identifiers and a known English word surrounded by
+    // complete Chinese syllables. A new spelling must not absorb either.
+    fn known_split(&self, span: &str) -> bool {
+        for start in (0..=span.len() - 3).step_by(2) {
+            if !self.chinese_run(&span[..start]) {
+                break;
+            }
+            for tail in (0..=span.len() - start - 3).step_by(2) {
+                let end = span.len() - tail;
+                if !self.chinese_run(&span[end..]) {
+                    break;
+                }
+                if self.en.contains_key(&span[start..end]) {
+                    return true;
+                }
+            }
+        }
+        (3..=span.len() - 3)
+            .any(|j| self.en.contains_key(&span[..j]) && self.en.contains_key(&span[j..]))
+    }
+
+    pub fn add_names(&self, raw: &str, keys: &str, start: usize, edges: &mut Vec<Edge>) {
+        debug_assert!(keys.bytes().all(|b| b.is_ascii_lowercase()));
+        if keys.len() - start < 4 || !self.chinese_run(&keys[..start]) {
+            return;
+        }
+        let mut state = 0;
+        let mut score = 0.;
+        for (offset, key) in keys[start..].bytes().take(16).enumerate() {
+            let b = usize::from(key - b'a' + 1);
+            score += self.letters[state * LETTERS + b];
+            state = state % LETTERS * LETTERS + b;
+            let end = start + offset + 1;
+            let span = &keys[start..end];
+            let cost = score + self.letters[state * LETTERS];
+            if span.len() < 4
+                || span.len() == keys.len()
+                || cost > 3.2 * span.len() as f64 + 2.
+                || !self.chinese_run(&keys[end..])
+                || self.chinese_run(span)
+                || self.known_split(span)
+            {
+                continue;
+            }
+            // A typed capital outside the span rules out treating all
+            // remaining keys as Chinese. Preserve any capitals inside it.
+            let original = &raw[start..end];
+            let explicit = original != span;
+            if raw[..start] != keys[..start] || raw[end..] != keys[end..] {
+                continue;
+            }
+            let mut word = original.to_string();
+            if !explicit {
+                word[..1].make_ascii_uppercase();
+            }
+            edges.push(Edge {
+                to: end,
+                word,
+                lex: cost,
+                kind: "name",
+                penalty: if explicit { -3. } else { 0. },
+                base: None,
+            });
+        }
     }
 
     pub fn edges(&self, raw: &str, k: &str, i: usize, partial: bool, correct: bool) -> Vec<Edge> {

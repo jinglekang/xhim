@@ -83,6 +83,7 @@ pub fn run(dev_only: bool, strict: bool) -> Result<()> {
     );
     checks["editing"] = crate::replay::run()?;
     checks["context"] = crate::eval::context_coverage()?;
+    checks["daily"] = crate::eval::daily_coverage()?;
     checks["frequentWords"] = crate::eval::frequent_words()?;
     checks["wordCoverage"] = crate::eval::word_coverage("word")?;
     checks["domainCoverage"] = crate::eval::word_coverage("domain")?;

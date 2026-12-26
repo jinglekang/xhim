@@ -50,6 +50,32 @@ fn ranked_words_reach_the_first_slot_and_commit_while_typing() {
 }
 
 #[test]
+fn direct_digits_can_commit_a_mixed_sentence_or_the_original_keys() {
+    let engine = shared_model();
+    for command in [Key::Confirm, Key::Literal] {
+        let mut input = type_keys(&engine, "xxwu");
+        assert!(matches!(
+            input.apply(Key::Digits, &engine),
+            Outcome::Preview
+        ));
+        assert!(input.digits);
+        for ch in "3dmkdhv".chars() {
+            assert!(matches!(
+                input.apply(Key::Type(ch), &engine),
+                Outcome::Preview
+            ));
+        }
+        assert_eq!(input.choice_text(0), Some("下午3点开会"));
+        let expected = if matches!(command, Key::Literal) {
+            "xxwu3dmkdhv"
+        } else {
+            "下午3点开会"
+        };
+        assert!(matches!(input.apply(command, &engine), Outcome::Commit(text) if text == expected));
+    }
+}
+
+#[test]
 fn continuing_and_erasing_a_clause_reconsiders_the_last_syllable() {
     let engine = shared_model();
     let mut input = type_keys(&engine, "uiuiba");

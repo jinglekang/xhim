@@ -1,3 +1,4 @@
+mod cloze;
 use anyhow::{Context, Result, ensure};
 use safetensors::{Dtype, SafeTensors};
 use std::collections::HashMap;
@@ -12,6 +13,7 @@ pub struct Model {
     bias: Vec<f32>,
     words: WordModel,
     reverse: ReverseModel,
+    cloze: cloze::Cloze,
     homophones: HashMap<String, Vec<(String, usize)>>,
     homophone_weights: Vec<f32>,
 }
@@ -193,7 +195,7 @@ impl Model {
                 .with_context(|| format!("Missing model field {k}"))
         };
         ensure!(
-            field("format")? == "xhim-neural-5gram-v4"
+            field("format")? == "xhim-neural-5gram-v5"
                 && field("quantization")? == "symmetric-int8-per-row",
             "Unsupported XHIM model"
         );
@@ -245,6 +247,7 @@ impl Model {
             output: matrix(&t, "output", n, dim)?,
             bias: floats(&t, "output.bias", n)?,
             reverse: ReverseModel::read(&t, n)?,
+            cloze: cloze::Cloze::read(&t, n)?,
             words: WordModel::read(&t, field("readings")?)?,
         })
     }

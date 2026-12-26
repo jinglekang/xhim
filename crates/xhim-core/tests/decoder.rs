@@ -241,6 +241,116 @@ fn sentence_ranking_preserves_words_spelling_and_personal_choices() {
 }
 
 #[test]
+fn character_review_shares_only_the_same_position_and_context() {
+    let lm = xhim_model::Model::read(
+        &std::fs::read(Path::new(MODEL).join("lm.int8.safetensors")).unwrap(),
+    )
+    .unwrap();
+    let mut compare = lm.substitution_scorer("今天", "他来了");
+    for alt in ["她来了", "他来啦", "它来了", "她来了"] {
+        let delta = compare(alt).unwrap();
+        let reverse = lm.substitution_scorer("今天", alt)("他来了").unwrap();
+        assert!(delta.is_finite());
+        assert_eq!(delta, -reverse);
+    }
+    assert_ne!(
+        compare("她来了"),
+        lm.substitution_scorer("", "他来了")("她来了")
+    );
+    assert_eq!(compare("它来啦"), None);
+}
+
+#[test]
+fn character_review_respects_phrases_language_boundaries_and_pins() {
+    for (keys, goal) in [
+        ("tayijkysjblesoyzdeqm", "他已经用尽了所有的钱"),
+        ("httpgrxmhx", "HTTP管线化"),
+        ("erbuxuwebkdfavezoufme", "而不需Web开发者做什么"),
+        ("lizsugzocizoqu", "李宗盛作词作曲"),
+        ("nmqkrfdzxihrlqxkle", "年轻人都喜欢流行乐"),
+    ] {
+        check_first(keys, goal);
+    }
+    let mut session = Session::default();
+    let key = "httpgrxmhx";
+    session.set_dictionary([(key.into(), "HTTP管线划".into())]);
+    assert_eq!(
+        session.compose(&ENGINE, key, "", false).text(0),
+        "HTTP管线划"
+    );
+    session.set_dictionary([]);
+    assert_eq!(
+        session.compose(&ENGINE, key, "", false).text(0),
+        "HTTP管线化"
+    );
+}
+
+#[test]
+fn unseen_names_are_aligned_and_reachable_in_mixed_input() {
+    let explicit = query("faybLuffy");
+    for spelling in ["faybLuffy", "发音Luffy"] {
+        assert!(explicit.iter().take(5).any(|r| r.text == spelling));
+    }
+    check_first("PWABuilderuuxk", "PWABuilder属性");
+    check_first("woyspyTorch", "我用pyTorch");
+    for (keys, text, syllables) in [
+        ("faybluffy", "发音Luffy", vec![0..2, 2..4]),
+        ("croisetiubj", "Croiset出版", vec![7..9, 9..11]),
+        (
+            "deboxdzyibwqklihz",
+            "的box都已被清理后",
+            vec![0..2, 5..7, 7..9, 9..11, 11..13, 13..15, 15..17],
+        ),
+    ] {
+        check_first(keys, text);
+        assert!(ENGINE.reachable(keys, text));
+        assert!(ENGINE.in_shortlist(keys, text, QueryOptions::default()));
+        assert_eq!(query(keys)[0].syllables, syllables);
+        let mut session = Session::default();
+        for n in 1..=keys.len() {
+            session.compose(&ENGINE, &keys[..n], "", false);
+        }
+        assert_eq!(session.compose(&ENGINE, keys, "", false).text(0), text);
+        let shorter = &keys[..keys.len() - 1];
+        assert_eq!(
+            session.compose(&ENGINE, shorter, "", false).text(0),
+            query(shorter)[0].text
+        );
+    }
+}
+
+#[test]
+fn mixed_terms_use_neighboring_words_without_overriding_homophones() {
+    for (keys, goal) in [
+        ("woxihrai", "我喜欢AI"),
+        ("veuiwodeid", "这是我的ID"),
+        ("ysaiugigppt", "用AI生成PPT"),
+        ("xylmaixuycgpu", "训练AI需要GPU"),
+        ("ysreactxpui", "用React写UI"),
+        ("uiysgittijnui", "使用Git提交时"),
+        ("dakdteamshvyi", "打开Teams会议"),
+        ("uiysonedrivetsbu", "使用OneDrive同步"),
+    ] {
+        check_first(keys, goal);
+    }
+}
+
+#[test]
+fn mixed_numbers_keep_identifiers_and_literal_fallbacks() {
+    for (keys, goal) in [
+        ("xxwu3dmkdhv", "下午3点开会"),
+        ("vetddmncyz16gbnwcy", "这台电脑有16GB内存"),
+        ("viiifcitx5lema", "支持Fcitx5了吗"),
+        ("uzjiviii5gma", "手机支持5G吗"),
+        ("user2026", "user2026"),
+        ("foo123bar", "foo123bar"),
+        ("wifi6", "WiFi6"),
+    ] {
+        check_first(keys, goal);
+    }
+}
+
+#[test]
 fn common_words_zero_initials_and_identifiers() {
     for (keys, goal) in [
         ("xnheulpb", "小鹤双拼"),

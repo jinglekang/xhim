@@ -226,6 +226,10 @@ impl Engine {
                 .any(|p| p.row.text.eq_ignore_ascii_case(goal))
     }
 
+    fn allow_names(&self, raw: &str) -> bool {
+        raw.len() >= 6 && self.rank.is_some() && raw.bytes().all(|b| b.is_ascii_alphabetic())
+    }
+
     /// Trace a target through the same lattice without beam pruning or case restoration.
     pub fn reachable(&self, keys: &str, goal: &str) -> bool {
         if keys.eq_ignore_ascii_case(goal) {
@@ -236,6 +240,7 @@ impl Engine {
         }
         let k = keys.to_ascii_lowercase();
         let target = goal.to_ascii_lowercase();
+        let names = self.allow_names(keys);
         let mut positions = vec![HashSet::new(); k.len() + 1];
         positions[0].insert(0);
         for i in 0..k.len() {
@@ -243,9 +248,18 @@ impl Engine {
             if current.is_empty() {
                 continue;
             }
-            for edge in self.lex.edges(keys, &k, i, true, false) {
+            let mut edges = self.lex.edges(keys, &k, i, true, false);
+            if names {
+                self.lex.add_names(keys, &k, i, &mut edges);
+            }
+            for edge in edges {
                 let word = edge.word.to_ascii_lowercase();
                 for &pos in &current {
+                    if edge.kind == "name"
+                        && !target[..pos].chars().all(|c| ('一'..='鿿').contains(&c))
+                    {
+                        continue;
+                    }
                     if target[pos..].starts_with(&word) {
                         positions[edge.to].insert(pos + word.len());
                     }
@@ -253,6 +267,78 @@ impl Engine {
             }
         }
         positions[k.len()].contains(&target.len())
+    }
+
+    // Two known terms connected by a short Chinese phrase support each
+    // other. A two-letter suffix also covers a full Chinese syllable:
+    // allow a one-character link (React写UI), but not Git提交时 → Git提交UI.
+    fn term_bonus(&self, route: &Route, features: &Features) -> f64 {
+        if route.chinese_ends == 0 {
+            return 0.;
+        }
+        let [_, _, _, english, _, two_letters, terms, ..] = *features;
+        let text = &route.row.text;
+        if english == 1. && two_letters == 1. && route.chinese_ends.count_ones() >= 2 {
+            return text
+                .get(text.len() - 2..)
+                .and_then(|word| self.lex.acronym_bonus.get(word))
+                .copied()
+                .unwrap_or_default();
+        }
+        if terms < 2. {
+            return 0.;
+        }
+        let mut previous = None;
+        for term in WORD.find_iter(text) {
+            if !self
+                .lex
+                .pinned
+                .contains(&term.as_str().to_ascii_lowercase())
+            {
+                previous = None;
+                continue;
+            }
+            if let Some(end) = previous {
+                let bridge = &text[end..term.start()];
+                let max = if term.len() == 2 { 1 } else { 3 };
+                if (1..=max).contains(&bridge.chars().count()) {
+                    return 8.;
+                }
+            }
+            previous = Some(term.end());
+        }
+        0.
+    }
+
+    // A single literal edge can undercut a whole sentence containing
+    // numbers. Prefer the complete reading only with a multi-syllable
+    // Chinese word, and leave identifiers such as user123 intact.
+    fn rank_numbers(&self, raw: &str, rows: &mut [Candidate]) {
+        if raw
+            .split(|c: char| c.is_ascii_digit())
+            .all(|s| s.is_empty() || self.lex.en.contains_key(s))
+        {
+            return;
+        }
+        let Some(best) = rows
+            .iter()
+            .filter(|r| r.kind == "exact" && r.text != raw)
+            .min_by(|a, b| a.cost.total_cmp(&b.cost))
+        else {
+            return;
+        };
+        let mut start = 0;
+        let has_word = best.parts.iter().any(|part| {
+            let chinese = part.len() >= 4 && best.syllables.iter().any(|r| r.start == start);
+            start += part.len();
+            chinese
+        });
+        if has_word {
+            let floor = best.cost + 1.;
+            for row in rows.iter_mut().filter(|r| r.text == raw) {
+                row.cost = row.cost.max(floor);
+            }
+        }
     }
 
     // Apply spelling hints after pruning so case variants do not crowd out homophones.
@@ -324,9 +410,29 @@ impl Engine {
         rows.extend(extra);
     }
 
+    // For mixed-case names assembled from small pieces, prefer title case
+    // over accidental runs of capitals. Keep recognizable compounds intact.
+    fn fragmented_name(&self, word: &str, key: &str) -> bool {
+        word.starts_with(|c: char| c.is_ascii_uppercase())
+            && word.bytes().any(|c| c.is_ascii_lowercase())
+            && word
+                .as_bytes()
+                .windows(2)
+                .any(|s| s.iter().all(u8::is_ascii_uppercase))
+            && !(2..word.len()).any(|i| {
+                word.as_bytes()[i].is_ascii_uppercase()
+                    && self
+                        .lex
+                        .en
+                        .get(&key[..i])
+                        .is_some_and(|(term, _)| term == &word[..i])
+                    && self.lex.en.contains_key(&key[i..])
+            })
+    }
+
     // Fusing separate English edges can invent capitalization for a name
     // we have never seen. Keep a literal spelling and a name form available
-    // without letting variants compete for beam slots or replace the winner.
+    // without letting variants compete for beam slots.
     fn spelling_alternatives(&self, rows: &mut Vec<Candidate>) {
         let Some(first) = rows.iter().min_by(|a, b| a.cost.total_cmp(&b.cost)) else {
             return;
@@ -353,21 +459,22 @@ impl Engine {
                 .map(|other| other.range())
                 .collect();
             let mut extra = Vec::new();
-            let mut add = |form: &str| {
+            let mut add = |form: &str, penalty: f64| {
                 if form != word {
                     let mut row = first.clone();
                     for pos in &positions {
                         row.text.replace_range(pos.clone(), form);
                     }
-                    row.cost += 2.5;
+                    row.cost += penalty;
                     extra.push(row);
                 }
             };
-            add(&key);
+            add(&key, 2.5);
             if unknown {
+                let broken = self.fragmented_name(word, &key);
                 let mut name = key;
                 name[..1].make_ascii_uppercase();
-                add(&name);
+                add(&name, if broken { -0.1 } else { 2.5 });
             }
             rows.extend(extra);
             break;
@@ -393,6 +500,7 @@ impl Engine {
             && self.lex.cn.contains_key(&raw[2..]);
         // A plausible prefix can recover once the next word is known. Keep
         // the normal beam for short queries and only widen near a close race.
+        let names = self.allow_names(raw);
         let sentence = n >= 8 && self.rank.is_some();
         let beam = if sentence { SENTENCE_BEAM } else { BEAM };
         let mut grid = vec![vec![]; n + 1];
@@ -433,6 +541,9 @@ impl Engine {
                 .take()
                 .filter(|t| !prev.iter().any(|p| p.row.text == t.row.text));
             let mut edges = self.lex.edges(raw, &k, i, options.partial, options.correct);
+            if names {
+                self.lex.add_names(raw, &k, i, &mut edges);
+            }
             if let Some(pins) = pins {
                 for (len, text) in self.personal_words(&raw[i..], pins) {
                     // Session already gives exact whole-input pins first place.
@@ -464,6 +575,9 @@ impl Engine {
                     .take(width)
                     .chain(saved.iter().filter(|_| rescue))
                 {
+                    if e.kind == "name" && (p.chinese_ends != p.ends || p.row.kind != "exact") {
+                        continue;
+                    }
                     let (state, lm) = self
                         .lm
                         .as_ref()
@@ -473,6 +587,10 @@ impl Engine {
                     // so rare characters aren't penalized again at each step.
                     let lm = if e.kind == "personal" {
                         lm.min(e.lex)
+                    } else if e.kind == "name" {
+                        // The LM sees a single unknown token for all names.
+                        // Charge the spelling length beyond the fixed token cost.
+                        lm + (e.lex - 8.).max(0.) * 0.85
                     } else {
                         lm
                     };
@@ -520,24 +638,29 @@ impl Engine {
     ) -> Vec<Candidate> {
         let pool = self.search(raw, context, options, pins);
         let k = raw.to_ascii_lowercase();
-        let rank = self
+        let ranked = self
             .rank
             .as_ref()
             .zip(self.lm.as_ref())
-            .filter(|_| raw == k && !k.bytes().any(|b| b.is_ascii_digit()));
+            .filter(|_| raw == k);
+        // The linear ranker was trained on alphabetic queries only.
+        let letters = ranked.filter(|_| !k.bytes().any(|b| b.is_ascii_digit()));
         let mut offset = None;
         let mut rows = Vec::new();
         for mut r in pool {
             if r.row.is_exact()
-                && let Some((ranker, lm)) = rank
+                && let Some((ranker, lm)) = letters
             {
-                let pred: f64 = self
-                    .features(&r, lm)
+                let features = self.features(&r, lm);
+                let pred: f64 = features
                     .iter()
                     .zip(&ranker.weights)
                     .map(|(x, w)| x * w)
                     .sum();
                 r.row.cost = pred + *offset.get_or_insert(r.row.cost - pred);
+                if r.row.kind == "exact" {
+                    r.row.cost -= self.term_bonus(&r, &features);
+                }
             }
             // A short-code edge spans the entire query. In a partial edge only
             // the final syllable can be missing its second key.
@@ -563,9 +686,14 @@ impl Engine {
         if raw == k {
             self.restore_case(&mut rows, context);
         }
-        if let Some((ranker, lm)) = rank {
-            ranker.rerank(lm, raw, context, &mut rows);
-            self.spelling_alternatives(&mut rows);
+        if let Some((ranker, lm)) = ranked {
+            if letters.is_some() {
+                ranker.rerank(lm, raw, context, &mut rows);
+                self.spelling_alternatives(&mut rows);
+            } else {
+                self.rank_numbers(raw, &mut rows);
+            }
+            ranker.score_mixed_ending(raw, &mut rows);
         }
         if let Some(scores) = preferences.and_then(|p| p.frequencies.as_ref()) {
             scores.adjust(raw, &mut rows);

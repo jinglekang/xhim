@@ -13,6 +13,7 @@ from adapt_terms import dictionary_examples, examples
 from prepare import document_split
 from rank import ending_scores
 from train import reverse_tokens
+from train_cloze import competitors
 
 
 def check_reverse_context():
@@ -36,8 +37,43 @@ def check_endings():
     assert not {"把", "试", "呀", "哦", "X"} & scores.keys()
 
 
+def check_cloze():
+    vocab = ["<s>", "行", "形", "航", "人"]
+    readings = {"xk": [["行", 3], ["形", 2], ["型", 1]],
+                "hh": [["行", 3], ["航", 1]], "rf": [["人", 2]],
+                "hhrf": [["行人", 4]]}
+    groups = competitors(vocab, readings)
+    # Union both readings for 行. Do not transitively merge 形 with 航.
+    assert groups.tolist() == [[0, 0, 0], [1, 2, 3], [2, 1, 0], [3, 1, 0], [0, 0, 0]]
+
+
+def check_daily():
+    cases = json.loads(Path(__file__).with_name("daily.json").read_text(encoding="utf8"))
+    assert {k: len(rows) for k, rows in cases.items()} == {
+        "chat": 40, "office": 40, "online": 40, "punctuation": 30, "typo": 60,
+        "mixChat": 20, "mixOffice": 20, "mixCode": 20, "mixMany": 20, "mixDigits": 20,
+        "literal": 20, "mixGuard": 20, "mixBoundary": 20, "collision": 20}
+    seen = set()
+    codes = set()
+    punctuation = {"，": ",", "。": ".", "\n": "\n"}
+    for group, rows in cases.items():
+        for keys, goal in rows:
+            assert goal.casefold() not in seen and keys.isascii() and keys
+            seen.add(goal.casefold())
+            assert keys not in codes, (group, keys)
+            codes.add(keys)
+            expected = "".join(punctuation.get(p) or encode(p) for p in re.split("([，。\\n])", goal))
+            assert keys == expected, (group, goal)
+            if group == "typo":
+                assert keys.isalpha() and keys.islower() and len(keys) == 2*len(goal)
+    for mark in punctuation:
+        assert sum(mark in goal for _, goal in cases["punctuation"]) == 10
+
+
 check_endings()
 check_reverse_context()
+check_cloze()
+check_daily()
 
 for py,key in {"a":"aa","ang":"ah","an":"an","er":"er","eng":"eg","ai":"ai","e":"ee","xiao":"xn",
                "shi":"ui","shuang":"ul","liu":"lq","xiong":"xs","nv":"nv","lüe":"lt","zhui":"vv",

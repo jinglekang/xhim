@@ -95,8 +95,7 @@ impl Counts {
             .ranks
             .iter()
             .filter(|&&r| hit(r, 10))
-            .map(|&r| 1. / r as f64)
-            .sum();
+            .fold(0., |sum, &r| sum + 1. / r as f64);
         Ok(Scores {
             n,
             unencoded: self.unencoded,

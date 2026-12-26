@@ -21,6 +21,11 @@ def save(name,obj):
 
 def english_lexicon(counts):
     preferred={x.lower():x for x in counts["tech"]}
+    # Canonical product names, file formats and abbreviations at decode time.
+    # Keep these separate from the random training sentence generator.
+    for word in ("OneDrive Teams Outlook Office Slack Notion Ubuntu WSL "
+                 "CSV DOCX XLSX PPTX FAQ CRM PR").split():
+        preferred[word.lower()]=word
     en={}
     spellings={}
     for key,n,forms in counts["en"]:
@@ -76,7 +81,9 @@ def english_lexicon(counts):
     hints=defaultdict(dict)
     for (key,cue),forms in nearby.items():
         word,n=forms.most_common(1)[0]
-        if n>=3 and n>=0.75*forms.total() and any(w==word for w,_ in variants[key]):
+        # Two observations can only pass when they agree. A single
+        # occurrence or a single neighboring character is too ambiguous.
+        if n>=2 and n>=0.75*forms.total() and any(w==word for w,_ in variants[key]):
             hints[key][cue]=word
     return {"en":en,"pinned":list(preferred),"variants":variants,"caseHints":hints}
 

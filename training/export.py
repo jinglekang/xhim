@@ -8,7 +8,7 @@ from safetensors.numpy import save_file
 from paths import CHECKPOINTS, MODEL
 
 
-def export(checkpoint, words_checkpoint, context_checkpoint, reverse_checkpoint, destination):
+def export(checkpoint, words_checkpoint, context_checkpoint, reverse_checkpoint, cloze_checkpoint, destination):
     saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
     vocab, state = saved["vocab"], saved["state_dict"]
     n, dim = state["output.weight"].shape
@@ -40,7 +40,21 @@ def export(checkpoint, words_checkpoint, context_checkpoint, reverse_checkpoint,
     labels = context["labels"]
     if not labels or labels != sorted(set(labels)) or context["vocab"] != vocab:
         raise ValueError("Invalid homophone vocabulary")
+    cloze = torch.load(cloze_checkpoint, map_location="cpu", weights_only=True)
+    if cloze["vocab"] != vocab:
+        raise ValueError("Cloze vocabulary mismatch")
+    embed = cloze["embedding"].shape[1]
+    hidden = cloze["input"]["weight"].shape[0]
+    for name, size in [("input", hidden), ("hidden", hidden), ("output", n)]:
+        bias = cloze[name]["bias"].numpy()
+        if bias.shape != (size,) or not np.isfinite(bias).all():
+            raise ValueError(f"Invalid cloze {name} bias")
+        tensors[f"cloze.{name}.bias"] = bias
     for name, tensor, rows, width in [
+        ("cloze.embedding", cloze["embedding"], n, embed),
+        ("cloze.input", cloze["input"]["weight"], hidden, 8*embed),
+        ("cloze.hidden", cloze["hidden"]["weight"], hidden, hidden),
+        ("cloze.output", cloze["output"]["weight"], n, hidden),
         ("homophone", context["weight"], len(labels), dim),
         ("context", state["context.weight"], 4*n, dim),
         ("output", state["output.weight"], n, dim),
@@ -54,7 +68,7 @@ def export(checkpoint, words_checkpoint, context_checkpoint, reverse_checkpoint,
         tensors[name+".scale"] = scale.astype("<f4")
         tensors[name+".weight"] = np.rint(matrix / scale[:, None]).astype("i1")
     metadata = {
-        "format": "xhim-neural-5gram-v4",
+        "format": "xhim-neural-5gram-v5",
         "homophones": json.dumps(labels, ensure_ascii=False, separators=(",", ":")),
         "quantization": "symmetric-int8-per-row",
         "vocab": json.dumps(vocab, ensure_ascii=False, separators=(",", ":")),
@@ -71,4 +85,4 @@ def export(checkpoint, words_checkpoint, context_checkpoint, reverse_checkpoint,
 if __name__ == "__main__":
     export(CHECKPOINTS / "lm.pt", CHECKPOINTS / "words.pt",
            CHECKPOINTS / "context.pt", CHECKPOINTS / "reverse.pt",
-           MODEL / "lm.int8.safetensors")
+           CHECKPOINTS / "cloze.pt", MODEL / "lm.int8.safetensors")

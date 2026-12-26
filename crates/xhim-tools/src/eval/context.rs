@@ -1,3 +1,6 @@
+mod daily;
+pub use daily::daily_coverage;
+
 use super::{fingerprint, show_changes, show_scores, write_report};
 use crate::metrics::{Comparison, Counts, RUNTIME, Ranks, previous_run, validate};
 use anyhow::{Context, Result, ensure};
@@ -7,18 +10,28 @@ use sha2::{Digest, Sha256};
 use std::{fs, io::Write, path::Path};
 use xhim_core::{Engine, QueryOptions};
 
+type Cases = IndexMap<String, Vec<[String; 3]>>;
+
 /// Paired examples give each reading two distinct targets. Count both directions
 /// to detect a model that simply promotes one popular word in every context.
 pub fn context_coverage() -> Result<Value> {
     let buf =
         fs::read("data/processed/context_keys.json").context("请先运行 training/contexts.py")?;
-    let data: IndexMap<String, Vec<[String; 3]>> = serde_json::from_slice(&buf)?;
+    run(
+        "context",
+        "同音词与连打",
+        serde_json::from_slice(&buf)?,
+        &buf,
+    )
+}
+
+fn run(name: &str, title: &str, data: Cases, buf: &[u8]) -> Result<Value> {
     let engine = Engine::load("model")?;
     let version = fingerprint()?;
-    let hash = format!("{:x}", Sha256::digest(&buf));
+    let hash = format!("{:x}", Sha256::digest(buf));
     let reports = Path::new("data/reports");
     fs::create_dir_all(reports)?;
-    let history = reports.join("context-history.jsonl");
+    let history = reports.join(format!("{name}-history.jsonl"));
     let previous = if history.try_exists()? {
         previous_run(&fs::read_to_string(&history)?, &hash, &version)?
     } else {
@@ -28,19 +41,21 @@ pub fn context_coverage() -> Result<Value> {
     let mut errors = vec![];
     let mut ranks = Ranks::new();
     let mut diff = Comparison::default();
-    println!("同音词与连打专项（整词名次，独立于固定基线）");
+    let mut daily = (name == "daily").then(daily::Daily::default);
+    println!("{title}专项（整句名次，独立于固定基线）");
     println!("              样本     首选      前五      前十     忽略大小写   MRR@10");
     for (group, rows) in data {
         let mut counts = Counts::default();
         let old = previous.as_ref().and_then(|r| r.ranks.get(&group));
         for (index, [ctx, keys, goal]) in rows.iter().enumerate() {
-            let candidates = engine.query(keys, ctx, QueryOptions::default());
-            validate(keys, &candidates)?;
-            let hits: Vec<_> = candidates
-                .iter()
-                .take(10)
-                .map(|c| c.text.as_str())
-                .collect();
+            let texts = if let Some(daily) = &mut daily {
+                daily.query(&engine, &group, keys, goal)?
+            } else {
+                let candidates = engine.query(keys, ctx, QueryOptions::default());
+                validate(keys, &candidates)?;
+                candidates.into_iter().take(10).map(|r| r.text).collect()
+            };
+            let hits: Vec<_> = texts.iter().map(String::as_str).collect();
             let (rank, _) = counts.record(&hits, goal);
             if rank != 1 {
                 errors.push(
@@ -78,15 +93,15 @@ pub fn context_coverage() -> Result<Value> {
         }
         ranks.insert(group, counts.ranks);
     }
+    if let Some(daily) = daily {
+        daily.report(&ranks, &mut summary)?;
+    }
     if let Some(old) = previous {
-        show_changes(
-            &format!("同码与连打对比上一版本 {:.12}", old.version),
-            &diff,
-        );
+        show_changes(&format!("{title}对比上一版本 {:.12}", old.version), &diff);
         summary["previous"] = json!({"version":old.version, "changes":diff.changes});
     }
-    write_report(&reports.join("context.json"), &summary)?;
-    write_report(&reports.join("errors-context.json"), &errors)?;
+    write_report(&reports.join(format!("{name}.json")), &summary)?;
+    write_report(&reports.join(format!("errors-{name}.json")), &errors)?;
     let record = json!({"runtime":RUNTIME,"keysSha256":hash,"version":version,"ranks":ranks});
     let mut log = fs::OpenOptions::new()
         .create(true)
