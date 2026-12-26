@@ -122,10 +122,10 @@ fn rerank_sentence(lm: &Model, rows: &mut [Candidate]) {
     {
         return;
     }
-    // Only promote within the existing shortlist. This cannot displace
-    // an existing top-five result or change the paths on the next key.
+    // Keep the first page conservative. Beyond it, require much stronger
+    // evidence from the right context before promoting a local correction.
     let mut reference = None;
-    for row in rest.iter_mut().take(4) {
+    for (rank, row) in (2..=32).zip(rest) {
         // A reverse score alone should not break an existing word into
         // several fragments, even if each character is common.
         if row.kind == "exact"
@@ -135,7 +135,8 @@ fn rerank_sentence(lm: &Model, rows: &mut [Candidate]) {
         {
             let base = *reference.get_or_insert_with(|| lm.reverse_score(&first.text));
             let gain = lm.reverse_score(&row.text) - base;
-            row.cost -= WEIGHT * gain.clamp(0., 5.);
+            let margin = if rank <= 5 { 0. } else { 3. };
+            row.cost -= WEIGHT * (gain - margin).clamp(0., 5.);
         }
     }
 }
@@ -153,7 +154,7 @@ pub(super) fn retain_prefix(lm: &Model, keys: &str, paths: &mut [Route]) {
         .fold(f64::INFINITY, f64::min);
     for route in paths
         .iter_mut()
-        .filter(|p| p.row.parts.len() == 1 && p.chinese_parts == 1 && p.row.kind == "exact")
+        .filter(|p| p.ends.is_power_of_two() && p.chinese_ends != 0 && p.row.kind == "exact")
     {
         let score = prefix_bonus(lm, keys, &route.row.text);
         route.row.cost = (route.row.cost - score).max(best);
@@ -245,6 +246,16 @@ fn pair_evidence(lm: &Model, raw: &str, text: &str) -> Option<f64> {
 }
 
 fn rerank_chinese(lm: &Model, raw: &str, context: &str, rows: &mut [Candidate], unsegmented: bool) {
+    // The learned whole-word model ends at four syllables. For longer
+    // dictionary expressions only break near-ties against fragmented paths.
+    if raw.len() > 8 {
+        for row in rows
+            .iter_mut()
+            .filter(|r| r.kind == "exact" && r.parts.len() == 1 && is_full_chinese(r, raw.len()))
+        {
+            row.cost -= 1.;
+        }
+    }
     let score_whole = raw.len() <= 8 && (unsegmented || raw.len() == 4);
     let whole_bonus = |row: &Candidate| {
         if !score_whole {

@@ -4,8 +4,8 @@ pub use context::context_coverage;
 pub use frequent::frequent_words;
 
 use crate::metrics::{
-    Comparison, Counts, Diagnostics, RUNTIME, Ranks, Reference, Scores, compare, previous_run,
-    validate,
+    Comparison, Counts, Diagnostics, Mismatch, RUNTIME, Ranks, Reference, Scores, compare,
+    previous_run, validate,
 };
 use anyhow::{Context, Result, ensure};
 use indexmap::IndexMap;
@@ -94,9 +94,17 @@ impl Results {
                 else {
                     continue;
                 };
+                let mismatch = Mismatch::between(keys, goal, &candidates[0])
+                    .with_context(|| format!("{group}[{index}]"))?;
+                *diag.first.entry(mismatch).or_default() += 1;
+                let pruned = cause == "outside32"
+                    && !keys.eq_ignore_ascii_case(goal)
+                    && !engine.in_shortlist(keys, goal, options);
+                diag.pruned += usize::from(pruned);
                 if export_errors {
                     errors.push(json!({
                         "index":index, "keys":keys, "goal":goal, "cause":cause,
+                        "firstMismatch":mismatch, "pruned":pruned,
                         "rank":(rank!=0).then_some(rank), "foldedRank":(folded!=0).then_some(folded),
                         "firstParts": candidates[0].parts, "top5": &hits[..hits.len().min(5)]
                     }));
@@ -108,8 +116,11 @@ impl Results {
                 let failures =
                     diag.rank2to5 + diag.rank6to32 + diag.casing + diag.outside32 + diag.no_path;
                 ensure!(
-                    failures + counts.unencoded + counts.ranks.iter().filter(|&&r| r == 1).count()
-                        == rows.len(),
+                    diag.first.values().sum::<usize>() == failures
+                        && failures
+                            + counts.unencoded
+                            + counts.ranks.iter().filter(|&&r| r == 1).count()
+                            == rows.len(),
                     "{group} 错例与样本总数不符"
                 );
                 out.diagnostics.insert(group.clone(), diag);
@@ -268,6 +279,20 @@ pub fn evaluate(split: &str, sweep: bool, checks: Option<&Value>) -> Result<bool
         show_scores(group, scores);
     }
     show_scores("overall", &overall);
+
+    println!("首选错误      同音节   中英边界   大小写   非完整  │ 其中剪枝   无路径");
+    for (group, diag) in &result.diagnostics {
+        let n = |kind| diag.first.get(&kind).copied().unwrap_or_default();
+        println!(
+            "{group:<12} {:>5} {:>9} {:>8} {:>8}  │ {:>8} {:>8}",
+            n(Mismatch::SameSyllables),
+            n(Mismatch::LanguageBoundary),
+            n(Mismatch::CaseOnly),
+            n(Mismatch::NonExact),
+            diag.pruned,
+            diag.no_path
+        );
+    }
 
     let baseline = compare(&result.ranks, &keys_hash, &base)?;
     summary["baseline"] = json!(baseline);

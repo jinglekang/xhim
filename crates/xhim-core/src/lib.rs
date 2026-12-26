@@ -73,15 +73,18 @@ pub struct Candidate {
 #[derive(Clone)]
 struct Route {
     row: Candidate,
-    // A search covers at most 64 keys, so one bit per edge fits without
-    // allocating another vector for every discarded beam expansion.
-    chinese_parts: u64,
+    // Bit i closes a segment after key i. Only surviving routes need
+    // allocated strings for their segments. A query has at most 64 keys.
+    ends: u64,
+    chinese_ends: u64,
     state: State,
     lm: f64,
     lex: f64,
 }
 
 const BEAM: usize = 8;
+const SENTENCE_BEAM: usize = 32;
+const MAX_PREFIX_GAP: f64 = 6.;
 // Comparable to the most frequent multi-character entries in the lexicon.
 const PERSONAL_WORD_COST: f64 = 6.;
 
@@ -102,9 +105,7 @@ fn shortlist(rows: Vec<Route>, limit: usize, widen: bool) -> Vec<Route> {
         let mut index = 0;
         paths.retain(|p| {
             index += 1;
-            index <= limit
-                || (p.row.kind == "exact"
-                    && p.chinese_parts.count_ones() as usize == p.row.parts.len())
+            index <= limit || (p.row.kind == "exact" && p.chinese_ends == p.ends)
         });
     }
     paths
@@ -168,7 +169,7 @@ impl Engine {
         let mut f = [
             r.lm,
             r.lex,
-            r.row.parts.len() as f64,
+            r.ends.count_ones() as f64,
             0.,
             0.,
             0.,
@@ -213,6 +214,16 @@ impl Engine {
                 (p.row.text, features)
             })
             .collect())
+    }
+
+    /// Check whether a default standalone query kept a spelling before reranking.
+    /// For evaluation only. The raw fallback is appended after search.
+    pub fn in_shortlist(&self, keys: &str, goal: &str, options: QueryOptions) -> bool {
+        is_code(keys)
+            && self
+                .search(keys, "", options, None)
+                .iter()
+                .any(|p| p.row.text.eq_ignore_ascii_case(goal))
     }
 
     /// Trace a target through the same lattice without beam pruning or case restoration.
@@ -313,6 +324,56 @@ impl Engine {
         rows.extend(extra);
     }
 
+    // Fusing separate English edges can invent capitalization for a name
+    // we have never seen. Keep a literal spelling and a name form available
+    // without letting variants compete for beam slots or replace the winner.
+    fn spelling_alternatives(&self, rows: &mut Vec<Candidate>) {
+        let Some(first) = rows.iter().min_by(|a, b| a.cost.total_cmp(&b.cost)) else {
+            return;
+        };
+        if first.kind != "exact" || first.syllables.is_empty() {
+            return;
+        }
+        for m in WORD.find_iter(&first.text) {
+            let word = m.as_str();
+            if word.len() < 4 || !word.bytes().all(|b| b.is_ascii_alphabetic()) {
+                continue;
+            }
+            let key = word.to_ascii_lowercase();
+            if self.lex.pinned.contains(&key) || self.lex.variants.contains_key(&key) {
+                continue;
+            }
+            let unknown = !self.lex.en.contains_key(&key);
+            if !unknown && word == key {
+                continue;
+            }
+            let positions: Vec<_> = WORD
+                .find_iter(&first.text)
+                .filter(|other| other.as_str().eq_ignore_ascii_case(word))
+                .map(|other| other.range())
+                .collect();
+            let mut extra = Vec::new();
+            let mut add = |form: &str| {
+                if form != word {
+                    let mut row = first.clone();
+                    for pos in &positions {
+                        row.text.replace_range(pos.clone(), form);
+                    }
+                    row.cost += 2.5;
+                    extra.push(row);
+                }
+            };
+            add(&key);
+            if unknown {
+                let mut name = key;
+                name[..1].make_ascii_uppercase();
+                add(&name);
+            }
+            rows.extend(extra);
+            break;
+        }
+    }
+
     fn search(
         &self,
         raw: &str,
@@ -330,11 +391,16 @@ impl Engine {
             && raw.bytes().all(|b| b.is_ascii_lowercase())
             && self.lex.cn.contains_key(&raw[..2])
             && self.lex.cn.contains_key(&raw[2..]);
+        // A plausible prefix can recover once the next word is known. Keep
+        // the normal beam for short queries and only widen near a close race.
+        let sentence = n >= 8 && self.rank.is_some();
+        let beam = if sentence { SENTENCE_BEAM } else { BEAM };
         let mut grid = vec![vec![]; n + 1];
         let mut terms: Vec<Option<Route>> = vec![None; n + 1];
         let mut scorer = Scorer::default();
         grid[0].push(Route {
-            chinese_parts: 0,
+            ends: 0,
+            chinese_ends: 0,
             state: self.lm.as_ref().map_or([0; 4], |lm| lm.start(context)),
             lm: 0.,
             lex: 0.,
@@ -358,7 +424,11 @@ impl Engine {
             {
                 ranking::retain_prefix(lm, &raw[..i], &mut grid[i]);
             }
-            let prev = shortlist(std::mem::take(&mut grid[i]), BEAM, two_syllables && i == 2);
+            let mut prev = shortlist(std::mem::take(&mut grid[i]), beam, two_syllables && i == 2);
+            if sentence && prev.len() > BEAM {
+                let ceiling = prev[0].row.cost + MAX_PREFIX_GAP;
+                prev.truncate(prev.partition_point(|p| p.row.cost <= ceiling).max(BEAM));
+            }
             let saved = terms[i]
                 .take()
                 .filter(|t| !prev.iter().any(|p| p.row.text == t.row.text));
@@ -388,7 +458,7 @@ impl Engine {
                 let whole = matches!(e.kind, "zh" | "personal");
                 let rescue = whole && e.word.chars().count() >= 2;
                 let chinese = whole || matches!(e.kind, "short" | "partial" | "correct");
-                let width = if whole { prev.len() } else { BEAM };
+                let width = if whole { prev.len() } else { beam };
                 for p in prev
                     .iter()
                     .take(width)
@@ -412,14 +482,17 @@ impl Engine {
                         _ => p.row.kind,
                     };
                     let cost = p.row.cost + blend * lm + (1. - blend) * e.lex + e.penalty;
-                    let mut parts = p.row.parts.clone();
-                    parts.push(raw[i..e.to].into());
+                    let end = 1 << (e.to - 1);
+                    let mut text = String::with_capacity(p.row.text.len() + e.word.len());
+                    text.push_str(&p.row.text);
+                    text.push_str(&e.word);
                     let path = Route {
-                        chinese_parts: p.chinese_parts | (u64::from(chinese) << p.row.parts.len()),
+                        ends: p.ends | end,
+                        chinese_ends: p.chinese_ends | if chinese { end } else { 0 },
                         row: Candidate {
-                            text: format!("{}{}", p.row.text, e.word),
+                            text,
                             kind,
-                            parts,
+                            parts: vec![],
                             syllables: vec![],
                             cost,
                         },
@@ -470,15 +543,19 @@ impl Engine {
             // the final syllable can be missing its second key.
             let width = if r.row.kind == "short" { 1 } else { 2 };
             let mut start = 0;
-            for (i, part) in r.row.parts.iter().enumerate() {
-                let end = start + part.len();
-                if r.chinese_parts & (1 << i) != 0 {
+            r.row.parts.reserve(r.ends.count_ones() as usize);
+            while r.ends != 0 {
+                let last = r.ends.trailing_zeros();
+                let end = last as usize + 1;
+                r.row.parts.push(raw[start..end].into());
+                if r.chinese_ends & (1 << last) != 0 {
                     r.row.syllables.extend(
                         (start..end)
                             .step_by(width)
                             .map(|at| at..(at + width).min(end)),
                     );
                 }
+                r.ends &= r.ends - 1;
                 start = end;
             }
             rows.push(r.row);
@@ -488,6 +565,7 @@ impl Engine {
         }
         if let Some((ranker, lm)) = rank {
             ranker.rerank(lm, raw, context, &mut rows);
+            self.spelling_alternatives(&mut rows);
         }
         if let Some(scores) = preferences.and_then(|p| p.frequencies.as_ref()) {
             scores.adjust(raw, &mut rows);

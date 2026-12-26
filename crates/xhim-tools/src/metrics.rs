@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use xhim_core::Candidate;
 
 #[cfg(test)]
@@ -109,6 +109,53 @@ impl Counts {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Mismatch {
+    CaseOnly,
+    SameSyllables,
+    LanguageBoundary,
+    NonExact,
+}
+
+impl Mismatch {
+    // The held-out encoder emits two keys per Han character and one per
+    // literal. Compare spans, not word boundaries: synonymous segmentations
+    // of one Chinese phrase can have different Candidate::parts.
+    pub fn between(keys: &str, goal: &str, first: &Candidate) -> Result<Self> {
+        if first.text.eq_ignore_ascii_case(goal) {
+            return Ok(Self::CaseOnly);
+        }
+        if first.kind != "exact" && first.kind != "raw" {
+            return Ok(Self::NonExact);
+        }
+        let mut offset = 0;
+        let mut actual = first.syllables.iter();
+        let mut aligned = true;
+        for ch in goal.chars() {
+            if ch.is_ascii_alphanumeric() {
+                ensure!(
+                    keys.as_bytes()
+                        .get(offset)
+                        .is_some_and(|b| b.eq_ignore_ascii_case(&(ch as u8))),
+                    "目标原文与按键不符"
+                );
+                offset += 1;
+            } else {
+                ensure!(('一'..='鿿').contains(&ch), "无法核对目标音节");
+                aligned &= actual.next() == Some(&(offset..offset + 2));
+                offset += 2;
+            }
+        }
+        ensure!(offset == keys.len(), "目标与按键长度不符");
+        Ok(if aligned && actual.next().is_none() {
+            Self::SameSyllables
+        } else {
+            Self::LanguageBoundary
+        })
+    }
+}
+
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Diagnostics {
@@ -117,7 +164,8 @@ pub struct Diagnostics {
     pub casing: usize,
     pub outside32: usize,
     pub no_path: usize,
-    pub first_case_only: usize,
+    pub first: BTreeMap<Mismatch, usize>,
+    pub pruned: usize,
 }
 
 impl Diagnostics {
@@ -129,9 +177,6 @@ impl Diagnostics {
     ) -> Option<&'static str> {
         if rank == 1 {
             return None;
-        }
-        if folded == 1 {
-            self.first_case_only += 1;
         }
         let (name, count) = match rank {
             2..=5 => ("rank2to5", &mut self.rank2to5),

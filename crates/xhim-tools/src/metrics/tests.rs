@@ -36,7 +36,7 @@ fn weighted_totals_use_all_rows_but_only_top_ten_ranks() {
     assert_eq!(b.ranks, [5, 6, 10, 0, 0, 0, 0, 0, 0]);
     assert_eq!(
         json!(diag),
-        json!({"rank2to5":1,"rank6to32":4,"casing":1,"outside32":1,"noPath":1,"firstCaseOnly":1})
+        json!({"rank2to5":1,"rank6to32":4,"casing":1,"outside32":1,"noPath":1,"first":{},"pruned":0})
     );
     assert_eq!(a.scores().unwrap().top1, 100.);
     assert_eq!(b.scores().unwrap().top1, 0.);
@@ -46,6 +46,28 @@ fn weighted_totals_use_all_rows_but_only_top_ten_ranks() {
         (s.top1, s.top5, s.top10, s.case_insensitive, s.unencoded),
         (10., 20., 40., 20., 1)
     );
+}
+
+#[test]
+fn distinguish_aligned_readings_from_shifted_english_spans() {
+    let mut first = Candidate {
+        text: "AI大模行".into(),
+        parts: vec!["ai".into(), "damoxk".into()],
+        syllables: vec![2..4, 4..6, 6..8],
+        kind: "exact",
+        cost: 1.,
+    };
+    let diff = |row: &Candidate| Mismatch::between("aidamoxk", "AI大模型", row).unwrap();
+    assert_eq!(diff(&first), Mismatch::SameSyllables);
+    first.text = "ai大模型".into();
+    assert_eq!(diff(&first), Mismatch::CaseOnly);
+    first.text = "爱da模型".into();
+    first.syllables[0] = 0..2;
+    assert_eq!(diff(&first), Mismatch::LanguageBoundary);
+    assert!(Mismatch::between("aidamo", "AI大模型", &first).is_err());
+    assert!(Mismatch::between("bidamoxk", "AI大模型", &first).is_err());
+    first.kind = "partial";
+    assert_eq!(diff(&first), Mismatch::NonExact);
 }
 
 #[test]

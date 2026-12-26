@@ -337,6 +337,9 @@ fn context_and_complete_paths() {
     }
     assert!(ENGINE.reachable("aidamoxk", "ai大模型"));
     assert!(!ENGINE.reachable("nihc", "重庆"));
+    assert!(ENGINE.in_shortlist("aidamoxk", "ai大模型", QueryOptions::default()));
+    assert!(!ENGINE.in_shortlist("nihc", "重庆", QueryOptions::default()));
+    assert!(!ENGINE.in_shortlist("", "", QueryOptions::default()));
 }
 
 #[test]
@@ -396,6 +399,39 @@ fn repeated_identifiers_change_case_together() {
             .iter()
             .any(|r| matches!(r.text.as_str(), "web和Web" | "Web和web"))
     );
+}
+
+#[test]
+fn mixed_spelling_variants_keep_syllables_and_repeated_names() {
+    let code = "refererbntz";
+    let rows = query(code);
+    assert_eq!(rows[0].text, "Referer标头");
+    let raw = rows
+        .iter()
+        .take(5)
+        .find(|r| r.text == "referer标头")
+        .unwrap();
+    assert_eq!(raw.syllables, rows[0].syllables);
+    assert_eq!(raw.parts, rows[0].parts);
+    let repeated = query("refererhereferer");
+    assert!(repeated.iter().any(|r| r.text == "referer和referer"));
+    assert!(!repeated.iter().any(|r| r.text == "referer和Referer"));
+    let unknown = query("mehrerauxqdcyr");
+    for form in ["mehrerau修道院", "Mehrerau修道院"] {
+        assert!(unknown.iter().take(5).any(|r| r.text == form));
+    }
+    check_first("ReFeRerbntz", "ReFeRer标头");
+}
+
+#[test]
+fn full_length_paths_keep_the_last_syllable_and_all_segment_boundaries() {
+    let raw = "nihc".repeat(16);
+    let rows = query(&raw);
+    assert_eq!(rows[0].syllables.last(), Some(&(62..64)));
+    for row in rows {
+        assert_eq!(row.parts.concat(), raw);
+        assert!(row.syllables.iter().all(|span| span.end <= 64));
+    }
 }
 
 #[test]

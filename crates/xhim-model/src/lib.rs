@@ -291,10 +291,14 @@ impl Model {
             Some(b'0'..=b'9') => 3,
             _ => 1,
         };
-        self.ids
-            .get(&s.to_ascii_lowercase())
-            .copied()
-            .unwrap_or(fallback)
+        let lowercase;
+        let key = if s.bytes().any(|b| b.is_ascii_uppercase()) {
+            lowercase = s.to_ascii_lowercase();
+            &lowercase
+        } else {
+            s
+        };
+        self.ids.get(key).copied().unwrap_or(fallback)
     }
     fn tokens<'a>(&'a self, mut s: &'a str) -> impl Iterator<Item = usize> + 'a {
         std::iter::from_fn(move || {
@@ -357,6 +361,39 @@ fn unknown_cost(id: usize) -> f64 {
     }
 }
 
+// Independent accumulators let the compiler vectorize the frequent output
+// projection without losing the precision used for near-tied paths.
+fn dot(a: &[f32], b: &[f32]) -> f64 {
+    debug_assert_eq!(a.len(), b.len());
+    let (left, tail_a) = a.as_chunks::<8>();
+    let (right, tail_b) = b.as_chunks::<8>();
+    let mut lanes = [0.; 8];
+    for (x, y) in left.iter().zip(right) {
+        for i in 0..8 {
+            lanes[i] += x[i] as f64 * y[i] as f64;
+        }
+    }
+    tail_a
+        .iter()
+        .zip(tail_b)
+        .fold(lanes.iter().sum(), |v, (&x, &y)| v + x as f64 * y as f64)
+}
+
+#[test]
+fn projection_handles_short_and_unaligned_vectors() {
+    let a: Vec<_> = (0..385).map(|i| (i as f32 - 137.) / 29.).collect();
+    let b: Vec<_> = a.iter().rev().copied().collect();
+    for n in [1, 7, 8, 17, 384, 385] {
+        let expected: f64 = a
+            .iter()
+            .zip(&b)
+            .take(n)
+            .map(|(&x, &y)| x as f64 * y as f64)
+            .sum();
+        assert!((dot(&a[..n], &b[..n]) - expected).abs() < 1e-9);
+    }
+}
+
 // Share prefix activations within one beam search, never across input sessions.
 #[derive(Default)]
 pub struct Scorer {
@@ -372,11 +409,7 @@ impl Scorer {
                 .or_insert_with(|| (lm.hidden(state), HashMap::new()));
             cost += *known.entry(id).or_insert_with(|| {
                 let row = &lm.output[id * lm.dim..(id + 1) * lm.dim];
-                let dot = h
-                    .iter()
-                    .zip(row)
-                    .fold(lm.bias[id] as f64, |s, (&a, &b)| s + a as f64 * b as f64);
-                lm.log_z - dot + unknown_cost(id)
+                lm.log_z - (lm.bias[id] as f64 + dot(h, row)) + unknown_cost(id)
             });
             state.rotate_left(1);
             state[3] = id;
