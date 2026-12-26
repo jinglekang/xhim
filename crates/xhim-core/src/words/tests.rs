@@ -30,16 +30,16 @@ fn frequency_compares_with_the_unpinned_first_choice_even_on_cache_hits() -> Res
     let mut edit = crate::Preedit::default();
     let code = "buzdxm";
     assert!(edit.replace(0..0, code));
-    for pin in ["置顶词", "不再现", "不在线"] {
+    for pin in ["置顶词", "不在线", "不再现"] {
         personal.save(&personal.words(), None, code, pin)?;
         let mut session = personal.session();
         for _ in 0..2 {
             let r = session.compose_edit(&model, &edit, "", false);
             assert_eq!(r.text(0), pin);
             assert!(!edit.alternative(&model, &r, pin));
-            assert!(!edit.alternative(&model, &r, "不再现"));
-            assert_eq!(edit.alternative(&model, &r, "不在线"), pin != "不在线");
-            assert!(edit.alternative(&model, &r, "不再显"));
+            assert!(!edit.alternative(&model, &r, "不在线"));
+            assert_eq!(edit.alternative(&model, &r, "不再现"), pin != "不再现");
+            assert!(edit.alternative(&model, &r, "不再见"));
         }
         personal.remove(&personal.words(), code)?;
     }
@@ -79,25 +79,24 @@ fn deliberate_repeats_change_rank_but_context_and_pins_still_win() -> Result<()>
     let dir = tempdir()?;
     let personal = Personal::open(dir.path())?;
     let mut session = personal.session();
-    let code = "buzdxm";
+    let code = "jijm";
     for expected in [4, 2, 2, 1] {
         let result = session.compose(&model, code, "", false);
-        assert_eq!(result.rank("不在线"), Some(expected));
+        assert_eq!(result.rank("纪检"), Some(expected));
         if expected > 1 {
-            personal.record(code, "不在线");
+            personal.record(code, "纪检");
         }
     }
     assert_eq!(
         Session::default().compose(&model, code, "", false).text(0),
-        "不再现"
+        "基建"
     );
     for _ in 3..20 {
-        personal.record(code, "不在线");
+        personal.record(code, "纪检");
     }
-    assert_eq!(
-        session.compose(&model, code, "故障", false).text(0),
-        "不再现"
-    );
+    let contextual = session.compose(&model, code, "交通", false);
+    assert_eq!(contextual.text(0), "基建");
+    assert!(contextual.rank("纪检").is_some());
     personal.save(&personal.words(), None, code, "手动置顶")?;
     assert_eq!(
         personal.session().compose(&model, code, "", false).text(0),
@@ -105,12 +104,12 @@ fn deliberate_repeats_change_rank_but_context_and_pins_still_win() -> Result<()>
     );
     personal.remove(&personal.words(), code)?;
     drop(personal);
-    assert_eq!(counts(dir.path()), [("不在线".into(), 20)]);
+    assert_eq!(counts(dir.path()), [("纪检".into(), 20)]);
     let reopened = Personal::open(dir.path())?;
     assert!(reopened.words().entries.is_empty());
     assert_eq!(
         reopened.session().compose(&model, code, "", false).text(0),
-        "不在线"
+        "纪检"
     );
     Ok(())
 }

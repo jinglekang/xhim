@@ -5,7 +5,7 @@ import math
 import torch
 
 from dictionaries import LENGTHS, held_out, load_dictionary
-from paths import CHECKPOINTS, MODEL, REPORTS, ensure_directories
+from paths import CHECKPOINTS, PROCESSED, REPORTS, ensure_directories
 from train import DEVICE
 
 SEED = 316
@@ -87,7 +87,7 @@ def train():
     ensure_directories()
     torch.set_num_threads(4)
     torch.manual_seed(SEED)
-    cn = json.loads((MODEL / "lexicon.json").read_text(encoding="utf8"))["cn"]
+    cn = json.loads((PROCESSED / "lexicon.json").read_text(encoding="utf8"))["cn"]
     excluded = held_out()
     groups, vocab, digest = examples()
     counts = {n: len(words) for n, words in groups.items()}

@@ -43,7 +43,7 @@ cargo xhim package
 2. 将下例中的文件名换成实际安装包路径。先检查内容，再解包到系统目录。
 
    ```sh
-   package=release/xhim-0.1.2-fcitx5-x86_64.tar.gz
+   package=release/xhim-0.1.3-fcitx5-x86_64.tar.gz
    tar -tzf "$package"
    sudo tar --no-overwrite-dir -xzf "$package" -C /
    ```

@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use std::{env, path::Path, process::Command};
 
 fn check_data() -> Result<()> {
+    println!("部署模型合计 {} 字节", super::check_model(Path::new("."))?);
     let venv = if cfg!(windows) {
         ".venv/Scripts/python.exe"
     } else {

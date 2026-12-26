@@ -10,7 +10,8 @@ from pypinyin import pinyin, Style
 from pypinyin.constants import PHRASES_DICT
 from pypinyin.contrib.tone_convert import to_normal
 from flypy import encode,syllable
-from paths import MODEL, PROCESSED as DATA
+from technical import technical
+from paths import PROCESSED as DATA
 from prepare import document_split, mdn_documents
 
 def save(name,obj):
@@ -142,7 +143,8 @@ def main():
     out={k:[[w,round(math.log(65e6/max(n,0.01)),3)] for w,n in sorted(d.items(),key=lambda t:-t[1])]
          for k,d in lex.items()}
     obj={"cn":out,**english_lexicon(counts)}
-    save(MODEL/"lexicon.json",obj)
+    obj["technical"]=technical(obj["en"])
+    save(DATA/"lexicon.json",obj)
     print("word readings",sum(map(len,lex.values())),"english",len(obj["en"]),
           "with spelling alternatives",len(obj["variants"]))
     encode_sets()

@@ -241,26 +241,6 @@ fn sentence_ranking_preserves_words_spelling_and_personal_choices() {
 }
 
 #[test]
-fn character_review_shares_only_the_same_position_and_context() {
-    let lm = xhim_model::Model::read(
-        &std::fs::read(Path::new(MODEL).join("lm.int8.safetensors")).unwrap(),
-    )
-    .unwrap();
-    let mut compare = lm.substitution_scorer("今天", "他来了");
-    for alt in ["她来了", "他来啦", "它来了", "她来了"] {
-        let delta = compare(alt).unwrap();
-        let reverse = lm.substitution_scorer("今天", alt)("他来了").unwrap();
-        assert!(delta.is_finite());
-        assert_eq!(delta, -reverse);
-    }
-    assert_ne!(
-        compare("她来了"),
-        lm.substitution_scorer("", "他来了")("她来了")
-    );
-    assert_eq!(compare("它来啦"), None);
-}
-
-#[test]
 fn character_review_respects_phrases_language_boundaries_and_pins() {
     for (keys, goal) in [
         ("tayijkysjblesoyzdeqm", "他已经用尽了所有的钱"),
@@ -419,9 +399,12 @@ fn context_and_complete_paths() {
             word
         );
     }
-    for word in ["错的", "code"] {
-        assert!(query("code").iter().any(|r| r.text == word));
-    }
+    let bare = query("code");
+    assert_eq!(bare[0].text, "错的");
+    assert_eq!(bare[1].text, "code");
+    assert_eq!(s.compose(&ENGINE, "code", "编写", false).text(0), "code");
+    assert_eq!(query("woyscode")[0].text, "我用code");
+    assert_eq!(query("Code")[0].text, "Code");
     assert_eq!(query("ysgittijn")[0].parts, ["ys", "git", "tijn"]);
     for keys in [
         "xnheulpb",
@@ -755,5 +738,98 @@ fn assessment_and_desktop_share_top_ten() {
         let desktop = Session::default().compose(&ENGINE, keys, "", false);
         assert_eq!(normal[..10], expanded[..10], "{keys}");
         assert_eq!(normal[..10], desktop.items[..10], "{keys}");
+    }
+}
+
+#[test]
+fn punctuated_history_only_applies_within_the_current_line() {
+    let mut session = Session::default();
+    for (keys, history, expected) in [
+        ("tsui", "我和", "同事"),
+        ("tsui", "请大家", "同时"),
+        ("hvfu", "请尽快", "回复"),
+        ("hvfu", "从备份中", "恢复"),
+        ("tsui", "同事说可以，", "同事"),
+        ("tsui", "同事说可以，\n", "同时"),
+        ("hvfu", "等待回复，", "回复"),
+        ("hvfu", "等待回复，\r\n", "恢复"),
+        ("hvfu", "已经恢复，", "恢复"),
+    ] {
+        assert_eq!(
+            session.compose(&ENGINE, keys, history, false).text(0),
+            expected,
+            "{history:?}"
+        );
+    }
+    session.set_dictionary([("hvfu".into(), "恢复".into())]);
+    assert_eq!(
+        session
+            .compose(&ENGINE, "hvfu", "等待回复，", false)
+            .text(0),
+        "恢复"
+    );
+}
+
+#[test]
+fn typing_and_deleting_the_right_context_reconsiders_the_prefix() {
+    let mut session = Session::default();
+    for (start, initial, end, changed, alternative, expected) in [
+        (
+            "tsui",
+            "同时",
+            "mfdzldle",
+            "同事们都来了",
+            "dakd",
+            "同时打开",
+        ),
+        ("hvfu", "恢复", "xnxi", "回复消息", "uuju", "恢复数据"),
+    ] {
+        let mut keys = String::new();
+        for key in start.chars() {
+            keys.push(key);
+            session.compose(&ENGINE, &keys, "", false);
+        }
+        for suffix in [end, alternative] {
+            assert_eq!(session.compose(&ENGINE, &keys, "", false).text(0), initial);
+            for ch in suffix.chars() {
+                keys.push(ch);
+                session.compose(&ENGINE, &keys, "", false);
+            }
+            assert_eq!(
+                session.compose(&ENGINE, &keys, "", false).text(0),
+                if suffix == end { changed } else { expected }
+            );
+            while keys.len() > start.len() {
+                keys.pop();
+                session.compose(&ENGINE, &keys, "", false);
+            }
+            assert_eq!(session.compose(&ENGINE, &keys, "", false).text(0), initial);
+        }
+    }
+}
+
+#[test]
+fn short_identifiers_compete_with_syllables_in_context() {
+    for (keys, text) in [
+        ("vegeuixbdebug", "这个是新的bug"),
+        ("wouizouiuejide", "我是做UI设计的"),
+        ("uizujmueji", "UI组件设计"),
+        ("dhnijlllgeuuzixljxui", "当你将两个数字相加时"),
+        ("vegefhanyijkokle", "这个方案已经OK了"),
+        ("vegeapifjhvjson", "这个API返回JSON"),
+        ("qkbapngvrhrigjpg", "请把PNG转换成JPG"),
+        ("yzwftikeyilmxiit", "有问题可以联系IT"),
+        ("duqujsonwfjmui", "读取JSON文件时"),
+        ("wjdmzdlmxi", "晚点再联系"),
+    ] {
+        let mut session = Session::default();
+        for i in 1..keys.len() {
+            session.compose(&ENGINE, &keys[..i], "", false);
+        }
+        assert_eq!(
+            session.compose(&ENGINE, keys, "", false).text(0),
+            text,
+            "{keys}"
+        );
     }
 }

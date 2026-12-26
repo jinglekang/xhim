@@ -9,7 +9,7 @@ import pyarrow.parquet as pq
 
 from dictionaries import held_out
 from flypy import encode
-from paths import MODEL, PROCESSED, RAW, ROOT
+from paths import PROCESSED, RAW, ROOT
 from prepare import SPLIT
 
 CASES = ROOT / "tests/context.json"
@@ -19,7 +19,7 @@ HAN = re.compile("[一-鿿]{3,}")
 MIN_SUPPORT = 24
 
 
-def documents():
+def conversation_documents():
     with (RAW / "hundredcv-chat.jsonl").open(encoding="utf8") as lines:
         for line in lines:
             turns = json.loads(line)["dialog"]
@@ -30,6 +30,8 @@ def documents():
                               if m["role"] in ("user", "assistant")]
 
 
+def documents():
+    yield from conversation_documents()
     # Include existing training splits only, to retain technical and everyday
     # senses which are rare in the dialogue sources.
     for source in ("talk", "mdn"):
@@ -45,7 +47,7 @@ def is_dev(lines):
 
 
 def readings():
-    lex = json.loads((MODEL / "lexicon.json").read_text(encoding="utf8"))["cn"]
+    lex = json.loads((PROCESSED / "lexicon.json").read_text(encoding="utf8"))["cn"]
     codes = defaultdict(set)
     for k, entries in lex.items():
         if len(k) == 4:

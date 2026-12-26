@@ -204,23 +204,23 @@ fn quick_add_then_search_and_remove_only_the_matching_word() {
 #[test]
 fn analysis_can_show_learned_order_without_writing_its_own_experiments() {
     let (dir, mut app) = test_app();
-    let code = "buzdxm";
+    let code = "jijm";
     for _ in 0..3 {
-        app.store.personal.record(code, "不在线");
+        app.store.personal.record(code, "纪检");
     }
     app.keys = code.into();
     app.refresh(true);
-    assert_eq!(app.result.text(0), "不再现");
+    assert_eq!(app.result.text(0), "基建");
     app.use_personal = true;
     app.refresh(true);
-    assert_eq!(app.result.text(0), "不在线");
-    let index = app.result.rank("不再现").unwrap() - 1;
+    assert_eq!(app.result.text(0), "纪检");
+    let index = app.result.rank("基建").unwrap() - 1;
     app.insert(Some(index));
     drop(app);
     let reopened = Personal::open(dir.path()).unwrap();
     assert_eq!(
         reopened.session().compose(&ENGINE, code, "", false).text(0),
-        "不在线"
+        "纪检"
     );
     assert!(reopened.words().entries.is_empty());
 }

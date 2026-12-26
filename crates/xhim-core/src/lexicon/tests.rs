@@ -30,6 +30,12 @@ fn spelling_variants_and_hints_preserve_keys() {
 #[test]
 fn chinese_words_consume_two_keys_per_character() {
     assert!(!LEX.cn.is_empty());
-    let broken = r#"{"cn":{"ni":[["你好",1]]},"en":{},"variants":{},"pinned":[],"caseHints":{}}"#;
+    let broken = r#"{"cn":{"ni":[["你好",1]]},"en":{},"variants":{},"pinned":[],"caseHints":{},"technical":{"terms":{},"forms":{},"clues":{}}}"#;
     assert!(Lexicon::read(broken.as_bytes()).is_err());
+}
+
+#[test]
+fn rejects_truncated_dictionary() {
+    let bytes = std::fs::read("../../model/lexicon.json").unwrap();
+    assert!(Lexicon::read(&bytes[..bytes.len() / 2]).is_err());
 }

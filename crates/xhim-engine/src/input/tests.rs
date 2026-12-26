@@ -377,13 +377,9 @@ fn locking_an_english_choice_removes_only_its_internal_separator() {
     }
     assert_eq!(input.display.text, "co'de");
     input.apply(Key::Move(Direction::Home, false), &engine);
-    let i = input
-        .candidates
-        .items
-        .iter()
-        .position(|c| c.text == "code")
-        .unwrap();
-    input.apply(Key::Pick(i), &engine);
+    assert_eq!(input.choice_text(0), Some("错的"));
+    assert_eq!(input.choice_text(1), Some("code"));
+    input.apply(Key::Pick(1), &engine);
     assert_eq!(input.display.text, "code");
     for ch in "uurufa".chars() {
         input.apply(Key::Type(ch), &engine);
@@ -497,12 +493,13 @@ fn frequency_requires_an_exact_short_chinese_alternative() {
     let engine = shared_model();
     let eligible = |i: &Input, text: &str| i.edit.alternative(&engine, &i.candidates, text);
     let mut input = type_keys(&engine, "buzdxm");
-    assert!(eligible(&input, "不在线"));
-    for excluded in ["不再现", "不在线。", "不", "不在", "buzdxm", "错误词"] {
+    assert_eq!(input.candidates.text(0), "不在线");
+    assert!(eligible(&input, "不再现"));
+    for excluded in ["不在线", "不再现。", "不", "不在", "buzdxm", "错误词"] {
         assert!(!eligible(&input, excluded));
     }
     pick(&mut input, &engine, "不");
-    assert!(!eligible(&input, "不在线"));
+    assert!(!eligible(&input, "不再现"));
     // The same spelling can also have perfectly valid Chinese alternatives.
     for (code, text) in [
         ("aidamoxk", "AI大模型"),

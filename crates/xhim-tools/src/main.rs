@@ -1,4 +1,5 @@
 mod check;
+mod corpus;
 mod eval;
 mod features;
 mod metrics;
@@ -6,22 +7,52 @@ mod metrics;
 mod package;
 mod replay;
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use pico_args::Arguments;
 use std::{
     io::{self, BufRead, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 use xhim_core::{Engine, Mode, QueryOptions};
 
 const HELP: &str = "\
 cargo xhim query [按键] [上文] [--correct] [--lexicon | --no-rank]
+cargo xhim corpus
 cargo xhim features [按键样本.json] [输出特征.json]
 cargo xhim eval dev|test [--sweep]
 cargo xhim eval words|frequent|context|daily
 cargo xhim replay
 cargo xhim check [--dev | --strict]
 cargo xhim package  (Windows x64 MSI / Linux Fcitx 5)";
+
+const MODEL_FILES: [&str; 3] = ["lm.int8.safetensors", "lexicon.json", "rank.json"];
+
+fn check_model(root: &Path) -> Result<u64> {
+    let total = check_model_size(root)?;
+    Engine::load(root.join("model")).context("部署模型无法按原始格式加载")?;
+    Ok(total)
+}
+
+fn check_model_size(root: &Path) -> Result<u64> {
+    const LIMIT: u64 = 50_000_000;
+    let mut total = 0;
+    for name in MODEL_FILES {
+        let file = root.join("model").join(name);
+        let metadata = file
+            .metadata()
+            .with_context(|| format!("无法读取 {}", file.display()))?;
+        ensure!(
+            metadata.is_file() && metadata.len() > 0,
+            "模型文件无效 {name}"
+        );
+        ensure!(
+            metadata.len() < LIMIT - total,
+            "部署模型合计必须小于 {LIMIT} 字节"
+        );
+        total += metadata.len();
+    }
+    Ok(total)
+}
 
 fn main() -> Result<()> {
     let mut args = Arguments::from_env();
@@ -32,6 +63,10 @@ fn main() -> Result<()> {
     let command = args.subcommand()?;
     match command.as_deref() {
         Some("query") => query(args),
+        Some("corpus") => {
+            finish(args)?;
+            corpus::run()
+        }
         Some("features") => {
             let pairs = args
                 .opt_free_from_str::<PathBuf>()?

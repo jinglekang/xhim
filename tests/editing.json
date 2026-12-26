@@ -59,5 +59,35 @@
     "name": "回删恢复语气词",
     "steps": [{"keys":"uiuibaufme"},"backspace","backspace","backspace","backspace"],
     "expected": "试试吧"
+  },
+  {
+    "name": "同事接复数后缀",
+    "steps": [{"keys":"tsui"},{"keys":"mf"}],
+    "expected": "同事们"
+  },
+  {
+    "name": "同时打开",
+    "steps": [{"keys":"tsui"},{"keys":"dakd"}],
+    "expected": "同时打开"
+  },
+  {
+    "name": "回复消息",
+    "steps": [{"keys":"hvfu"},{"keys":"xnxi"}],
+    "expected": "回复消息"
+  },
+  {
+    "name": "恢复数据",
+    "steps": [{"keys":"hvfu"},{"keys":"uuju"}],
+    "expected": "恢复数据"
+  },
+  {
+    "name": "删去消息恢复原选",
+    "steps": [{"keys":"hvfu"},{"keys":"xnxi"},"backspace","backspace","backspace","backspace"],
+    "expected": "恢复"
+  },
+  {
+    "name": "删去后缀恢复原选",
+    "steps": [{"keys":"tsui"},{"keys":"mf"},"backspace","backspace"],
+    "expected": "同时"
   }
 ]

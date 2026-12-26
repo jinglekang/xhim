@@ -16,6 +16,7 @@ pub(crate) struct Lexicon {
     #[serde(rename = "caseHints")]
     pub hints: HashMap<String, HashMap<String, String>>,
     pub pinned: HashSet<String>,
+    pub technical: crate::language::Technical,
     #[serde(skip)]
     prefix: Index,
     #[serde(skip)]
@@ -40,6 +41,7 @@ pub(crate) struct Edge {
 impl Lexicon {
     pub fn read(data: &[u8]) -> Result<Self> {
         let mut lex: Self = serde_json::from_slice(data)?;
+        lex.technical.validate()?;
         for (k, v) in &lex.cn {
             ensure!(
                 k.is_ascii()
@@ -214,7 +216,15 @@ impl Lexicon {
         }
     }
 
-    pub fn edges(&self, raw: &str, k: &str, i: usize, partial: bool, correct: bool) -> Vec<Edge> {
+    pub fn edges(
+        &self,
+        raw: &str,
+        k: &str,
+        i: usize,
+        partial: bool,
+        correct: bool,
+        ranked: bool,
+    ) -> Vec<Edge> {
         let end = k.len();
         let mut out = Vec::new();
         let mut add = |to, word: &str, lex, kind, penalty, base| {
@@ -243,7 +253,17 @@ impl Lexicon {
         }
         for j in i + 1..=end.min(i + 24) {
             let s = &k[i..j];
-            let Some((word, freq)) = self.en.get(s) else {
+            let Some((word, freq)) = self.en.get(s).map(|(w, c)| (w, *c)).or_else(|| {
+                // Names observed only in source code need surrounding text:
+                // do not turn a complete short Chinese word into an identifier.
+                if !ranked || end - s.len() < 2 {
+                    return None;
+                }
+                self.technical
+                    .terms
+                    .get(s)
+                    .map(|(_, n, w)| (w, f64::from((*n).clamp(1, 130))))
+            }) else {
                 continue;
             };
             let original = &raw[i..j];

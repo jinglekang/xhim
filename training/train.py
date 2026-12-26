@@ -1,4 +1,4 @@
-"""Train a forward or reverse self-normalizing neural 5-gram from random weights."""
+"""Train a self-normalizing neural 5-gram from random weights."""
 import argparse
 import json
 import math
@@ -31,31 +31,24 @@ class NeuralLM(nn.Module):
         err = (nll+logits.gather(1,y[:,None])-LOGZ).square()
         return nll.mean(),err.mean()
 
-def save_checkpoint(model,meta,vocab,*,reverse=False):
+def save_checkpoint(model,meta,vocab):
     ensure_directories()
-    target=CHECKPOINTS/("reverse.pt" if reverse else "lm.pt")
-    report=REPORTS/("reverse.json" if reverse else "train.json")
+    target=CHECKPOINTS/"lm.pt"
+    report=REPORTS/"train.json"
     tmp=target.with_suffix(".pt.tmp")
-    torch.save({"state_dict":model.state_dict(),"vocab":vocab,"logz":LOGZ},tmp)
+    adapted = {t.lower() for stage in ("term_adaptation", "dictionary_adaptation")
+               for t in meta.get(stage, {}).get("terms", [])}
+    torch.save({"state_dict": model.state_dict(), "vocab": vocab, "logz": LOGZ,
+                "adapted": sorted(adapted)}, tmp)
     tmp.replace(target)
     report.write_text(json.dumps(meta,indent=2,ensure_ascii=False),encoding="utf8")
 
-def reverse_tokens(tokens):
-    # The four zeros separating clauses survive reversal. Keep the leading
-    # padding in front of the new first clause.
-    if len(tokens) < C or tokens[:C].any():
-        raise ValueError("Missing leading context padding")
-    return np.concatenate((tokens[:C], tokens[C:][::-1]))
-
-
-def corpus(names, reverse=False):
+def corpus(names):
     parts=[]
     idx=[]
     n=0
     for name,weight in names:
         arr=np.fromfile(DATA/(name+".bin"),dtype="<u2").astype(np.int32)
-        if reverse:
-            arr = reverse_tokens(arr)
         parts.append(arr)
         pos=np.flatnonzero(arr).astype(np.int32)+n
         idx.extend([pos]*weight)
@@ -66,12 +59,12 @@ def corpus(names, reverse=False):
 def train(args):
     torch.manual_seed(942)
     torch.set_num_threads(6)
-    model=NeuralLM(256 if args.reverse else D).to(DEVICE)
+    model=NeuralLM().to(DEVICE)
     nparam=sum(p.numel() for p in model.parameters())
     vocab=json.loads((DATA/"counts.json").read_text(encoding="utf8"))["vocab"]
     assert len(vocab)==V
-    tokens,indices=corpus([("talk",8),("mdn",3),("wiki",1),("extra",2)], args.reverse)
-    dev,valid=corpus([("dev",1)], args.reverse)
+    tokens,indices=corpus([("talk",8),("mdn",3),("wiki",1),("extra",2)])
+    dev,valid=corpus([("dev",1)])
     valid=valid[torch.randperm(len(valid),device=DEVICE)[:32768]]
     prev=torch.arange(-C,0,device=DEVICE)
     opt=torch.optim.AdamW(model.parameters(),lr=0.005,fused=DEVICE=="cuda",weight_decay=0.01)
@@ -111,11 +104,10 @@ def train(args):
             if not math.isfinite(meta["history"][-1]["dev_nll"]):
                 raise ValueError("Diverged")
         if step==1500 or step%3000==0 or step==args.steps:
-            save_checkpoint(model,meta,vocab,reverse=args.reverse)
+            save_checkpoint(model,meta,vocab)
 
 if __name__=="__main__":
     ap=argparse.ArgumentParser()
     ap.add_argument("--steps",type=int,default=10000)
     ap.add_argument("--batch",type=int,default=6144)
-    ap.add_argument("--reverse",action="store_true",help="Train the right-to-left candidate scorer")
     train(ap.parse_args())

@@ -1,4 +1,4 @@
-"""Make document-disjoint train/dev/test splits, then derive a vocabulary from train only."""
+"""Split documents, freeze token IDs and exclude held-out sentences from training."""
 import bz2
 import collections
 import hashlib
@@ -30,6 +30,10 @@ TECH = list(dict.fromkeys(TECH))
 def document_split(domain, key):
     bucket = int(hashlib.sha1((domain+key).encode()).hexdigest()[:8],16) % 100
     return "test" if bucket < 3 else "dev" if bucket < 5 else domain
+
+
+def sentence_key(text):
+    return "".join(text.split()).casefold()
 
 
 def mdn_documents():
@@ -122,51 +126,75 @@ def split():
         with (DATA/(name+".txt")).open(encoding="utf8") as f:
             for line in f:
                 if re.search("[a-zA-Z]",line):
-                    blocked.add(line.strip().replace(" ","").casefold())
+                    blocked.add(sentence_key(line))
     for group, rows in samples.items():
         rows[:] = [r for r in rows if r[0] not in extra and (group == "mix" or len(r[0]) <= 10)]
         rng.shuffle(rows)
-        rows[:] = [r for r in rows if r[0].casefold() not in blocked]
+        rows[:] = [r for r in rows if sentence_key(r[0]) not in blocked]
         del rows[500:]
     (DATA/"test.json").write_text(json.dumps(samples,ensure_ascii=False),encoding="utf8")
+    finalize_training(DATA, counts)
     print("characters", counts,"test", {k:len(s) for k,s in samples.items()},flush=True)
     return counts
 
-def vocabulary():
+def finalize_training(data, counts):
+    # Resolve case/space collisions on the training side after sampling so
+    # neither the held-out documents nor their deterministic order changes.
+    test = json.loads((data / "test.json").read_text(encoding="utf8"))
+    held = {sentence_key(row[0]) for rows in test.values() for row in rows}
+    with (data / "dev.txt").open(encoding="utf8") as f:
+        held.update(map(sentence_key, f))
     chars, latin, cases = collections.Counter(), collections.Counter(), collections.defaultdict(collections.Counter)
+    removed = collections.Counter()
     for name, weight in [("talk",7),("mdn",3),("wiki",1),("extra",2)]:
-        with (DATA/(name+".txt")).open(encoding="utf8") as f:
+        path = data / (name + ".txt")
+        tmp = path.with_suffix(".tmp")
+        with path.open(encoding="utf8") as f, tmp.open("w", encoding="utf8") as out:
             for line in f:
+                if sentence_key(line) in held:
+                    counts[name] -= len(line.rstrip("\n"))
+                    removed[line] += weight
+                else:
+                    out.write(line)
                 for t in TOKEN.findall(line):
                     if HAN.fullmatch(t):
                         chars[t] += weight
                     elif not t.isdigit() and len(t) <= 24:
                         latin[t.lower()] += weight
                         cases[t.lower()][t] += weight
+        tmp.replace(path)
+    # Keep IDs tied to the original training vocabulary. Only clean examples
+    # contribute to spelling frequencies, the lexicon and all model inputs.
     vocab = ["<s>","<unk>","<en>","<num>"]+[x for x,n in chars.most_common(6140)]
     vocab += [x for x,n in latin.most_common(2048)]
+    for line, weight in removed.items():
+        for t in TOKEN.findall(line):
+            if HAN.fullmatch(t):
+                chars[t] -= weight
+            elif not t.isdigit() and len(t) <= 24:
+                latin[t.lower()] -= weight
+                cases[t.lower()][t] -= weight
     # The neural vocabulary is case-insensitive. Keep the observed spellings
     # separately for the lexicon, without changing token IDs or the LM input.
-    out = {"vocab":vocab, "zh":chars.most_common(10000),
-           "en":[(x,n,cases[x].most_common(3)) for x,n in latin.most_common() if n>=2],
+    out = {"vocab":vocab, "zh":(+chars).most_common(10000),
+           "en":[(x,n,(+cases[x]).most_common(3)) for x,n in latin.most_common() if n>=2],
            "tech":TECH}
-    (DATA/"counts.json").write_text(json.dumps(out,ensure_ascii=False),encoding="utf8")
-    return vocab
+    (data/"counts.json").write_text(json.dumps(out,ensure_ascii=False),encoding="utf8")
 
 
-def tokenize():
-    vocab = vocabulary()
+def tokenize(data=DATA):
+    vocab = json.loads((data/"counts.json").read_text(encoding="utf8"))["vocab"]
     ids = {w:i for i,w in enumerate(vocab)}
     sizes = {}
     for name in ["dev","talk","mdn","extra","wiki"]:
         buf = bytearray()
-        with (DATA/(name+".txt")).open(encoding="utf8") as f:
+        with (data/(name+".txt")).open(encoding="utf8") as f:
             for line in f:
                 seq = [0,0,0,0]
                 for t in TOKEN.findall(line.lower()):
                     seq.append(ids.get(t, 1 if t >= "一" else 3 if t.isdigit() else 2))
                 buf.extend(np.asarray(seq,dtype="<u2").tobytes())
-        (DATA/(name+".bin")).write_bytes(buf)
+        (data/(name+".bin")).write_bytes(buf)
         sizes[name] = len(buf)//2
         print(name,sizes[name],flush=True)
     return sizes

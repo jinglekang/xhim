@@ -12,7 +12,7 @@ from pypinyin.contrib.tone_convert import to_normal
 
 from fetch import SOURCES, verify
 from flypy import encode, syllable
-from paths import MODEL, PROCESSED, RAW, REPORTS, ensure_directories
+from paths import PROCESSED, RAW, REPORTS, ensure_directories
 
 # Source-specific frequency floors by length, and the reference frequency for
 # an ordinary positive. A default weight in a specialist list is not a count.
@@ -236,7 +236,7 @@ def load_dictionary():
 def prepare():
     ensure_directories()
     digests = source_digests()
-    lex = json.loads((MODEL / "lexicon.json").read_text(encoding="utf8"))
+    lex = json.loads((PROCESSED / "lexicon.json").read_text(encoding="utf8"))
     vocab = set(json.loads((PROCESSED / "counts.json").read_text(encoding="utf8"))["vocab"])
     excluded = held_out()
     words, base, stats = fuse(lex["cn"], excluded)

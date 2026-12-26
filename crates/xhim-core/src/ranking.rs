@@ -23,17 +23,28 @@ impl Ranker {
     }
 
     pub fn rerank(&self, lm: &Model, raw: &str, context: &str, rows: &mut [Candidate]) {
-        self.rerank_chinese_paths(lm, raw, context, rows);
-        // Keep single words and short-code frequency learning independent
-        // of the sentence model.
-        if raw.len() > 8 {
-            rerank_sentence(lm, rows);
-            review_substitutions(lm, raw, context, rows);
-        }
-    }
-
-    fn rerank_chinese_paths(&self, lm: &Model, raw: &str, context: &str, rows: &mut [Candidate]) {
         if !raw.len().is_multiple_of(2) {
+            return;
+        }
+        // A bare English word and a common two-character dictionary word
+        // can be nearly tied. Consult word evidence whichever one led the
+        // linear ranking, but keep the other reading close for selection.
+        if raw.len() == 4
+            && context.is_empty()
+            && let Some(cost) = rows
+                .iter()
+                .find(|r| r.kind == "exact" && r.text == raw)
+                .map(|r| r.cost)
+            && let Some(han) = rows
+                .iter_mut()
+                .filter(|r| is_full_chinese(r, 4))
+                .min_by(|a, b| a.cost.total_cmp(&b.cost))
+            && han.kind == "exact"
+            && han.parts.len() == 1
+            && (han.cost - cost).abs() < 1.
+            && lm.word_score(raw, &han.text).is_some_and(|s| s >= 10.)
+        {
+            han.cost = (han.cost - 1.).max(cost - 1.);
             return;
         }
         let Some(first) = best_chinese(rows, raw.len()) else {
@@ -90,6 +101,40 @@ impl Ranker {
         }
     }
 
+    // A short clause ending in a learned particle is already ranked for a
+    // pause. Keep its closest same-prefix alternative available until the
+    // next key provides context for the provisional last syllable.
+    pub(super) fn keep_short_particle(&self, raw: &str, rows: &mut [Candidate]) -> bool {
+        if raw.len() != 6 {
+            return false;
+        }
+        let Some(first) = best_chinese(rows, raw.len()) else {
+            return false;
+        };
+        let Some((at, last)) = first.text.char_indices().next_back() else {
+            return false;
+        };
+        if !ends_in_single(first) || !self.endings.contains_key(&last) {
+            return false;
+        }
+        let prefix = &first.text[..at];
+        let cost = first.cost;
+        if let Some((i, _)) = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| {
+                is_full_chinese(r, raw.len())
+                    && r.cost < cost + 1.25
+                    && r.text != first.text
+                    && r.text.starts_with(prefix)
+            })
+            .min_by(|(_, a), (_, b)| a.cost.total_cmp(&b.cost))
+        {
+            rows[i].cost = rows[i].cost.min(cost + 0.5);
+        }
+        true
+    }
+
     fn score_boundary(&self, lm: &Model, raw: &str, rows: &mut [Candidate]) {
         let Some(first) = best_chinese(rows, raw.len()) else {
             return;
@@ -123,65 +168,20 @@ impl Ranker {
     }
 }
 
-// Only compare local Han substitutions. An English spelling change, a
-// different language boundary or several unrelated edits is a different path.
-fn local_alternative(first: &str, other: &str) -> bool {
-    if first.len() != other.len() {
-        return false;
-    }
-    let mut start = None;
-    for (i, (a, b)) in first.chars().zip(other.chars()).enumerate() {
-        if a == b {
-            continue;
-        }
-        if i == 0
-            || !('一'..='鿿').contains(&a)
-            || !('一'..='鿿').contains(&b)
-            || i - *start.get_or_insert(i) > 1
-        {
-            return false;
-        }
-    }
-    start.is_some()
-}
-
-// Only reconsider the first five results. A local substitution is meaningful
-// when both paths consume exactly the same Chinese syllables.
-fn review_substitutions(lm: &Model, raw: &str, context: &str, rows: &mut [Candidate]) {
-    const MAX_BONUS: f64 = 3.;
-    rows.sort_by(|a, b| a.cost.total_cmp(&b.cost));
-    let Some((first, rest)) = rows.split_first_mut() else {
-        return;
-    };
-    if first.kind != "exact"
-        || first.syllables.is_empty()
-        || first.syllables.len() + super::WORD.find_iter(&first.text).count() < 4
-    {
-        return;
-    }
-    let mut margin = lm.substitution_scorer(context, &first.text);
-    for row in rest.iter_mut().take(4) {
-        if row.cost >= first.cost + MAX_BONUS {
-            break;
-        }
-        if row.kind == "exact"
-            && row.syllables == first.syllables
-            && let Some(delta) = margin(&row.text)
-        {
-            let bonus = (0.5 * delta).clamp(0., MAX_BONUS);
-            if row.cost - bonus >= first.cost || !breaks_word(lm, raw, first, &row.text) {
-                row.cost -= bonus;
-            }
-        }
-    }
-}
-
 // The sentence model can prefer a frequent character inside a rare name
 // or technical term. Guard a confident three- or four-syllable reading
 // when the competing spelling has little support at the same position.
-fn breaks_word(lm: &Model, raw: &str, first: &Candidate, other: &str) -> bool {
+pub(super) fn breaks_word(lm: &Model, raw: &str, first: &Candidate, other: &Candidate) -> bool {
+    // A different Latin suffix must not bypass protection of an earlier
+    // word. Byte offsets remain comparable only while syllables align.
+    let shared = first
+        .syllables
+        .iter()
+        .zip(&other.syllables)
+        .take_while(|(a, b)| a == b)
+        .count();
     for n in [3, 4] {
-        for (i, span) in first.syllables.windows(n).enumerate() {
+        for (i, span) in first.syllables[..shared].windows(n).enumerate() {
             let start = span[0].start;
             let end = span[n - 1].end;
             if end - start != 2 * n {
@@ -190,7 +190,7 @@ fn breaks_word(lm: &Model, raw: &str, first: &Candidate, other: &str) -> bool {
             // Each previous Han character occupies three UTF-8 bytes for
             // two keys. Literal English and digits keep their byte length.
             let bytes = start + i..end + i + n;
-            if let (Some(word), Some(alt)) = (first.text.get(bytes.clone()), other.get(bytes))
+            if let (Some(word), Some(alt)) = (first.text.get(bytes.clone()), other.text.get(bytes))
                 && word != alt
                 && lm
                     .word_score(&raw[start..end], word)
@@ -202,39 +202,6 @@ fn breaks_word(lm: &Model, raw: &str, first: &Candidate, other: &str) -> bool {
         }
     }
     false
-}
-
-fn rerank_sentence(lm: &Model, rows: &mut [Candidate]) {
-    const MIN_TOKENS: usize = 5;
-    const WEIGHT: f64 = 0.75;
-    if rows.len() < 2 {
-        return;
-    }
-    rows.sort_by(|a, b| a.cost.total_cmp(&b.cost));
-    let (first, rest) = rows.split_first_mut().unwrap();
-    if first.kind != "exact"
-        || first.syllables.is_empty()
-        || first.syllables.len() + super::WORD.find_iter(&first.text).count() < MIN_TOKENS
-    {
-        return;
-    }
-    // Keep the first page conservative. Beyond it, require much stronger
-    // evidence from the right context before promoting a local correction.
-    let mut reference = None;
-    for (rank, row) in (2..=32).zip(rest) {
-        // A reverse score alone should not break an existing word into
-        // several fragments, even if each character is common.
-        if row.kind == "exact"
-            && row.parts.len() <= first.parts.len()
-            && row.syllables == first.syllables
-            && local_alternative(&first.text, &row.text)
-        {
-            let base = *reference.get_or_insert_with(|| lm.reverse_score(&first.text));
-            let gain = lm.reverse_score(&row.text) - base;
-            let margin = if rank <= 5 { 0. } else { 3. };
-            row.cost -= WEIGHT * (gain - margin).clamp(0., 5.);
-        }
-    }
 }
 
 fn ends_in_single(row: &Candidate) -> bool {
@@ -320,7 +287,7 @@ fn best_chinese(rows: &[Candidate], len: usize) -> Option<&Candidate> {
 // Both spans must be plausible. A strong first word cannot lend all of its
 // evidence to an arbitrary ending. Compare this split with the whole word
 // as alternatives, never summing their overlapping evidence.
-fn pair_evidence(lm: &Model, raw: &str, text: &str) -> Option<f64> {
+pub(super) fn pair_evidence(lm: &Model, raw: &str, text: &str) -> Option<f64> {
     let mut positions = text.char_indices().rev();
     let (mid, _) = positions.nth(1)?;
     let (start, _) = positions.nth(1)?;
@@ -434,27 +401,6 @@ fn rerank_homophones(lm: &Model, raw: &str, context: &str, rows: &mut [Candidate
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn sentence_alternatives_keep_the_prefix_and_english_spelling() {
-        assert!(local_alternative("连接以打开", "连接已打开"));
-        assert!(local_alternative(
-            "你这个本字那里买的",
-            "你这个本子哪里买的"
-        ));
-        assert!(local_alternative("通过API接收", "通过API接受"));
-        for (a, b) in [
-            ("他到了", "她到了"),
-            ("他买花了", "他买花了"),
-            ("用AI写代码", "用Ai写代码"),
-            ("他在这里", "他再这理"),
-            ("我来北京", "我莱背景"),
-            ("我用Git", "我用它"),
-            ("好呀", "好"),
-        ] {
-            assert!(!local_alternative(a, b), "{a} / {b}");
-        }
-    }
 
     #[test]
     fn ranking_file_requires_valid_coefficients_and_ending_scores() {

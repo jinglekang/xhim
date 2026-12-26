@@ -136,7 +136,28 @@ fn context_tail(prefix: &str, context: &str) -> String {
         .rev()
         .chain(context.chars().rev())
         .take(128)
-        .take_while(|&c| c.is_ascii_alphanumeric() || matches!(c, '一'..='鿿' | ' ' | '\t'))
+        .take_while(|&c| {
+            c.is_ascii_alphanumeric()
+                || matches!(
+                    c,
+                    '一'
+                        ..='鿿'
+                            | ' '
+                            | '\t'
+                            | ','
+                            | '，'
+                            | '。'
+                            | '.'
+                            | ';'
+                            | '；'
+                            | ':'
+                            | '：'
+                            | '!'
+                            | '！'
+                            | '?'
+                            | '？'
+                )
+        })
         .collect::<Vec<_>>()
         .into_iter()
         .rev()

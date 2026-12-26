@@ -1,7 +1,40 @@
-mod cloze;
+mod keys;
+mod phonetic;
+pub use keys::{Evidence, KeyModel};
+mod gru;
+mod review;
+pub use review::Reviewer;
+mod grammar;
 use anyhow::{Context, Result, ensure};
+pub use grammar::{Grammar, Prefix};
 use safetensors::{Dtype, SafeTensors};
 use std::collections::HashMap;
+
+pub struct Language {
+    pub phonetic: phonetic::Phonetic,
+    pub grammar: Grammar,
+    pub reviewer: Reviewer,
+    pub keys: KeyModel,
+}
+
+impl Language {
+    pub fn read(bytes: &[u8]) -> Result<Self> {
+        let tensors = SafeTensors::deserialize(bytes)?;
+        let (_, h) = SafeTensors::read_metadata(bytes)?;
+        let meta = h.metadata().as_ref().context("Missing language metadata")?;
+        let terms: Vec<String> =
+            serde_json::from_str(meta.get("english").context("Missing term dictionary")?)?;
+        let alphabet = meta
+            .get("characters")
+            .context("Missing homophone dictionary")?;
+        Ok(Self {
+            phonetic: phonetic::Phonetic::read(&tensors, alphabet.chars().count() + 1)?,
+            grammar: Grammar::read(&tensors, &terms)?,
+            reviewer: Reviewer::read(&tensors, alphabet)?,
+            keys: KeyModel::read(&tensors)?,
+        })
+    }
+}
 
 pub type State = [usize; 4];
 pub struct Model {
@@ -12,62 +45,8 @@ pub struct Model {
     output: Vec<f32>,
     bias: Vec<f32>,
     words: WordModel,
-    reverse: ReverseModel,
-    cloze: cloze::Cloze,
     homophones: HashMap<String, Vec<(String, usize)>>,
     homophone_weights: Vec<f32>,
-}
-
-// Only the final few alternatives need the reverse model. Keep its five
-// embedding tables quantized and read just the rows used by each sentence.
-struct ReverseModel {
-    dim: usize,
-    weights: Vec<u8>,
-    scales: Vec<f32>,
-    bias: Vec<f32>,
-}
-
-impl ReverseModel {
-    fn read(t: &SafeTensors, n: usize) -> Result<Self> {
-        let table = t.tensor("reverse.weight")?;
-        let dim = *table.shape().get(1).context("Missing reverse dimension")?;
-        ensure!(
-            (1..=4096).contains(&dim)
-                && table.dtype() == Dtype::I8
-                && table.shape() == [5 * n, dim],
-            "Invalid reverse weights"
-        );
-        let scales = floats(t, "reverse.scale", 5 * n)?;
-        ensure!(
-            scales.iter().all(|s| *s > 0. && *s <= 1.),
-            "Invalid reverse scale"
-        );
-        Ok(Self {
-            dim,
-            weights: table.data().to_vec(),
-            scales,
-            bias: floats(t, "reverse.bias", n)?,
-        })
-    }
-
-    fn logit(&self, state: State, id: usize) -> f64 {
-        let row = |pos: usize, token: usize| {
-            let i = pos * self.bias.len() + token;
-            let start = i * self.dim;
-            (&self.weights[start..start + self.dim], self.scales[i])
-        };
-        let [(a, sa), (b, sb), (c, sc), (d, sd)] = std::array::from_fn(|i| row(i, state[i]));
-        let (output, scale) = row(4, id);
-        let mut sum = 0.;
-        for j in 0..self.dim {
-            let h = a[j] as i8 as f32 * sa
-                + b[j] as i8 as f32 * sb
-                + c[j] as i8 as f32 * sc
-                + d[j] as i8 as f32 * sd;
-            sum += h.max(0.) * output[j] as i8 as f32;
-        }
-        f64::from(self.bias[id] + sum * scale)
-    }
 }
 
 // One embedding per (position, spelling, character). The training dictionary
@@ -195,7 +174,7 @@ impl Model {
                 .with_context(|| format!("Missing model field {k}"))
         };
         ensure!(
-            field("format")? == "xhim-neural-5gram-v5"
+            field("format")? == "xhim-neural-5gram-v8"
                 && field("quantization")? == "symmetric-int8-per-row",
             "Unsupported XHIM model"
         );
@@ -246,8 +225,6 @@ impl Model {
             input: matrix(&t, "context", 4 * n, dim)?,
             output: matrix(&t, "output", n, dim)?,
             bias: floats(&t, "output.bias", n)?,
-            reverse: ReverseModel::read(&t, n)?,
-            cloze: cloze::Cloze::read(&t, n)?,
             words: WordModel::read(&t, field("readings")?)?,
         })
     }
@@ -330,19 +307,6 @@ impl Model {
         state
     }
 
-    /// Larger is better. Compare only aligned, equal-length token sequences
-    /// so that the self-normalization constant cancels.
-    pub fn reverse_score(&self, text: &str) -> f64 {
-        let ids: Vec<_> = self.tokens(text).collect();
-        let mut state = [0; 4];
-        let mut score = 0.;
-        for id in ids.into_iter().rev() {
-            score += self.reverse.logit(state, id) - unknown_cost(id);
-            state.rotate_left(1);
-            state[3] = id;
-        }
-        score
-    }
     fn hidden(&self, state: State) -> Vec<f32> {
         let d = self.dim;
         let [a, b, c, e] = std::array::from_fn(|i| {

@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 use xhim_core::words::Personal;
-use xhim_ipc::{Connection, Endpoint, Key, Reply, Request};
+use xhim_ipc::{Connection, Endpoint, Key, Reply, Request, Status};
 
 struct Process(Child);
 impl Drop for Process {
@@ -25,11 +25,18 @@ fn launch(exe: &Path, endpoint: &Endpoint) -> Process {
             .unwrap(),
     );
     let deadline = Instant::now() + Duration::from_secs(10);
-    while endpoint.connect().is_err() {
+    // Windows allows a connection before the listener has accepted it and
+    // prepared the next pipe instance. Wait for a complete round trip.
+    let mut probe = loop {
+        if let Ok(pipe) = endpoint.connect() {
+            break pipe;
+        }
         assert_eq!(process.0.try_wait().unwrap(), None);
         assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(10));
-    }
+    };
+    probe.send(&Request::Status).unwrap();
+    probe.receive::<Status>(None).unwrap();
     process
 }
 
@@ -73,7 +80,7 @@ fn await_first(endpoint: &Endpoint, code: &str, expected: &str) {
 }
 
 fn select_alternative(endpoint: &Endpoint, index: usize, via_arrows: bool, acknowledge: bool) {
-    let mut pipe = type_keys(endpoint, "buzdxm");
+    let mut pipe = type_keys(endpoint, "jijm");
     let key = if via_arrows {
         for _ in 0..index {
             pipe.send(&Request::Key(Key::Step(true))).unwrap();
@@ -88,7 +95,7 @@ fn select_alternative(endpoint: &Endpoint, index: usize, via_arrows: bool, ackno
     let Reply::Commit { text, learn } = reply else {
         panic!("未返回整词")
     };
-    assert_eq!(text, "不在线");
+    assert_eq!(text, "纪检");
     assert!(learn);
     if acknowledge {
         pipe.send(&Request::Learn).unwrap();
@@ -97,23 +104,23 @@ fn select_alternative(endpoint: &Endpoint, index: usize, via_arrows: bool, ackno
 }
 
 fn check_frequency(endpoint: &Endpoint) {
-    assert_eq!(first(endpoint, "buzdxm"), "不再现");
+    assert_eq!(first(endpoint, "jijm"), "基建");
     for _ in 0..3 {
         select_alternative(endpoint, 3, false, false);
     }
-    let mut cancelled = type_keys(endpoint, "buzdxm");
+    let mut cancelled = type_keys(endpoint, "jijm");
     cancelled.send(&Request::Key(Key::Cancel)).unwrap();
     assert!(matches!(cancelled.receive(None).unwrap(), Reply::Cancel));
-    let mut literal = type_keys(endpoint, "buzdxm");
+    let mut literal = type_keys(endpoint, "jijm");
     literal.send(&Request::Key(Key::Literal)).unwrap();
     assert!(
-        matches!(literal.receive(None).unwrap(), Reply::Commit {text,learn:false} if text == "buzdxm")
+        matches!(literal.receive(None).unwrap(), Reply::Commit {text,learn:false} if text == "jijm")
     );
     select_alternative(endpoint, 3, true, true);
     select_alternative(endpoint, 1, false, true);
-    assert_eq!(first(endpoint, "buzdxm"), "不再现");
+    assert_eq!(first(endpoint, "jijm"), "基建");
     select_alternative(endpoint, 1, true, true);
-    assert_eq!(first(endpoint, "buzdxm"), "不在线");
+    assert_eq!(first(endpoint, "jijm"), "纪检");
 }
 
 struct Installation {
@@ -155,7 +162,12 @@ fn status(exe: &Path) -> String {
         .arg("--status")
         .output()
         .unwrap();
-    assert!(output.status.success());
+    assert!(
+        output.status.success(),
+        "status command exited with {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(output.stderr.is_empty());
     assert!(!caller.path().join("xhim").exists());
     String::from_utf8(output.stdout).unwrap()
@@ -218,7 +230,7 @@ fn setup_waits_for_a_blocked_final_frequency_write() {
     assert!(engine.0.wait().unwrap().success());
     let uses: i64 = db
         .query_row(
-            "SELECT uses FROM frequency WHERE code='buzdxm' AND word='不在线'",
+            "SELECT uses FROM frequency WHERE code='jijm' AND word='纪检'",
             [],
             |row| row.get(0),
         )
@@ -266,7 +278,7 @@ fn replace_engine_in_place_and_reconnect() {
     assert!(endpoint.connect().is_err());
     fs::copy(build, exe).unwrap();
     let _replacement = launch(exe, &endpoint);
-    assert_eq!(first(&endpoint, "buzdxm"), "不在线");
+    assert_eq!(first(&endpoint, "jijm"), "纪检");
     assert_eq!(first(&endpoint, "xkhe"), "行鹤");
     assert_eq!(first(&endpoint, "woysxkheuurufa"), "我用行鹤输入法");
     let words = personal.refresh().unwrap();

@@ -31,9 +31,15 @@ fn fingerprint() -> Result<String> {
     // Use the source compiled into this build. Normalize line endings across checkouts.
     for source in [
         include_str!("../../xhim-model/src/lib.rs"),
-        include_str!("../../xhim-model/src/cloze.rs"),
+        include_str!("../../xhim-model/src/phonetic.rs"),
+        include_str!("../../xhim-model/src/grammar.rs"),
+        include_str!("../../xhim-model/src/gru.rs"),
+        include_str!("../../xhim-model/src/keys.rs"),
+        include_str!("../../xhim-model/src/review.rs"),
         include_str!("../../xhim-core/src/lib.rs"),
         include_str!("../../xhim-core/src/lexicon.rs"),
+        include_str!("../../xhim-core/src/language.rs"),
+        include_str!("../../xhim-core/src/language/technical.rs"),
         include_str!("../../xhim-core/src/ranking.rs"),
         include_str!("../../xhim-core/src/frequency.rs"),
         include_str!("../../xhim-core/src/compose.rs"),
@@ -48,7 +54,8 @@ fn fingerprint() -> Result<String> {
         "model/rank.json",
     ] {
         hash.update(file);
-        hash.update(fs::read(file).with_context(|| file)?);
+        let mut input = fs::File::open(file).with_context(|| file)?;
+        std::io::copy(&mut input, &mut hash).with_context(|| file)?;
     }
     Ok(format!("{:x}", hash.finalize()))
 }

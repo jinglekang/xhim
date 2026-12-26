@@ -2,7 +2,9 @@
 mod compose;
 pub mod diagnostics;
 mod frequency;
+mod language;
 mod lexicon;
+use language::Analysis;
 mod ranking;
 pub mod words;
 use anyhow::{Context, Result, ensure};
@@ -26,6 +28,7 @@ pub struct Engine {
     lex: Lexicon,
     lm: Option<Model>,
     rank: Option<Ranker>,
+    language: Option<xhim_model::Language>,
     pub fingerprint: String,
 }
 
@@ -72,6 +75,8 @@ pub struct Candidate {
 
 #[derive(Clone)]
 struct Route {
+    search_cost: f64,
+    prefix: usize,
     row: Candidate,
     // Bit i closes a segment after key i. Only surviving routes need
     // allocated strings for their segments. A query has at most 64 keys.
@@ -84,7 +89,7 @@ struct Route {
 
 const BEAM: usize = 8;
 const SENTENCE_BEAM: usize = 32;
-const MAX_PREFIX_GAP: f64 = 6.;
+const MAX_PREFIX_GAP: f64 = 10.;
 // Comparable to the most frequent multi-character entries in the lexicon.
 const PERSONAL_WORD_COST: f64 = 6.;
 
@@ -142,10 +147,15 @@ impl Engine {
             hash.update(&data);
             Ok(data)
         };
+        let mut language = None;
         let lm = if mode == Mode::Dictionary {
             None
         } else {
-            Some(Model::read(&read("lm.int8.safetensors")?)?)
+            let data = read("lm.int8.safetensors")?;
+            if mode == Mode::Ranked {
+                language = Some(xhim_model::Language::read(&data)?);
+            }
+            Some(Model::read(&data)?)
         };
         let lex = Lexicon::read(&read("lexicon.json")?)?;
         let rank = if mode == Mode::Ranked {
@@ -161,6 +171,7 @@ impl Engine {
             lm,
             lex,
             rank,
+            language,
             fingerprint,
         })
     }
@@ -205,7 +216,7 @@ impl Engine {
     pub fn training_candidates(&self, keys: &str) -> Result<Vec<(String, Features)>> {
         let lm = self.lm.as_ref().context("训练排序器需要语言模型")?;
         ensure!(is_code(keys), "排序器样本必须为 1–64 个字母或数字");
-        let routes = self.search(keys, "", QueryOptions::default(), None);
+        let routes = self.search(keys, "", QueryOptions::default(), None, None);
         Ok(routes
             .into_iter()
             .filter(|p| p.row.kind == "exact")
@@ -221,7 +232,13 @@ impl Engine {
     pub fn in_shortlist(&self, keys: &str, goal: &str, options: QueryOptions) -> bool {
         is_code(keys)
             && self
-                .search(keys, "", options, None)
+                .search(
+                    keys,
+                    "",
+                    options,
+                    None,
+                    Analysis::new(keys, "", self.language.as_ref(), &self.lex.technical).as_ref(),
+                )
                 .iter()
                 .any(|p| p.row.text.eq_ignore_ascii_case(goal))
     }
@@ -248,7 +265,9 @@ impl Engine {
             if current.is_empty() {
                 continue;
             }
-            let mut edges = self.lex.edges(keys, &k, i, true, false);
+            let mut edges = self
+                .lex
+                .edges(keys, &k, i, true, false, self.language.is_some());
             if names {
                 self.lex.add_names(keys, &k, i, &mut edges);
             }
@@ -335,6 +354,27 @@ impl Engine {
         });
         if has_word {
             let floor = best.cost + 1.;
+            // Numbers occupy one grammar token per run. Resolve close Han
+            // readings without scoring product names or literal identifiers.
+            let numeric = |r: &Candidate| {
+                r.kind == "exact" && !r.text.bytes().any(|b| b.is_ascii_alphabetic())
+            };
+            if let Some(language) = &self.language
+                && raw.len() <= 64
+                && numeric(best)
+            {
+                let score = |s: &str| {
+                    let [wiki, docs, chat] = language.grammar.score(s, true);
+                    wiki.min(docs).min(chat)
+                };
+                let prior = score(&best.text);
+                for row in rows
+                    .iter_mut()
+                    .filter(|r| r.cost < floor + 1. && numeric(r))
+                {
+                    row.cost -= 0.25 * (prior - score(&row.text)).clamp(0., 8.);
+                }
+            }
             for row in rows.iter_mut().filter(|r| r.text == raw) {
                 row.cost = row.cost.max(floor);
             }
@@ -487,6 +527,7 @@ impl Engine {
         context: &str,
         options: QueryOptions,
         pins: Option<&BTreeMap<String, String>>,
+        analysis: Option<&Analysis>,
     ) -> Vec<Route> {
         let blend = if self.lm.is_some() { options.blend } else { 0. };
         let k = raw.to_ascii_lowercase();
@@ -502,11 +543,20 @@ impl Engine {
         // the normal beam for short queries and only widen near a close race.
         let names = self.allow_names(raw);
         let sentence = n >= 8 && self.rank.is_some();
-        let beam = if sentence { SENTENCE_BEAM } else { BEAM };
+        // Keep additional splits beyond the reading model's full-weight range.
+        let (beam, gap, pool) = if analysis.is_some() && n > 24 {
+            (40, 12., 64)
+        } else if sentence {
+            (SENTENCE_BEAM, MAX_PREFIX_GAP, 32)
+        } else {
+            (BEAM, MAX_PREFIX_GAP, 32)
+        };
         let mut grid = vec![vec![]; n + 1];
         let mut terms: Vec<Option<Route>> = vec![None; n + 1];
         let mut scorer = Scorer::default();
         grid[0].push(Route {
+            prefix: 0,
+            search_cost: 0.,
             ends: 0,
             chinese_ends: 0,
             state: self.lm.as_ref().map_or([0; 4], |lm| lm.start(context)),
@@ -520,6 +570,7 @@ impl Engine {
                 kind: "exact",
             },
         });
+        let mut prefixes = analysis.map(Analysis::prefixes).unwrap_or_default();
         for i in 0..n {
             if grid[i].is_empty() {
                 continue;
@@ -532,15 +583,30 @@ impl Engine {
             {
                 ranking::retain_prefix(lm, &raw[..i], &mut grid[i]);
             }
+            if let Some(a) = analysis {
+                a.prune(&mut grid[i], &mut prefixes);
+            }
             let mut prev = shortlist(std::mem::take(&mut grid[i]), beam, two_syllables && i == 2);
             if sentence && prev.len() > BEAM {
-                let ceiling = prev[0].row.cost + MAX_PREFIX_GAP;
+                let ceiling = prev[0].row.cost + gap;
                 prev.truncate(prev.partition_point(|p| p.row.cost <= ceiling).max(BEAM));
+            }
+            if analysis.is_some() {
+                for r in &mut prev {
+                    r.row.cost = r.search_cost;
+                }
             }
             let saved = terms[i]
                 .take()
                 .filter(|t| !prev.iter().any(|p| p.row.text == t.row.text));
-            let mut edges = self.lex.edges(raw, &k, i, options.partial, options.correct);
+            let mut edges = self.lex.edges(
+                raw,
+                &k,
+                i,
+                options.partial,
+                options.correct,
+                self.language.is_some(),
+            );
             if names {
                 self.lex.add_names(raw, &k, i, &mut edges);
             }
@@ -561,6 +627,11 @@ impl Engine {
                 }
             }
             for e in edges {
+                let boost = if e.kind == "en" && analysis.is_some() {
+                    0.65 * self.lex.technical.strength(&k[i..e.to])
+                } else {
+                    0.
+                };
                 let word = e.base.as_deref().unwrap_or(&e.word);
                 let keep = self.lm.is_some()
                     && e.kind == "en"
@@ -599,12 +670,14 @@ impl Engine {
                         "short" | "predict" | "correct" | "partial" => e.kind,
                         _ => p.row.kind,
                     };
-                    let cost = p.row.cost + blend * lm + (1. - blend) * e.lex + e.penalty;
+                    let cost = p.row.cost + blend * lm + (1. - blend) * e.lex + e.penalty - boost;
                     let end = 1 << (e.to - 1);
                     let mut text = String::with_capacity(p.row.text.len() + e.word.len());
                     text.push_str(&p.row.text);
                     text.push_str(&e.word);
                     let path = Route {
+                        prefix: p.prefix,
+                        search_cost: cost,
                         ends: p.ends | end,
                         chinese_ends: p.chinese_ends | if chinese { end } else { 0 },
                         row: Candidate {
@@ -625,7 +698,10 @@ impl Engine {
                 }
             }
         }
-        shortlist(grid.pop().unwrap(), options.limit.max(32), two_syllables)
+        if let Some(a) = analysis {
+            a.prune(&mut grid[n], &mut prefixes);
+        }
+        shortlist(grid.pop().unwrap(), options.limit.max(pool), two_syllables)
     }
 
     fn decode(
@@ -636,7 +712,10 @@ impl Engine {
         preferences: Option<&frequency::Preferences>,
         pins: Option<&BTreeMap<String, String>>,
     ) -> Vec<Candidate> {
-        let pool = self.search(raw, context, options, pins);
+        let window = context;
+        let context = language::clause(window);
+        let analysis = Analysis::new(raw, context, self.language.as_ref(), &self.lex.technical);
+        let pool = self.search(raw, context, options, pins, analysis.as_ref());
         let k = raw.to_ascii_lowercase();
         let ranked = self
             .rank
@@ -648,6 +727,9 @@ impl Engine {
         let mut offset = None;
         let mut rows = Vec::new();
         for mut r in pool {
+            if analysis.is_some() {
+                r.row.cost = r.search_cost;
+            }
             if r.row.is_exact()
                 && let Some((ranker, lm)) = letters
             {
@@ -694,6 +776,14 @@ impl Engine {
                 self.rank_numbers(raw, &mut rows);
             }
             ranker.score_mixed_ending(raw, &mut rows);
+            if let Some(a) = analysis
+                && !ranker.keep_short_particle(raw, &mut rows)
+            {
+                a.rerank(&mut rows, lm, &self.lex);
+            }
+        }
+        if let Some(language) = self.language.as_ref() {
+            language::continue_clause(language, raw, window, context, &mut rows);
         }
         if let Some(scores) = preferences.and_then(|p| p.frequencies.as_ref()) {
             scores.adjust(raw, &mut rows);

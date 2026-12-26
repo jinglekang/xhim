@@ -109,8 +109,13 @@ void test(Instance &instance) {
     ic.expect(nextPage);
 
     ic.type("buzdxm");
+    assert(ic.list()->candidate(0).text().toString() == "不在线");
     ic.click("不在线");
     ic.expect("不在线");
+    ic.type("jijm");
+    assert(ic.list()->candidate(3).text().toString() == "纪检");
+    ic.click("纪检");
+    ic.expect("纪检");
     ic.type("nihc");
     assert(ic.send(FcitxKey_Left, KeyState::Shift));
     ic.type("v");

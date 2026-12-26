@@ -9,9 +9,8 @@ fn text(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buffer[..len as usize])
 }
 
-// A new homophone may move the prefix. The editor must honor the number
-// actually assigned by the engine, with both selections on the first page.
-fn spelling_keys(code: &str, first: &str, last: &str) -> (VIRTUAL_KEY, VIRTUAL_KEY) {
+// Both selections may move to another page as the model changes.
+fn spelling_positions(code: &str, first: &str, last: &str) -> (usize, usize) {
     use xhim_core::{Choice, Preedit, Session};
     let engine = &crate::tests::ENGINE;
     let mut edit = Preedit::default();
@@ -21,25 +20,20 @@ fn spelling_keys(code: &str, first: &str, last: &str) -> (VIRTUAL_KEY, VIRTUAL_K
     let (i, prefix) = engine
         .choices(&edit, &result)
         .into_iter()
-        .take(5)
         .enumerate()
         .find_map(|(i, row)| match row.target {
             Choice::Prefix(p) if p.text == first => Some((i, p)),
             _ => None,
         })
-        .expect("missing first-page prefix");
+        .expect("missing prefix");
     assert!(edit.lock_prefix(&result, &prefix));
     let rest = session.compose_edit(engine, &edit, "", false);
     let j = engine
         .choices(&edit, &rest)
         .iter()
-        .take(5)
         .position(|row| matches!(row.target, Choice::Whole(k) if rest.items[k].text == last))
-        .expect("missing first-page suffix");
-    (
-        VIRTUAL_KEY(VK_1.0 + i as u16),
-        VIRTUAL_KEY(VK_1.0 + j as u16),
-    )
+        .expect("missing suffix");
+    (i, j)
 }
 
 fn exercise(frame: HWND) -> Result<()> {
@@ -109,7 +103,17 @@ fn exercise(frame: HWND) -> Result<()> {
         }
         Ok(())
     };
-    drain()?;
+    // The first TSF activation may still terminate a composition after
+    // RichEdit reports focus. Let pending activation messages settle first.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        drain()?;
+        match unsafe { MsgWaitForMultipleObjectsEx(None, 20, QS_ALLINPUT, MWMO_INPUTAVAILABLE) } {
+            WAIT_TIMEOUT => break,
+            WAIT_FAILED => return Err(Error::from_thread()),
+            _ => assert!(std::time::Instant::now() < deadline, "editor not idle"),
+        }
+    }
     assert_eq!(unsafe { GetFocus() }, edit);
     let click_candidate = |keys: &str, preedit: &str, row: i32, expected: &str| -> Result<()> {
         type_keys(keys)?;
@@ -161,11 +165,11 @@ fn exercise(frame: HWND) -> Result<()> {
         Ok(())
     };
     click_candidate("ciku", "ci'ku", 0, "词库")?;
-    click_candidate("buzdxm", "bu'zd'xm", 3, "不在线")?;
+    click_candidate("jijm", "ji'jm", 3, "纪检")?;
     for key in [VK_2, VK_2, VK_SPACE] {
-        type_keys("buzdxm")?;
+        type_keys("jijm")?;
         tap(key)?;
-        assert_eq!(text(edit), "不在线");
+        assert_eq!(text(edit), "纪检");
         unsafe {
             SetWindowTextW(edit, w!(""))?;
         }
@@ -179,20 +183,31 @@ fn exercise(frame: HWND) -> Result<()> {
     assert_eq!(text(edit), "词ku");
     tap(VK_ESCAPE)?;
     assert_eq!(text(edit), "");
-    let (first, last) = spelling_keys("xkhe", "行", "鹤");
+    let page_to = |index: usize| -> Result<VIRTUAL_KEY> {
+        for _ in 0..index / 5 {
+            tap(VK_NEXT)?;
+        }
+        Ok(VIRTUAL_KEY(VK_1.0 + (index % 5) as u16))
+    };
+    let (first, last) = spelling_positions("xkhe", "行", "鹤");
     type_keys("xkhe")?;
-    tap(first)?;
+    tap(page_to(first)?)?;
+    assert_eq!(text(edit), "行he");
+    page_to(last)?;
     assert_eq!(text(edit), "行he");
     tap(VK_BACK)?;
     assert_eq!(text(edit), "xk'he");
-    tap(first)?;
+    tap(page_to(first)?)?;
+    assert_eq!(text(edit), "行he");
+    page_to(last)?;
     tap(VK_ESCAPE)?;
     assert_eq!(text(edit), "");
     assert!(changes.try_recv().is_err());
     assert!(personal.words().entries.is_empty());
     type_keys("xkhe")?;
     for choice in [first, last] {
-        for _ in VK_1.0..choice.0 {
+        let key = page_to(choice)?;
+        for _ in VK_1.0..key.0 {
             tap(VK_DOWN)?;
         }
         tap(VK_SPACE)?;

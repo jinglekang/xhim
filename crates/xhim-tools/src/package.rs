@@ -60,6 +60,7 @@ pub fn run() -> Result<()> {
         target_directory: target,
         packages,
     } = serde_json::from_slice(&metadata.stdout)?;
+    super::check_model(&root)?;
     let version = packages
         .iter()
         .find(|p| p.name == "xhim-engine")
@@ -81,6 +82,47 @@ pub fn run() -> Result<()> {
     file.persist(&output)?;
     println!("{}", output.display());
     Ok(())
+}
+
+#[test]
+fn size_limit_includes_dictionary_and_ranker() {
+    let root = tempfile::tempdir().unwrap();
+    let model = root.path().join("model");
+    fs::create_dir(&model).unwrap();
+    fs::File::create(model.join("lm.int8.safetensors"))
+        .unwrap()
+        .set_len(49_999_989)
+        .unwrap();
+    fs::write(model.join("lexicon.json"), [1; 8]).unwrap();
+    assert!(super::check_model_size(root.path()).is_err());
+    let rank = model.join("rank.json");
+    fs::write(&rank, b"{}").unwrap();
+    assert_eq!(super::check_model_size(root.path()).unwrap(), 49_999_999);
+    fs::write(&rank, b"{}\n").unwrap();
+    assert!(super::check_model_size(root.path()).is_err());
+    fs::write(&rank, b"{}\n\n").unwrap();
+    assert!(super::check_model_size(root.path()).is_err());
+}
+
+#[test]
+fn deployment_rejects_compressed_data_under_raw_file_names() {
+    let root = tempfile::tempdir().unwrap();
+    let model = root.path().join("model");
+    fs::create_dir(&model).unwrap();
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../model");
+    for name in super::MODEL_FILES {
+        fs::copy(source.join(name), model.join(name)).unwrap();
+    }
+    super::check_model(root.path()).unwrap();
+    // A zlib stream encoding a valid ranker with ten zero weights and no endings.
+    let compressed = b"x\x9c\xabV*O\xcdL\xcf()V\xb2\x8a6\xd0\xc1\x80\xb1:J\xa9y)\
+                      \x99y\xe9@\xf9\xea\xdaZ\x00-\x93\r ";
+    for name in super::MODEL_FILES {
+        let file = model.join(name);
+        fs::write(&file, compressed).unwrap();
+        assert!(super::check_model(root.path()).is_err(), "{name}");
+        fs::copy(source.join(name), file).unwrap();
+    }
 }
 
 #[cfg(windows)]

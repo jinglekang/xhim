@@ -4,24 +4,72 @@ import re
 import sys
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"training"))
-from paths import MODEL, PROCESSED
+from paths import PROCESSED
 from dictionaries import (ANNOTATIONS, BASE, MIXED, PROFILES, entries, load_dictionary,
                           frequent_words, held_out, merge, sample_domains)
 from contexts import CASES, EVAL, TRAIN, MIN_SUPPORT, readings
 from flypy import encode,syllable
 from adapt_terms import dictionary_examples, examples
-from prepare import document_split
+from prepare import document_split, finalize_training, sentence_key, tokenize
 from rank import ending_scores
-from train import reverse_tokens
-from train_cloze import competitors
+from export import deployment_rows, select_rows
+from technical import useful_clue
+from train_grams import mark, associations, conversation_phrases, linked, ROW
 
 
-def check_reverse_context():
-    # English tokens are reversed as units, with no context leaking across clauses.
-    sample = np.array([0]*4 + [8, 2, 9] + [0]*4 + [11, 15], dtype=np.int32)
-    result = reverse_tokens(sample)
-    assert result.tolist() == [0]*4 + [15, 11] + [0]*4 + [9, 2, 8]
-    assert result.dtype == sample.dtype
+def check_spelling_clues():
+    from collections import Counter
+
+    forms = {"api": [("API", 95, 0), ("api", 5, 4)]}
+    assert not useful_clue("api:0用", Counter(API=18), forms)
+    assert not useful_clue("api:0用", Counter(api=2), forms)
+    assert useful_clue("api:0用", Counter(api=3), forms)
+    assert useful_clue("api:0用", Counter(api=5, API=2), forms)
+    assert not useful_clue("@0用", Counter(A=3), forms)
+    assert useful_clue("@0用", Counter(A=7, a=3), forms)
+
+
+def check_associations():
+    def key(word):
+        return int.from_bytes(word.encode("utf-16-be"), "big")
+
+    table = np.zeros(19, dtype=np.uint8)
+    mark(table, np.array([key("语气词"), key("联合开发")], dtype=np.uint64))
+    assert table.tolist() == [4, 2, 32, 1, 0, 3, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 0, 0]
+
+    # The two windows have equal counts. Only the one with uncommon
+    # neighbors is more likely than the overlapping pairs predict.
+    pairs = {"甲乙": 20, "乙丙": 20, "丁乙": 200, "乙戊": 200}
+    triples = {"甲乙丙": 5, "丁乙戊": 5}
+    levels = [np.array(sorted((key(k), v) for k, v in data.items()), dtype=ROW)
+              for data in (pairs, triples)]
+    roots = np.zeros(65536, dtype=np.uint32)
+    roots[ord("乙")] = 1000
+    selected = associations(levels, roots, 3)
+    assert selected.tolist() == [key("甲乙丙")]
+    quads = np.array([key(w) for w in ("甲乙丙丁", "丁甲乙丙", "丁乙戊己")], dtype=np.uint64)
+    assert linked(quads, selected).tolist() == [True, True, False]
+    assert not linked(quads, selected[:0]).any()
+
+    triples = {"甲乙丙": 10, "乙丙丁": 12, "丙丁戊": 500}
+    quads = {"甲乙丙丁": 5, "乙丙丁戊": 5}
+    contexts, phrases = [np.array(sorted((key(k), v) for k, v in data.items()), dtype=ROW)
+                         for data in (triples, quads)]
+    selected = phrases[conversation_phrases(contexts, phrases)]
+    assert selected["key"].tolist() == [key("甲乙丙丁")]
+
+
+def check_deployment_rows():
+    vocab = ["<s>", "<unk>", "<en>", "<num>", "一", "two", "三", "ai"]
+    ids, words = deployment_rows(vocab, ["aa一", "bb四", "cc三"], [])
+    assert [vocab[i] for i in ids] == vocab[:5] + ["三", "two", "ai"]
+    assert words == [0, 2]
+    vocab += [f"term{i}" for i in range(400)] + ["nginx", "unused"]
+    ids, _ = deployment_rows(vocab, [], ["nginx"])
+    assert ids[-1] == len(vocab) - 2 and len(vocab) - 1 not in ids
+    blocks = np.arange(4*3*2).reshape(4, 3, 2)
+    actual = select_rows(blocks.reshape(-1, 2), 3, [2, 0])
+    assert np.array_equal(actual.reshape(4, 2, 2), blocks[:, [2, 0]])
 
 
 def check_endings():
@@ -37,22 +85,12 @@ def check_endings():
     assert not {"把", "试", "呀", "哦", "X"} & scores.keys()
 
 
-def check_cloze():
-    vocab = ["<s>", "行", "形", "航", "人"]
-    readings = {"xk": [["行", 3], ["形", 2], ["型", 1]],
-                "hh": [["行", 3], ["航", 1]], "rf": [["人", 2]],
-                "hhrf": [["行人", 4]]}
-    groups = competitors(vocab, readings)
-    # Union both readings for 行. Do not transitively merge 形 with 航.
-    assert groups.tolist() == [[0, 0, 0], [1, 2, 3], [2, 1, 0], [3, 1, 0], [0, 0, 0]]
-
-
 def check_daily():
     cases = json.loads(Path(__file__).with_name("daily.json").read_text(encoding="utf8"))
     assert {k: len(rows) for k, rows in cases.items()} == {
         "chat": 40, "office": 40, "online": 40, "punctuation": 30, "typo": 60,
         "mixChat": 20, "mixOffice": 20, "mixCode": 20, "mixMany": 20, "mixDigits": 20,
-        "literal": 20, "mixGuard": 20, "mixBoundary": 20, "collision": 20}
+        "literal": 20, "mixGuard": 20, "mixBoundary": 20, "collision": 20, "continuation": 20}
     seen = set()
     codes = set()
     punctuation = {"，": ",", "。": ".", "\n": "\n"}
@@ -71,8 +109,9 @@ def check_daily():
 
 
 check_endings()
-check_reverse_context()
-check_cloze()
+check_deployment_rows()
+check_spelling_clues()
+check_associations()
 check_daily()
 
 for py,key in {"a":"aa","ang":"ah","an":"an","er":"er","eng":"eg","ai":"ai","e":"ee","xiao":"xn",
@@ -85,6 +124,37 @@ assert encode("用Git提交")=="ysgittijn"
 assert encode("AI大模型")=="aidamoxk"
 assert encode("银行")=="ybhh"
 assert encode("重庆")=="isqk"
+def check_training_collisions():
+    from tempfile import TemporaryDirectory
+
+    with TemporaryDirectory() as folder:
+        data = Path(folder)
+        lines = {"talk": ["用Git提交", "用Git提交"], "extra": ["去上班"] * 9,
+                 "mdn": ["用 GIT 提交", "学习Git"], "wiki": ["去 上班", "学会骑车"]}
+        counts = {name: sum(map(len, rows)) for name, rows in lines.items()}
+        for name, rows in lines.items():
+            (data / f"{name}.txt").write_text("\n".join(rows) + "\n", encoding="utf8")
+        dev = "用\tgit提交\n"
+        test = json.dumps({"talk": [["去上班", "talk", "fixture"]]})
+        (data / "dev.txt").write_text(dev, encoding="utf8")
+        (data / "test.json").write_text(test, encoding="utf8")
+        finalize_training(data, counts)
+        assert (data / "dev.txt").read_text(encoding="utf8") == dev
+        assert (data / "test.json").read_text(encoding="utf8") == test
+        assert counts == {"talk": 0, "extra": 0, "mdn": 5, "wiki": 4}
+        info = json.loads((data / "counts.json").read_text(encoding="utf8"))
+        # The excluded sentences would otherwise change every retained token ID.
+        assert info["vocab"][4:] == list("去上班用提交学习会骑车") + ["git"]
+        assert dict(info["zh"]) == {"学": 4, "习": 3, "会": 1, "骑": 1, "车": 1}
+        assert info["en"] == [["git", 3, [["Git", 3]]]]
+        sizes = tokenize(data)
+        assert sizes["talk"] == sizes["extra"] == 0
+        assert np.fromfile(data / "mdn.bin", dtype="<u2").tolist() == [0, 0, 0, 0, 10, 11, 15]
+
+
+check_training_collisions()
+
+
 def check_split(split,groups,n):
     rows=json.loads((PROCESSED/(split+"_keys.json")).read_text(encoding="utf8"))
     assert set(rows)==set(groups),split
@@ -95,18 +165,22 @@ def check_split(split,groups,n):
 
 dev=check_split("dev",["chinese","mix"],400)
 rows=check_split("test",["talk","mix","mdn","wiki"],500)
-test={text.casefold() for group in rows.values() for keys,text in group}
+test={sentence_key(text) for group in rows.values() for keys,text in group}
 assert len(test)==2000
-assert test.isdisjoint(t.casefold() for group in dev.values() for _,t in group)
+with (PROCESSED / "dev.txt").open(encoding="utf8") as f:
+    validation = set(map(sentence_key, f))
+assert all(sentence_key(t) in validation for group in dev.values() for _,t in group)
+assert test.isdisjoint(validation)
 documents=json.loads((PROCESSED/"test.json").read_text(encoding="utf8"))
 assert set(documents)==set(rows)
 for group,samples in documents.items():
     assert [s[0] for s in samples]==[t for _,t in rows[group]]
     assert all(document_split(domain,key)=="test" for _,domain,key in samples),group
-assert not any(s.casefold() in test for s in examples()),"term adaptation"
-for split in "talk extra mdn wiki dev".split():
+held = test | validation
+assert not any(sentence_key(s) in held for s in examples()),"term adaptation"
+for split in "talk extra mdn wiki".split():
     with (PROCESSED/(split+".txt")).open(encoding="utf8") as f:
-        assert not any(line.strip().replace(" ","").casefold() in test for line in f),split
+        assert not any(sentence_key(line) in held for line in f),split
 print("Layout and case-insensitive held-out checks passed")
 
 def check_words():
@@ -125,7 +199,7 @@ def check_words():
     assert all(report["stats"][name] > 0 for name in ANNOTATIONS)
     assert report["stats"]["merged"] > 0 and report["stats"]["multiple_readings"] > 0
     words, mixed = data["words"], data["mixed"]
-    lex = json.loads((MODEL / "lexicon.json").read_text(encoding="utf8"))
+    lex = json.loads((PROCESSED / "lexicon.json").read_text(encoding="utf8"))
     cn = lex["cn"]
     valid = {k + w for k, rows in cn.items() if len(k) == 2 for w, _ in rows}
     pairs = set()

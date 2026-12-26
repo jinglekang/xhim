@@ -6,7 +6,7 @@
 |---|---|---|
 |普通话例句|cmn_sentences，按句子 ID 切分样本，基线快照为 2026-12-19|[Tatoeba 贡献者](https://tatoeba.org/en/downloads) · [CC BY 2.0 FR](https://creativecommons.org/licenses/by/2.0/fr/)|
 |MDN 文档|translated-content 的 files/zh-cn 目录下的 index.md。正文清洗后用于训练，另从训练集原文（含代码和标记）统计英文标识符|[MDN 贡献者及修订记录](https://github.com/mdn/translated-content/tree/58184de02739b4908bb027ec8abab48a45b17dbf/files/zh-cn) · [正文 CC BY-SA 2.5](https://github.com/mdn/translated-content/blob/58184de02739b4908bb027ec8abab48a45b17dbf/LICENSE.md)|
-|中文维基百科|20231101.zh 的 train-00001-of-00006，取每篇开头至多 1,600 字，训练部分约 4,200 万字符|[维基百科贡献者](https://zh.wikipedia.org/) · [Wikimedia 数据卡与许可说明](https://huggingface.co/datasets/wikimedia/wikipedia) · [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) / GFDL|
+|中文维基百科|20231101.zh 的 6 个分片。基础训练取第 2 个分片每篇前 1,600 字，补充训练取全部分片每篇前 6,000 字，按相同条目 ID 划分|[维基百科贡献者](https://zh.wikipedia.org/) · [Wikimedia 数据卡与许可说明](https://huggingface.co/datasets/wikimedia/wikipedia) · [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) / GFDL|
 |中文对话|[HundredCV-Chat](https://huggingface.co/datasets/Jax-dan/HundredCV-Chat/tree/cece0fa1b87a8c3fdb08a7c45852863fea7ddfab) 的 `synthesized_.jsonl`，只取合成对话正文，去掉角色前缀|Jax-dan · [数据集标注 Apache-2.0](https://huggingface.co/datasets/Jax-dan/HundredCV-Chat)|
 |邮件、消息和改写文本|[SmallTalks](https://huggingface.co/datasets/SmallDoge/SmallTalks/tree/86714624fdc6d17685003031124eec1ab04f382f/smol-rewrite-zh) 的 `smol-rewrite-zh` 训练分片，取用户输入和回复中的中文片段|SmallDoge · [数据集标注 Apache-2.0](https://huggingface.co/datasets/SmallDoge/SmallTalks)|
 |词频和词条|jieba 0.42.1 的 dict.txt 中的中文词条，筛选长度和频率，转为双拼索引|[fxsjy/jieba](https://github.com/fxsjy/jieba) · MIT，许可文本见 model/jieba-LICENSE.txt|
