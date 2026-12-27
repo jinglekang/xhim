@@ -97,7 +97,8 @@ pub(super) fn package(root: &Path, target: &Path, version: &str, build: &Path) -
     Ok(archive)
 }
 
-// Load the staged plugin with a native editor on an isolated Fcitx event loop.
+// Load the staged plugin with an instrumented test InputContext on an isolated
+// Fcitx event loop. Real toolkit/protocol validation is documented separately.
 // The test module, profile and personal database all stay outside the archive.
 fn verify(build: &Path, src: &Path, addons: &Path, data: &Path, prefix: &Path) -> Result<()> {
     let home = build.join("home");

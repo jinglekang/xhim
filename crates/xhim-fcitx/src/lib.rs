@@ -61,6 +61,7 @@ struct View {
     count: usize,
     page_size: usize,
     highlighted: usize,
+    // Display UTF-8 byte offsets, never TSF UTF-16 or original key positions.
     start: usize,
     end: usize,
     cursor: usize,

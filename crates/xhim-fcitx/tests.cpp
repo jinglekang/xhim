@@ -1,5 +1,6 @@
 // Loaded only in an isolated fcitx5 process during Linux packaging.
 #include <fcitx-utils/event.h>
+#include <fcitx-utils/utf8.h>
 #include <fcitx/addonfactory.h>
 #include <fcitx/addonmanager.h>
 #include <fcitx/candidatelist.h>
@@ -28,10 +29,26 @@ public:
     ~Editor() override { destroy(); }
     const char *frontend() const override { return "xhim-test"; }
     std::string committed;
+    Text reportedPreedit;
     void commitStringImpl(const std::string &text) override { committed += text; }
-    void deleteSurroundingTextImpl(int, unsigned int) override {}
-    void forwardKeyImpl(const ForwardKeyEvent &) override {}
-    void updatePreeditImpl() override {}
+    void deleteSurroundingTextImpl(int, unsigned int) override {
+        assert(false && "unexpected surrounding text deletion");
+    }
+    void forwardKeyImpl(const ForwardKeyEvent &) override {
+        assert(false && "unexpected forwarded key");
+    }
+    void updatePreeditImpl() override {
+        reportedPreedit = inputPanel().clientPreedit();
+        const auto text = reportedPreedit.toString();
+        const auto cursor = reportedPreedit.cursor();
+        assert(utf8::validate(text));
+        assert(cursor == -1 ||
+               (cursor >= 0 && static_cast<size_t>(cursor) <= text.size() &&
+                utf8::validate(text.substr(0, cursor))));
+        for (size_t i = 0; i < reportedPreedit.size(); ++i) {
+            assert(utf8::validate(reportedPreedit.stringAt(i)));
+        }
+    }
 
     bool send(KeySym sym, KeyStates states = KeyStates(), bool release = false) {
         KeyEvent event(this, Key(sym, states), release);
@@ -43,7 +60,7 @@ public:
         }
     }
     auto list() { return inputPanel().candidateList(); }
-    auto preedit() { return inputPanel().clientPreedit().toString(); }
+    auto preedit() { return reportedPreedit.toString(); }
     void expect(const std::string &text,
                 std::source_location where = std::source_location::current()) {
         if (committed != text || list() || !preedit().empty() ||

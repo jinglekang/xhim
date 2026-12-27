@@ -39,6 +39,7 @@ struct Bytes {
 struct View {
     Bytes preedit, commit;
     const Bytes *choices;
+    // start/end/cursor are UTF-8 byte offsets in preedit, not raw key indices.
     size_t count, pageSize, highlighted, start, end, cursor;
     bool digits;
 };
@@ -74,6 +75,8 @@ std::string preceding(InputContext &ic) {
         surrounding.text().empty()) {
         return {};
     }
+    // Fcitx normalizes surrounding indices to Unicode characters, even when
+    // the frontend protocol uses bytes (Wayland) or UTF-16 units (Qt).
     const auto end = std::min(surrounding.cursor(), surrounding.anchor());
     const auto start = end > 64 ? end - 64 : 0;
     if (!end) {
@@ -114,12 +117,35 @@ public:
         if (!instance.inputContextManager().registerProperty("xhim", &sessions_)) {
             return false;
         }
+        preedit_ = instance.watchEvent(
+            EventType::InputContextCapabilityAboutToChange, EventWatcherPhase::Default,
+            [this](Event &event) {
+                auto &change = static_cast<CapabilityAboutToChangeEvent &>(event);
+                auto &ic = *change.inputContext();
+                auto &panel = ic.inputPanel();
+                if (ic.propertyFor(&sessions_)->state &&
+                    change.oldFlags().test(CapabilityFlag::Preedit) &&
+                    !change.newFlags().test(CapabilityFlag::Preedit) &&
+                    !panel.clientPreedit().empty()) {
+                    // Clear the client while its old capability still permits it.
+                    panel.setPreedit(panel.clientPreedit());
+                    panel.setClientPreedit(Text());
+                    update(ic);
+                }
+            });
         privacy_ = instance.watchEvent(
             EventType::InputContextCapabilityChanged, EventWatcherPhase::Default,
             [this](Event &event) {
                 auto &ic = *static_cast<CapabilityChangedEvent &>(event).inputContext();
                 if (restricted(ic)) {
                     clear(ic);
+                } else if (ic.propertyFor(&sessions_)->state &&
+                           ic.capabilityFlags().test(CapabilityFlag::Preedit) &&
+                           !ic.inputPanel().preedit().empty()) {
+                    auto &panel = ic.inputPanel();
+                    panel.setClientPreedit(panel.preedit());
+                    panel.setPreedit(Text());
+                    update(ic);
                 }
             });
         return true;
@@ -264,6 +290,7 @@ private:
 
     ModelPtr model_;
     SimpleInputContextPropertyFactory<Session> sessions_;
+    std::unique_ptr<HandlerTableEntry<EventHandler>> preedit_;
     std::unique_ptr<HandlerTableEntry<EventHandler>> privacy_;
 };
 

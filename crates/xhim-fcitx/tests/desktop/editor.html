@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>XHIM DOM desktop probe</title>
+<style>
+body { font: 18px system-ui; max-width: 800px; margin: 24px auto; }
+textarea, [contenteditable], input { box-sizing: border-box; width: 100%; padding: 12px;
+  border: 1px solid #777; font: inherit; margin: 8px 0; }
+[contenteditable], textarea { min-height: 90px; }
+pre { white-space: pre-wrap; overflow: auto; max-height: 230px; font-size: 13px; }
+</style>
+<h1>行鹤：真实 DOM 输入探针</h1>
+<p>仅使用测试文字。观察预编辑光标、反向选区和候选窗位置。</p>
+<button id="seed">填入 Unicode 上下文，并把光标放在“后文”前</button>
+<textarea id="textarea" aria-label="textarea"></textarea>
+<div id="editable" contenteditable="true" role="textbox" aria-label="contenteditable"></div>
+<input type="password" placeholder="密码框：仅目测透传，不记录内容">
+<pre id="log"></pre>
+<script>
+const output = document.querySelector('#log');
+for (const element of [document.querySelector('#textarea'), document.querySelector('#editable')]) {
+  for (const type of ['compositionstart', 'compositionupdate', 'compositionend', 'beforeinput', 'input']) {
+    element.addEventListener(type, event => {
+      const selection = getSelection();
+      const data = { type, widget: element.id, data: event.data,
+        inputType: event.inputType, composing: event.isComposing,
+        text: element.value ?? element.textContent,
+        start_utf16: element.selectionStart ?? selection.anchorOffset,
+        end_utf16: element.selectionEnd ?? selection.focusOffset,
+        direction: element.selectionDirection };
+      const line = JSON.stringify(data);
+      console.log(line);
+      output.textContent = (output.textContent + line + '\n').slice(-20000);
+      output.scrollTop = output.scrollHeight;
+    });
+  }
+}
+document.querySelector('#seed').onclick = () => {
+  const field = document.querySelector('#textarea');
+  const prefix = '前文🙂𠮷e\u0301生成式';
+  field.value = prefix + '后文';
+  field.focus();
+  field.setSelectionRange(prefix.length, prefix.length);
+};
+</script>
+</html>

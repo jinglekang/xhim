@@ -4,6 +4,8 @@ use xhim_core::{
     words::Personal,
 };
 #[cfg(test)]
+mod display_tests;
+#[cfg(test)]
 mod tests;
 
 pub use xhim_ipc::{Direction, Key, PAGE};

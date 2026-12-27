@@ -31,6 +31,7 @@ pub struct Status {
 pub struct Preview {
     pub keys: String,
     pub text: String,
+    /// UTF-16 units in `text`, for TSF. Linux View uses UTF-8 bytes separately.
     pub selection: Range<usize>,
     pub reverse: bool,
     pub digits: bool,
