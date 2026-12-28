@@ -27,9 +27,10 @@ pkg-config --modversion Fcitx5Core
 fcitx5 --version
 ```
 
-按[训练指南](TRAINING.md)准备同一轮导出的 `model/lm.int8.safetensors`、`model/lexicon.json` 和 `model/rank.json`。在仓库根目录用普通用户运行打包命令。
+安装 curl 后，在仓库根目录用普通用户下载配套模型并打包。已有[自行训练的模型](TRAINING.md)时跳过下载。
 
 ```sh
+cargo xhim fetch-model
 cargo xhim package
 ```
 
@@ -42,10 +43,10 @@ cargo xhim package
 ## 安装和启用
 
 1. 确认当前桌面已使用 Fcitx 5。升级时先完成输入并退出正在运行的 Fcitx 5。
-2. 将下例中的文件名换成实际安装包路径。先检查内容，再解包到系统目录。
+2. [发布页](https://github.com/jinglekang/xhim/releases/latest)提供带 `ubuntu` 和 `arch` 标记的独立包。Ubuntu 24.04 和 26.04 共用 `ubuntu` 包。将下例中的路径换成对应发行版的安装包，检查内容后再解包到系统目录。
 
    ```sh
-   package=release/xhim-0.1.3-fcitx5-x86_64.tar.gz
+   package=xhim-0.1.3-fcitx5-ubuntu-x86_64.tar.gz
    tar -tzf "$package"
    sudo tar --no-overwrite-dir -xzf "$package" -C /
    ```

@@ -1,0 +1,107 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TARGET_DIR: target/codex
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    name: Build (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows
+            os: windows-2025
+          - platform: ubuntu
+            os: ubuntu-24.04
+          - platform: arch
+            os: ubuntu-24.04
+            image: archlinux:base-devel
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.image }}
+    timeout-minutes: 30
+    steps:
+      - name: Install Arch Linux dependencies
+        if: matrix.platform == 'arch'
+        run: pacman -Syu --needed --noconfirm git rust fcitx5
+
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check tag against Cargo version
+        shell: bash
+        run: |
+          package=$(cargo pkgid --locked -p xhim-engine)
+          version=${package##*#}
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match Cargo version v$version"
+            exit 1
+          fi
+
+      - name: Install Ubuntu dependencies
+        if: matrix.platform == 'ubuntu'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config fcitx5 libfcitx5core-dev
+
+      - name: Download and verify model
+        run: cargo xhim fetch-model
+
+      - name: Test engine and packaging tools
+        run: cargo test --locked --profile workbench -p xhim-core -p xhim-model -p xhim-tools -p xhim-fcitx
+
+      - name: Replay keystrokes
+        run: cargo xhim replay
+
+      - name: Build and verify package
+        run: cargo xhim package
+
+      - name: Upload package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.platform }}
+          path: release/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    name: Publish
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: Create checksums and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          windows="xhim-$version-windows-x64.msi"
+          linux="xhim-$version-fcitx5-x86_64.tar.gz"
+          ubuntu="xhim-$version-fcitx5-ubuntu-x86_64.tar.gz"
+          arch="xhim-$version-fcitx5-arch-x86_64.tar.gz"
+          mv "windows/$windows" "$windows"
+          mv "ubuntu/$linux" "$ubuntu"
+          mv "arch/$linux" "$arch"
+          sha256sum "$windows" "$ubuntu" "$arch" > SHA256SUMS
+          docs="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs"
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "XHIM $GITHUB_REF_NAME" \
+            --notes "All packages include the offline model. Installation guides for [Windows x64]($docs/WINDOWS.md) and [Fcitx 5 on Ubuntu 24.04, Ubuntu 26.04 and Arch Linux]($docs/FCITX.md)." \
+            "$windows" "$ubuntu" "$arch" SHA256SUMS

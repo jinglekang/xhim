@@ -23,6 +23,7 @@ cargo xhim eval dev|test [--sweep]
 cargo xhim eval words|frequent|context|daily
 cargo xhim replay
 cargo xhim check [--dev | --strict]
+cargo xhim fetch-model
 cargo xhim package  (Windows x64 MSI / Linux Fcitx 5)";
 
 const MODEL_FILES: [&str; 3] = ["lm.int8.safetensors", "lexicon.json", "rank.json"];
@@ -99,6 +100,11 @@ fn main() -> Result<()> {
             finish(args)?;
             replay::run()?;
             Ok(())
+        }
+        #[cfg(any(windows, target_os = "linux"))]
+        Some("fetch-model") => {
+            finish(args)?;
+            package::fetch_model()
         }
         Some("package") => {
             finish(args)?;

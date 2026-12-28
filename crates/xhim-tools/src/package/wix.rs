@@ -59,13 +59,7 @@ impl Tool {
             let url = format!(
                 "https://api.nuget.org/v3-flatcontainer/{id}/{VERSION}/{id}.{VERSION}.nupkg"
             );
-            execute(
-                system("curl.exe")?
-                    .args(["-q", "-fsSL", "--proto", "=https"])
-                    .args(["--connect-timeout", "15", "--max-time", "180", "-o"])
-                    .arg(&download)
-                    .arg(url),
-            )?;
+            super::download(&url, &download)?;
             let file = self.verify(&download)?;
             fs::rename(download, archive)?;
             file

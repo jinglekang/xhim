@@ -2,24 +2,18 @@
 
 行鹤（XHIM）是用 Rust 编写的离线输入法引擎，支持小鹤双拼和英文混打。输入 `woysaixpddma` 可以得到「我用AI写代码」。同一组按键 `ai`，接在「我」后面首选「爱」，接在「生成式」后面首选「AI」。
 
-Windows x64 可通过 [MSI 安装行鹤](docs/WINDOWS.md#安装)，Linux 可使用 [Fcitx 5 原生插件](docs/FCITX.md)。两端共用 Rust 输入引擎，支持分步选词和本地学习。
+从 [GitHub Releases](https://github.com/jinglekang/xhim/releases/latest) 下载 [Windows x64 安装包](docs/WINDOWS.md#安装)或 [Linux Fcitx 5 插件](docs/FCITX.md)。安装包已包含离线模型，两端共用 Rust 输入引擎，支持分步选词和本地学习。
 
 ## 快速开始
 
-安装 Rust 稳定版和 Cargo，Windows 使用 MSVC 工具链。仓库不包含模型权重和生成的词典。请将同一轮训练导出的三个文件放入 `model/`，或按[训练指南](docs/TRAINING.md)从零训练。
-
-```text
-model/
-├── lm.int8.safetensors
-├── lexicon.json
-└── rank.json
-```
-
-在仓库根目录查询候选，输出依次为名次、候选文字、按键切分和匹配方式。
+从源码运行需安装 Rust 稳定版、Cargo 和 curl，Windows 使用 MSVC 工具链。在仓库根目录获取配套模型并查询候选。
 
 ```powershell
+cargo xhim fetch-model
 cargo xhim query woysaixpddma
 ```
+
+`fetch-model` 按[模型清单](model/manifest.json)下载并校验权重、词典和排序器。已校验的文件可离线复用。若已有文件与清单不符，命令会停止并保留本地文件。使用[自行训练的模型](docs/TRAINING.md)时跳过下载。
 
 运行 `cargo xhim package` 可构建当前平台的安装包，产物位于 `release/`。构建依赖和使用方法见 [Windows MSI](docs/WINDOWS.md#从源码打包) 和 [Linux Fcitx 5](docs/FCITX.md#构建)。
 

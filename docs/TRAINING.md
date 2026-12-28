@@ -2,6 +2,13 @@
 
 在仓库根目录运行下列命令。只想运行输入法或测试解码器时，请看 [快速开始](../README.md)。
 
+## 发布已验收的模型
+
+1. 在本机运行 `cargo xhim check --strict`。通过后，按测试台显示的模型指纹创建独立的 GitHub 预发布版本，标签格式为 `model-<指纹>`。同一模型可以供多个程序版本使用。
+2. 上传同一轮导出的 `lm.int8.safetensors`、`lexicon.json`、`rank.json` 和 `model/` 中的许可文件，附上[训练材料与署名](SOURCES.md)。将模型标签和三个部署文件的 SHA-256 写入[模型清单](../model/manifest.json)。新模型使用新标签，保留旧附件供历史版本构建。
+3. 用干净的源码副本执行 `cargo xhim fetch-model` 和 `cargo xhim replay`。将清单与配套代码一起提交，权重、原始语料和中间产物留在 Git 之外。
+4. 发布输入法时，在已推送的提交上推送与工作区版本匹配的 `v<版本>` 标签。[发布工作流](../.github/workflows/release.yml)只在推送 `v*` 标签时运行。三个平台均验证通过后，工作流将 Windows MSI、Ubuntu 和 Arch Linux 的 Fcitx 5 安装包及 `SHA256SUMS` 上传到对应版本的 GitHub Release。
+
 ## 下载和复用语料
 
 [training/sources.json](../training/sources.json) 集中记录下载直链和 SHA-256 校验值。[下载脚本](../training/fetch.py) 直接读取这份清单。只下载语料需要 Python 3.11 或更高版本，以及 PATH 中的 curl。

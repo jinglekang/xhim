@@ -1,5 +1,6 @@
 #[cfg(target_os = "linux")]
 mod linux;
+mod model;
 #[cfg(windows)]
 mod version;
 #[cfg(windows)]
@@ -7,10 +8,13 @@ mod wix;
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-use std::{env, fs, io, path::PathBuf, process::Command};
+use std::{
+    env, fs, io,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
-#[cfg(windows)]
-use std::path::Path;
+pub use model::fetch_model;
 
 #[cfg(windows)]
 const TARGET: &str = "x86_64-pc-windows-msvc";
@@ -46,6 +50,19 @@ fn execute(command: &mut Command) -> Result<()> {
     Ok(())
 }
 
+fn download(url: &str, path: &Path) -> Result<()> {
+    #[cfg(windows)]
+    let mut curl = system("curl.exe")?;
+    #[cfg(target_os = "linux")]
+    let mut curl = Command::new("curl");
+    execute(
+        curl.args(["-q", "-fsSL", "--proto", "=https", "--retry", "3"])
+            .args(["--connect-timeout", "15", "--max-time", "180", "-o"])
+            .arg(path)
+            .arg(url),
+    )
+}
+
 pub fn run() -> Result<()> {
     let metadata = cargo()
         .args(["metadata", "--locked", "--no-deps", "--format-version", "1"])
@@ -60,6 +77,10 @@ pub fn run() -> Result<()> {
         target_directory: target,
         packages,
     } = serde_json::from_slice(&metadata.stdout)?;
+    // Cargo preserves forward slashes from CARGO_TARGET_DIR. Windows Installer
+    // requires native separators in both the MSI path and TARGETDIR.
+    #[cfg(windows)]
+    let target = std::path::absolute(target)?;
     super::check_model(&root)?;
     let version = packages
         .iter()
@@ -165,7 +186,7 @@ fn msi(root: &Path, target: &Path, version: &str, build: &Path) -> Result<PathBu
 
     let bin = target.join(TARGET).join("release");
     compile(target, &bin, version)?;
-    let name = format!("xhim-{version}-x64.msi");
+    let name = format!("xhim-{version}-windows-x64.msi");
     let msi = build.join(&name);
     let (wix, ui) = wix::prepare(target, build)?;
     let icon = root.join("resources/xhim.ico");

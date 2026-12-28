@@ -6,7 +6,7 @@
 
 ## 安装
 
-1. 在要使用行鹤的 Windows 账户里，双击可信来源的 `xhim-版本号-x64.msi`，按中文向导安装并确认管理员提示。安装包已包含模型，可离线安装。
+1. 在要使用行鹤的 Windows 账户里，双击可信来源的 `xhim-版本号-windows-x64.msi`，按中文向导安装并确认管理员提示。安装包已包含模型，可离线安装。
 2. 打开记事本，按 **Win + 空格** 选择「行鹤输入法」。在中文模式输入 `uurufa`，按空格应得到「输入法」。
 
 程序安装在 `%ProgramFiles%\XHIM`。首次安装为当前账户启用简体中文输入配置，保留原默认输入法。登录启动项 `XHIM` 会预先启动后台。若 Windows 延迟执行启动项，选中行鹤时会提前启动后台。同一用户的同一登录会话中，同一路径下的后台只加载一份模型。开发副本按后台程序的完整路径隔离管道、启动互斥体和安装维护标志，个人词库仍按账户共享。
@@ -124,13 +124,13 @@
 
 ## 从源码打包
 
-在 Windows x64 准备 Rust MSVC 工具链、Visual Studio C++ 构建工具、Windows SDK 和 [README](../README.md#快速开始) 列出的三个模型文件。在仓库根目录执行以下命令，无需管理员权限。
+在 Windows x64 准备 Rust MSVC 工具链、Visual Studio C++ 构建工具和 Windows SDK。首次构建先按[快速开始](../README.md#快速开始)获取配套模型，再在仓库根目录执行以下命令，无需管理员权限。
 
 ```powershell
 cargo xhim package
 ```
 
-生成 `release/xhim-版本号-x64.msi`。首次打包由 Windows 自带的 `curl.exe` 从 NuGet 下载 WiX Toolset 5.0.2 的 SDK 和 UI 扩展，缓存到 Cargo 构建目录的 `wix/5.0.2/`。每次使用前按 [固定的 SHA-256](../crates/xhim-tools/src/package/wix.rs) 校验，再调用 `tar.exe` 解包。
+生成 `release/xhim-版本号-windows-x64.msi`。首次打包由 Windows 自带的 `curl.exe` 从 NuGet 下载 WiX Toolset 5.0.2 的 SDK 和 UI 扩展，缓存到 Cargo 构建目录的 `wix/5.0.2/`。每次使用前按 [固定的 SHA-256](../crates/xhim-tools/src/package/wix.rs) 校验，再调用 `tar.exe` 解包。
 
 打包命令校验内嵌的 TSF DLL、后台版本和 MSI，再解包并用随包后台检查模型。全部通过后才更新输出文件。这个过程不会注册输入法。正式包包含 DLL、后台、模型和三份词典许可。DLL 嵌入安装操作程序，单独执行 MSI 管理解包只能看到后台、模型和许可文件。分发前请核对[语料与许可](SOURCES.md)。
 

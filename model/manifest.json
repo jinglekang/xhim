@@ -1,0 +1,8 @@
+{
+  "tag": "model-a7700278996f",
+  "sha256": {
+    "lm.int8.safetensors": "365afeb2de1633ad88d22b461cac6dce39a58782eb30304c8240c404401c520b",
+    "lexicon.json": "f906c5402f537ebaca170639a01d2d908ac0508433bfe414ba264a23ed19733b",
+    "rank.json": "5df4e8e02d70f2fe8a74bd482fcbcd6ca8617430b9372c934f2bd75f49a4681b"
+  }
+}

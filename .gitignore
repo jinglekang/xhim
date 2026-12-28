@@ -4,6 +4,7 @@
 /target/
 /model/*
 !/model/*-LICENSE.txt
+!/model/manifest.json
 *.safetensors
 *.pt
 *.pth
