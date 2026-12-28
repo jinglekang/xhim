@@ -25,4 +25,4 @@ cargo run --locked --profile workbench -p xhim-workbench
 
 ## 文档
 
-[测试台手册](docs/WORKBENCH.md) · [训练指南](docs/TRAINING.md) · [语料与许可](docs/SOURCES.md) · [自动化测试与评测基线](docs/BENCHMARKS.md) · [路线图](docs/ROADMAP.md)
+[测试台手册](docs/WORKBENCH.md) · [训练指南](docs/TRAINING.md) · [GitHub 发布](docs/RELEASE.md) · [语料与许可](docs/SOURCES.md) · [自动化测试与评测基线](docs/BENCHMARKS.md) · [路线图](docs/ROADMAP.md)

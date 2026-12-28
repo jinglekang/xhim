@@ -10,7 +10,11 @@ pub use grammar::{Grammar, Prefix};
 use safetensors::{Dtype, SafeTensors};
 use std::collections::HashMap;
 
+mod topics;
+pub use topics::Topics;
+
 pub struct Language {
+    pub topics: Topics,
     pub phonetic: phonetic::Phonetic,
     pub grammar: Grammar,
     pub reviewer: Reviewer,
@@ -28,6 +32,10 @@ impl Language {
             .get("characters")
             .context("Missing homophone dictionary")?;
         Ok(Self {
+            topics: Topics::read(
+                &tensors,
+                meta.get("topics").context("Missing topic vocabulary")?,
+            )?,
             phonetic: phonetic::Phonetic::read(&tensors, alphabet.chars().count() + 1)?,
             grammar: Grammar::read(&tensors, &terms)?,
             reviewer: Reviewer::read(&tensors, alphabet)?,
@@ -63,6 +71,9 @@ pub struct Model {
     homophone_weights: Vec<f32>,
 }
 
+/// Number of character positions encoded in the word tensor.
+pub const WORD_POSITIONS: usize = 4;
+
 // One embedding per (position, spelling, character). The training dictionary
 // itself is never mapped into the host process.
 struct WordModel {
@@ -85,7 +96,7 @@ impl WordModel {
             let key = (keys.as_bytes().try_into()?, text.chars().next().unwrap());
             ensure!(readings.insert(key, i).is_none(), "Duplicate reading");
         }
-        let rows = 4 * readings.len();
+        let rows = WORD_POSITIONS * readings.len();
         let tensor = t.tensor("word.weight")?;
         let dim = *tensor.shape().get(1).context("Missing word dimension")?;
         ensure!(
@@ -110,10 +121,10 @@ impl WordModel {
 
     fn score(&self, keys: &str, text: &str) -> Option<f64> {
         let n = keys.len() / 2;
-        if !matches!(keys.len(), 4 | 6 | 8) || text.chars().count() != n {
+        if !(2..=WORD_POSITIONS).contains(&n) || keys.len() != n * 2 || text.chars().count() != n {
             return None;
         }
-        let mut slices: [&[u8]; 4] = [&[]; 4];
+        let mut slices: [&[u8]; WORD_POSITIONS] = [&[]; WORD_POSITIONS];
         let mut scale = 1.;
         for (i, (&key, ch)) in keys
             .as_bytes()
@@ -188,7 +199,7 @@ impl Model {
                 .with_context(|| format!("Missing model field {k}"))
         };
         ensure!(
-            field("format")? == "xhim-neural-5gram-v8"
+            field("format")? == "xhim-neural-5gram-v9"
                 && field("quantization")? == "symmetric-int8-per-row",
             "Unsupported XHIM model"
         );

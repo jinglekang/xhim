@@ -157,6 +157,45 @@ def check_phrase_index():
     assert original == {"wjuikdtznj": full}
 
 
+def check_dialogue():
+    from io import StringIO
+    from collections import Counter
+    from dialogue import clause_endings, learn, object_forms
+
+    closers = clause_endings(["来了", "走了", "走了吗"], {"啦"})
+    assert closers == {"了", "吗", "啦"}
+
+    # Learn a shared suffix only with evidence from distinct objects,
+    # preserving its spelling and rejecting the same sound in other words.
+    examples = [
+        ("我们", "womf", Counter({("吧", "ba"): 80})),
+        ("你们", "nimf", Counter({("啦", "la"): 70})),
+        ("他们", "tamf", Counter({("吧", "ba"): 50})),
+    ]
+    def forms():
+        return object_forms({("们", "mf"): examples}, set("我你他"), {"们": .01})
+
+    assert forms()["我", "wo"] == [("们", "mf", {("吧", "ba"), ("啦", "la")})]
+    assert not forms().get(("我", "wa"))
+    examples.append(("人们", "rfmf", Counter({("呢", "ne"): 300})))
+    assert not forms()
+    del examples[2:]
+    assert not forms()
+
+    def estimate(extra="", blocked=frozenset()):
+        lines = StringIO("辛苦你了\txīn kǔ nǐ le\t50\n辛苦啦\txīn kǔ la\t90\n" + extra)
+        return learn(lines, blocked, closers, {"你": .01}, {"你": .0001})
+
+    base = estimate()
+    assert base["xbkuni"][0][0] == "辛苦你"
+    assert base["xbkunila"][0][0] == "辛苦你啦"
+    assert "xbkunima" not in base
+    assert "xbkunila" not in estimate("辛苦你拉\txīn kǔ nǐ lā\t120\n")
+    assert "xbkunila" not in estimate(blocked={"辛苦你啦"})
+    assert not estimate(blocked={"辛苦你了"})
+    assert base == estimate("辛苦你了\txīn kǔ nǐ le\t20\n辛苦你啦\txīn kǔ la\t90\n")
+
+
 def check_collocations():
     from collocations import phrases, support
 
@@ -185,6 +224,29 @@ def check_collocations():
     assert estimate(False, blocked={"加": 4.})
 
 
+def check_topics():
+    from export import add_topics
+
+    words = ["甲" + chr(0x4e10+i) for i in range(56)]
+    cn = {f"jx{chr(97+i//26)}{chr(97+i%26)}": [(word, 7.)]
+          for i, word in enumerate(words)}
+    counts = {word + words[(i+step) % len(words)]: 100 + i*step
+              for i, word in enumerate(words) for step in (1, 3, 7)}
+    # Rare and out-of-index words, plus helper characters, stay out of the export.
+    cn["yibk"] = [("乙丙", 8.)]
+    counts["乙丙" + words[0]] = 2000
+    counts.update({"丁戊" + word: 500 for word in words})
+    counts.update({"甲" + word: 100 for word in words})
+    tensors, meta = {}, {}
+    add_topics(tensors, meta, cn, counts)
+    assert meta["topics"] == "".join(words)
+    weights = tensors["topic.weight"]
+    assert weights.shape == (len(words), 48) and weights.dtype == np.int8
+    assert np.allclose(np.linalg.norm(weights / 127., axis=1), 1, atol=.02)
+    add_topics(tensors, meta, cn, counts)
+    assert np.array_equal(weights, tensors["topic.weight"])
+
+
 def check_daily():
     cases = json.loads(Path(__file__).with_name("daily.json").read_text(encoding="utf8"))
     assert {k: len(rows) for k, rows in cases.items()} == {
@@ -193,7 +255,8 @@ def check_daily():
         "literal": 20, "mixGuard": 20, "mixBoundary": 20, "collision": 20, "continuation": 20,
         "spoken": 60, "spokenGuard": 40, "spokenFollow": 20, "spokenContrast": 20,
         "verse5": 24, "verse7": 24, "proverb": 20, "verseFollow": 12,
-        "phraseContext": 10, "phraseGuard": 15, "verseCi": 20}
+        "phraseContext": 10, "phraseGuard": 15, "verseCi": 20,
+        "pairFinance": 25, "pairWork": 25, "pairReading": 25, "pairGuard": 25}
     seen = set()
     codes = set()
     punctuation = {"，": ",", "。": ".", "\n": "\n"}
@@ -204,9 +267,11 @@ def check_daily():
             assert keys not in codes, (group, keys)
             codes.add(keys)
             expected = "".join(punctuation.get(p) or encode(p) for p in re.split("([，。\\n])", goal))
-            if group.startswith("verse"):
-                # Classical readings may differ from the phrase segmenter's
-                # modern default. Validate every supplied syllable and separator.
+            if group.startswith("pair"):
+                assert len(goal) == 4 and len(keys) == 8 and keys.isalpha() and keys.islower()
+            if group.startswith("verse") or group == "pairReading":
+                # Context-sensitive readings may differ from the phrase segmenter's
+                # default. Validate every supplied syllable and separator.
                 from pypinyin import Style, pinyin
                 pos = 0
                 for ch in goal:
@@ -231,6 +296,8 @@ check_spelling_clues()
 check_associations()
 check_phrase_index()
 check_collocations()
+check_dialogue()
+check_topics()
 check_daily()
 
 for py,key in {"a":"aa","ang":"ah","an":"an","er":"er","eng":"eg","ai":"ai","e":"ee","xiao":"xn",

@@ -143,9 +143,11 @@ fn deployment_rejects_compressed_data_under_raw_file_names() {
         fs::copy(source.join(name), model.join(name)).unwrap();
     }
     super::check_model(root.path()).unwrap();
-    // A zlib stream encoding a valid ranker with ten zero weights and no endings.
-    let compressed = b"x\x9c\xabV*O\xcdL\xcf()V\xb2\x8a6\xd0\xc1\x80\xb1:J\xa9y)\
-                      \x99y\xe9@\xf9\xea\xdaZ\x00-\x93\r ";
+    // A zlib stream encoding a valid ranker with empty lookup tables.
+    let compressed = b"\x78\x9c\xab\x56\x2a\x4f\xcd\x4c\xcf\x28\x29\x56\xb2\x8a\x36\xd0\
+                      \xc1\x80\xb1\x3a\x4a\xa9\x79\x29\x99\x79\xe9\x40\xf9\xea\x5a\x1d\
+                      \xa5\x94\xcc\xc4\x9c\xfc\xf4\xd2\x54\x10\xaf\x16\x00\x06\x0c\x12\
+                      \x0c";
     for name in super::MODEL_FILES {
         let file = model.join(name);
         fs::write(&file, compressed).unwrap();

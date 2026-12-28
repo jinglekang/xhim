@@ -1,5 +1,12 @@
 mod collocations;
+mod compounds;
+mod continuation;
+mod dialogue;
+mod quality;
 pub(super) use collocations::Contexts;
+pub(super) use compounds::recover;
+pub(super) use continuation::continue_word;
+pub(super) use quality::qualify;
 
 use super::{Candidate, Features, Model, Route};
 use anyhow::{Result, ensure};
@@ -10,6 +17,7 @@ use std::collections::HashMap;
 pub(super) struct Ranker {
     pub weights: Features,
     endings: HashMap<char, f64>,
+    dialogue: dialogue::Dialogue,
     #[serde(default)]
     contexts: HashMap<String, Vec<collocations::Association>>,
 }
@@ -49,6 +57,7 @@ impl Ranker {
             "Invalid ending score"
         );
         collocations::validate(&model.contexts)?;
+        dialogue::validate(&model.dialogue)?;
         Ok(model)
     }
 
@@ -162,6 +171,101 @@ impl Ranker {
             .min_by(|a, b| a.1.total_cmp(&b.1));
         if let Some((i, cost)) = candidate {
             rows[i].cost = cost.max(floor);
+        }
+    }
+
+    // A late sentence reranker can displace the final particle, or pruning
+    // can remove it entirely. Reconsider only a completed single syllable,
+    // keeping the winning prefix, including its spelling and segmentation.
+    pub(super) fn finish_clause(
+        &self,
+        engine: &super::Engine,
+        raw: &str,
+        context: &str,
+        rows: &mut Vec<Candidate>,
+    ) {
+        let Some(first) = rows.iter().min_by(|a, b| a.cost.total_cmp(&b.cost)) else {
+            return;
+        };
+        let Some(last) = first.syllables.last() else {
+            return;
+        };
+        if first.kind != "exact"
+            || last.end != raw.len()
+            || last.len() != 2
+            || !ends_in_single(first)
+        {
+            return;
+        }
+        let Some((at, ch)) = first.text.char_indices().next_back() else {
+            return;
+        };
+        if self.endings.contains_key(&ch) {
+            return;
+        }
+        let Some((particle, bonus)) = engine
+            .lex
+            .chinese_edges(&raw[last.clone()])
+            .iter()
+            .filter_map(|(s, _)| self.endings.get(&s.chars().next()?).map(|b| (s, *b)))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+        else {
+            return;
+        };
+        let (Some(language), Some(lm)) = (&engine.language, &engine.lm) else {
+            return;
+        };
+        // The LM may recognise a multi-syllable term even when the
+        // dictionary path ends in a single character.
+        for (i, (span, (start, _))) in first
+            .syllables
+            .iter()
+            .rev()
+            .zip(first.text.char_indices().rev())
+            .take(4)
+            .enumerate()
+        {
+            if raw.len() - span.start != 2 * (i + 1) {
+                break;
+            }
+            if i > 0
+                && lm
+                    .word_score(&raw[span.start..], &first.text[start..])
+                    .is_some_and(|s| s >= 6.)
+            {
+                return;
+            }
+        }
+        let prefix = &first.text[..at];
+        let prior = prefix.chars().rev().chain(context.chars().rev());
+        let mut tail: Vec<_> = prior.take(4).collect();
+        // With no prefix in this composition, a confident continuation
+        // of the committed text should outrank the isolated particle.
+        if tail.len() < 2 || (prefix.is_empty() && first.cost < 7.) {
+            return;
+        }
+        tail.reverse();
+        let mut text: String = tail.into_iter().collect();
+        text.push(ch);
+        let current = language.grammar.score(&text, true)[2];
+        text.pop();
+        text.push_str(particle);
+        let proposed = language.grammar.score(&text, true)[2];
+        // Require actual conversational support as well as the learned
+        // boundary odds. A name continued across commits can end here too.
+        if current - proposed + bonus < 6. {
+            return;
+        }
+        let mut replacement = first.clone();
+        replacement.text.truncate(at);
+        replacement.text.push_str(particle);
+        replacement.cost -= 1.;
+        if let Some(row) = rows.iter_mut().find(|r| r.text == replacement.text) {
+            if row.kind == "exact" {
+                *row = replacement;
+            }
+        } else {
+            rows.push(replacement);
         }
     }
 
@@ -482,7 +586,8 @@ mod tests {
 
     #[test]
     fn ranking_file_requires_valid_coefficients_and_ending_scores() {
-        let mut model = serde_json::json!({"weights":vec![0.; 10], "endings":{"呀":4.8}});
+        let mut model =
+            serde_json::json!({"weights":vec![0.; 10], "endings":{"呀":4.8}, "dialogue":{}});
         let valid = |v: &serde_json::Value| Ranker::read(&serde_json::to_vec(v).unwrap()).is_ok();
         assert!(valid(&model));
         for endings in [

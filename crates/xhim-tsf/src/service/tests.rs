@@ -617,7 +617,18 @@ fn exercise_tsf() -> Result<()> {
             press(VK_OEM_PERIOD)?;
             press(VK_RETURN)?;
             assert!(other.text().ends_with("hello,hello."));
+            // A new composition must use the text just committed in this document.
+            let (sentence, sentence_doc, sentence_ctx) = test_document(&mgr, tid)?;
+            type_letters("dgdg")?;
+            press(VK_SPACE)?;
+            assert_eq!(sentence.text(), "等等");
+            assert_eq!(edit::context(&sentence_ctx, tid)?, "等等");
+            type_letters("kj")?;
+            assert_eq!(sentence.text(), "等等kj");
+            press(VK_SPACE)?;
+            assert_eq!(sentence.text(), "等等看");
             let (money, doc3, ctx3) = test_document(&mgr, tid)?;
+            sentence_doc.Pop(TF_POPF_ALL)?;
             type_letters("uurufa")?;
             assert_eq!(money.text(), "uu'ru'fa");
             ctx3.cast::<ITfContextOwnerCompositionServices>()?

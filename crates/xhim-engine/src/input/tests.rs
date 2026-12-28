@@ -50,6 +50,43 @@ fn ranked_words_reach_the_first_slot_and_commit_while_typing() {
 }
 
 #[test]
+fn selecting_a_prefix_keeps_the_same_continuation_as_typing_the_whole_word() {
+    let engine = shared_model();
+    let mut input = type_keys(&engine, "dgdgkj");
+    assert_eq!(input.choice_text(0), Some("等等看"));
+    assert!(matches!(
+        pick(&mut input, &engine, "等等"),
+        Outcome::Preview
+    ));
+    assert_eq!(input.candidates.code, "kj");
+    assert_eq!(input.choice_text(0), Some("看"));
+    assert!(matches!(input.apply(Key::Confirm, &engine), Outcome::Commit(s) if s == "等等看"));
+}
+
+#[test]
+fn continuing_a_long_expression_tracks_typed_syllables_and_backspace() {
+    let engine = shared_model();
+    let mut input = Input::new(Default::default(), "习惯".into());
+    for (pair, expected) in [("ig", "成"), ("zi", "成自"), ("rj", "成自然")] {
+        for ch in pair.chars() {
+            assert!(matches!(
+                input.apply(Key::Type(ch), &engine),
+                Outcome::Preview
+            ));
+        }
+        assert_eq!(input.choice_text(0), Some(expected));
+    }
+    for _ in 0..2 {
+        assert!(matches!(
+            input.apply(Key::Erase(true), &engine),
+            Outcome::Preview
+        ));
+    }
+    assert_eq!(input.choice_text(0), Some("成自"));
+    assert!(matches!(input.apply(Key::Confirm, &engine), Outcome::Commit(s) if s == "成自"));
+}
+
+#[test]
 fn direct_digits_can_commit_a_mixed_sentence_or_the_original_keys() {
     let engine = shared_model();
     for command in [Key::Confirm, Key::Literal] {
@@ -76,6 +113,29 @@ fn direct_digits_can_commit_a_mixed_sentence_or_the_original_keys() {
 }
 
 #[test]
+fn spoken_candidate_reacts_to_typing_and_backspace() {
+    let engine = shared_model();
+    let mut input = type_keys(&engine, "qisiwo");
+    assert_eq!(input.choice_text(0), Some("气死我"));
+    for c in "la".chars() {
+        input.apply(Key::Type(c), &engine);
+    }
+    assert_eq!(input.choice_text(0), Some("气死我啦"));
+    assert!(matches!(input.apply(Key::Confirm,&engine),Outcome::Commit(s) if s=="气死我啦"));
+
+    let mut input = type_keys(&engine, "mafjnila");
+    assert_eq!(input.choice_text(0), Some("麻烦你啦"));
+    for c in "yixxmf".chars() {
+        input.apply(Key::Type(c), &engine);
+    }
+    assert_eq!(input.choice_text(0), Some("麻烦你拉一下门"));
+    for _ in "yixxmf".chars() {
+        input.apply(Key::Erase(true), &engine);
+    }
+    assert_eq!(input.choice_text(0), Some("麻烦你啦"));
+}
+
+#[test]
 fn continuing_and_erasing_a_clause_reconsiders_the_last_syllable() {
     let engine = shared_model();
     let mut input = type_keys(&engine, "uiuiba");
@@ -98,6 +158,38 @@ fn continuing_and_erasing_a_clause_reconsiders_the_last_syllable() {
     }
     assert_eq!(input.choice_text(0), Some("试试吧"));
     assert!(matches!(input.apply(Key::Confirm, &engine), Outcome::Commit(s) if s == "试试吧"));
+}
+
+#[test]
+fn extending_and_erasing_a_particle_recomputes_all_pages() {
+    let engine = shared_model();
+    let mut input = type_keys(&engine, "wwufmeveyhya");
+    let paused = |input: &Input| {
+        assert_eq!(input.choice_text(0), Some("为什么这样呀"));
+        for i in 0..input.choices.len() {
+            let text = input.choice_text(i).unwrap();
+            assert!(
+                !text.ends_with(['亚', '压']) && !text.ends_with("Yahoo"),
+                "{text}"
+            );
+        }
+    };
+    paused(&input);
+    for ch in "so".chars() {
+        assert!(matches!(
+            input.apply(Key::Type(ch), &engine),
+            Outcome::Preview
+        ));
+    }
+    assert_eq!(input.choice_text(0), Some("为什么这样压缩"));
+    for _ in 0..2 {
+        assert!(matches!(
+            input.apply(Key::Erase(true), &engine),
+            Outcome::Preview
+        ));
+    }
+    paused(&input);
+    assert!(matches!(input.apply(Key::Confirm,&engine),Outcome::Commit(s) if s=="为什么这样呀"));
 }
 
 #[test]

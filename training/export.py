@@ -5,8 +5,10 @@ import numpy as np
 import torch
 from safetensors.numpy import save_file
 
+from collocations import phrase_counts
 from paths import CHECKPOINTS, MODEL, deployment_size
 from recall import deployment_lexicon
+from topics import embeddings
 
 
 def deployment_rows(vocab, readings, adapted, support):
@@ -74,6 +76,13 @@ def add_network(tensors, name, state):
             tensors[prefix+".weight"] = np.rint(array / scale[:, None]).astype("i1")
 
 
+def add_topics(tensors, metadata, cn, counts):
+    vocab, vectors = embeddings(cn, counts)
+    metadata["topics"] = "".join(vocab)
+    # Unit vectors share a fixed scale, including across different words.
+    tensors["topic.weight"] = (vectors * 127).round().to(torch.int8).numpy()
+
+
 def export(checkpoint, words_checkpoint, context_checkpoint, destination):
     saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
     vocab, state = saved["vocab"], saved["state_dict"]
@@ -115,7 +124,7 @@ def export(checkpoint, words_checkpoint, context_checkpoint, destination):
     vocab = [vocab[i] for i in tokens]
     readings = [readings[i] for i in pronunciations]
     metadata = {
-        "format": "xhim-neural-5gram-v8",
+        "format": "xhim-neural-5gram-v9",
         "homophones": json.dumps(labels, ensure_ascii=False, separators=(",", ":")),
         "quantization": "symmetric-int8-per-row",
         "vocab": json.dumps(vocab, ensure_ascii=False, separators=(",", ":")),
@@ -125,6 +134,7 @@ def export(checkpoint, words_checkpoint, context_checkpoint, destination):
     add_review(tensors, metadata)
     destination.parent.mkdir(parents=True, exist_ok=True)
     lexicon = deployment_lexicon()
+    add_topics(tensors, metadata, json.loads(lexicon)["cn"], phrase_counts())
     lex = destination.with_name("lexicon.json")
     rank = destination.with_name("rank.json")
     tmp = destination.with_suffix(".tmp")

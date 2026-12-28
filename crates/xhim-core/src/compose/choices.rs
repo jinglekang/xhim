@@ -120,21 +120,31 @@ impl Engine {
             }
             let max = (code.len() - 1).min(self.lex.max_cn_keys);
             for len in (4..=max).rev().filter(|n| n % 2 == 0) {
-                if let Some((text, _)) = self.lex.cn.get(&code[..len]).and_then(|v| v.first()) {
-                    if result
+                let Some(entries) = self.lex.cn.get(&code[..len]) else {
+                    continue;
+                };
+                // A rescored phrase can start with a less frequent homophone.
+                // Offer the actual word boundary as well as the standalone default.
+                let matched = entries
+                    .iter()
+                    .find(|(text, _)| first.text.starts_with(text));
+                for (text, _) in matched
+                    .into_iter()
+                    .chain(entries.first().filter(|item| Some(*item) != matched))
+                {
+                    if !result
                         .personal_prefix
                         .as_ref()
                         .is_some_and(|p| p.code.len() == len && p.text == *text)
                     {
-                        break;
+                        add(
+                            len,
+                            text,
+                            if first.text.starts_with(text) { 1. } else { 2. },
+                        );
                     }
-                    add(
-                        len,
-                        text,
-                        if first.text.starts_with(text) { 1. } else { 2. },
-                    );
-                    break;
                 }
+                break;
             }
             let entries = &self.lex.cn[&code[..2]];
             if let Some((_, min)) = entries.first() {

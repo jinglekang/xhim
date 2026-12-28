@@ -286,6 +286,37 @@ impl Grammar {
         }
         f64::from(counts)
     }
+    /// Exact retained n-grams only. A hit in the probabilistic backoff
+    /// index is too weak to validate a spelling by itself.
+    pub fn observed(&self, text: &str) -> f32 {
+        let mut chars = text.encode_utf16();
+        let Some(first) = chars.next() else {
+            return 0.;
+        };
+        self.domains
+            .iter()
+            .map(|domain| {
+                let mut id = first as usize;
+                let mut n = 0;
+                for c in chars.clone() {
+                    if n == domain.levels.len() {
+                        return 0.;
+                    }
+                    id = domain.levels[n].find(id, c);
+                    if id == ABSENT {
+                        return 0.;
+                    }
+                    n += 1;
+                }
+                if n == 0 {
+                    0.
+                } else {
+                    FREQUENCIES[domain.levels[n - 1].count[id] as usize]
+                }
+            })
+            .fold(0., f32::max)
+    }
+
     pub fn tokens(&self, mut s: &str, words: &mut [u16]) -> usize {
         let mut n = 0;
         while let Some(c) = s.chars().next() {

@@ -7,5 +7,5 @@ https://creativecommons.org/licenses/by/4.0/
 https://github.com/amzxyz/rime-wanxiang/blob/1cfd0b0aef6f1be3cdf31b9240370135eb77ebc0/LICENSE
 
 行鹤筛选并合并词条，转换小鹤双拼读音，训练量化组词权重，并用中英搭配微调英文上下文。
-部署词典选取 jichu 中的部分词语与读音，重算词频代价并合入整词索引。
+部署词典选取 jichu 中的部分词语与读音，重算词频代价并合入整词索引。排序器从 jichu 的带读音词条学习口语搭配和句尾读法。
 本包不含原始词库。

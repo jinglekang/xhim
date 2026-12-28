@@ -50,6 +50,31 @@ fn frequency_compares_with_the_unpinned_first_choice_even_on_cache_hits() -> Res
 }
 
 #[test]
+fn competing_dialogue_readings_can_follow_repeated_selections() -> Result<()> {
+    let model = model();
+    let dir = tempdir()?;
+    let personal = Personal::open(dir.path())?;
+    let mut session = personal.session();
+    for (keys, first, other) in [
+        ("hfxlni", "很想你", "很像你"),
+        ("jisiwola", "急死我啦", "挤死我啦"),
+    ] {
+        let mut edit = crate::Preedit::default();
+        assert!(edit.replace(0..0, keys));
+        let result = session.compose_edit(&model, &edit, "", false);
+        assert_eq!(result.text(0), first);
+        assert!(!edit.alternatives(&model, &result, other).is_empty());
+        for _ in 0..4 {
+            personal.record(keys, other);
+        }
+        let result = session.compose_edit(&model, &edit, "", false);
+        assert_eq!(result.text(0), other);
+        assert!(result.items.iter().any(|row| row.text == first));
+    }
+    Ok(())
+}
+
+#[test]
 fn phrase_display_penalty_only_applies_after_full_candidate_ranking() -> Result<()> {
     let model = model();
     let dir = tempdir()?;

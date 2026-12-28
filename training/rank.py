@@ -55,10 +55,14 @@ def export_rank(weights):
     if len(weights) != 10 or not all(math.isfinite(x) for x in weights):
         raise ValueError("Expected ten finite ranking weights")
     from collocations import learned_contexts
+    from dialogue import clause_endings
 
     endings = learned_endings()
     cn = json.loads((MODEL / "lexicon.json").read_bytes())["cn"]
-    rank = {"weights": weights, "endings": endings, "contexts": learned_contexts(cn, endings)}
+    with (DATA / "talk.txt").open(encoding="utf8") as lines:
+        closers = clause_endings(lines, endings)
+    contexts, spoken = learned_contexts(cn, endings, closers)
+    rank = {"weights": weights, "endings": endings, "contexts": contexts, "dialogue": spoken}
     data = (json.dumps(rank, ensure_ascii=False, allow_nan=False, separators=(",", ":"))+"\n").encode("utf8")
     size = deployment_size((MODEL / "lm.int8.safetensors").stat().st_size,
                            (MODEL / "lexicon.json").stat().st_size, len(data))

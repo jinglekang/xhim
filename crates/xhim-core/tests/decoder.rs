@@ -31,6 +31,66 @@ fn changing_context_reorders_the_same_keys_without_overriding_personal_words() {
 }
 
 #[test]
+fn single_syllable_continuations_follow_the_committed_word() {
+    let mut session = Session::default();
+    for (before, keys, expected) in [
+        ("等等", "kj", "看"),
+        ("期", "kj", "刊"),
+        ("周", "kj", "刊"),
+        ("用刀", "kj", "砍"),
+        ("周。", "kj", "看"),
+        ("等等", "kj", "看"),
+        ("验证", "ma", "码"),
+        ("下班", "ui", "时"),
+        ("没什么", "ui", "事"),
+        ("下次", "zd", "再"),
+        ("安静", "de", "的"),
+        ("我用", "ai", "AI"),
+        ("澳大利", "ya", "亚"),
+    ] {
+        assert_eq!(
+            session.compose(&ENGINE, keys, before, false).text(0),
+            expected,
+            "{before} + {keys}"
+        );
+    }
+    session.set_dictionary([("kj".into(), "刊".into())]);
+    assert_eq!(session.compose(&ENGINE, "kj", "等等", false).text(0), "刊");
+}
+
+#[test]
+fn dictionary_continuations_use_the_whole_committed_prefix_and_only_the_typed_tail() {
+    let mut session = Session::default();
+    for (before, keys, expected) in [
+        ("我觉得习惯", "igzirj", "成自然"),
+        ("床前", "mkytgl", "明月光"),
+        ("君不见黄河之水", "tm", "天"),
+        ("君不见黄河之水", "tmuhld", "天上来"),
+        ("百足之虫死而不", "jl", "僵"),
+        ("也傍桑阴学种", "gx", "瓜"),
+        ("东亚传统", "vjbu", "占卜"),
+    ] {
+        let result = session.compose(&ENGINE, keys, before, false);
+        assert_eq!(result.text(0), expected, "{before} + {keys}");
+        assert_eq!(result.items[0].syllables.len(), expected.chars().count());
+        assert_eq!(result.items[0].parts.concat(), keys);
+        assert_eq!(
+            result
+                .items
+                .iter()
+                .filter(|row| row.text == expected)
+                .count(),
+            1
+        );
+    }
+    session.set_dictionary([("igzirj".into(), "程自然".into())]);
+    assert_eq!(
+        session.compose(&ENGINE, "igzirj", "习惯", false).text(0),
+        "程自然"
+    );
+}
+
+#[test]
 fn final_particles_use_only_the_current_clause_and_respect_personal_entries() {
     let mut session = Session::default();
     for (before, expected) in [
@@ -282,6 +342,87 @@ fn query(keys: &str) -> Vec<Candidate> {
 }
 
 #[test]
+fn adjacent_word_recovery_preserves_readings_and_surrounding_text() {
+    for (keys, expected) in [
+        ("dvvhqkdj", "对账清单"),
+        ("dvvhmkxi", "对账明细"),
+        ("dvvhjilu", "对账记录"),
+        ("gszimkxi", "工资明细"),
+        ("cdwudvvh", "财务对账"),
+        ("dvvhqkdjhegszimkxi", "对账清单和工资明细"),
+        ("gszimkxihedvvhqkdj", "工资明细和对账清单"),
+        ("woycdvvhqkdj", "我要对账清单"),
+        ("dvvhqkdjfagwwo", "对账清单发给我"),
+        ("niysexcelzodvvhqkdjma", "你用Excel做对账清单吗"),
+        ("dvvhqkdjycfapdfma", "对账清单要发PDF吗"),
+        ("zuqqdvvh", "足球队长"),
+        ("dvvhmkdj", "队长名单"),
+        ("dvvhqkjx", "队长请假"),
+        ("dvvhxmug", "对张先生"),
+        ("qkuilu", "青石路"),
+        ("kjkjhvyianpdyzbmhxma", "看看会议安排有变化吗"),
+        ("bhwojmiayixxjpkzqrxm", "帮我检查一下接口权限"),
+        ("dmncisqile", "电脑重启了"),
+        ("xluiyyxkshellmklk", "像是运行shell命令"),
+        ("qkqtbcnideykysigxummuzcsrf", "请确保你的应用程序免受CSRF"),
+    ] {
+        check_first(keys, expected);
+    }
+    let mixed = query("niysexcelzodvvhqkdjma");
+    assert_eq!(
+        mixed[0].syllables,
+        [0..2, 2..4, 9..11, 11..13, 13..15, 15..17, 17..19, 19..21]
+    );
+    let words = query("dvvhqkdj");
+    assert_eq!(words[0].parts, ["dvvh", "qkdj"]);
+    assert!(!words.iter().any(|r| r.text.ends_with("青石")));
+}
+
+#[test]
+fn recovered_word_prefix_is_selectable_and_respects_personal_words() {
+    use xhim_core::{Choice, Preedit};
+    let mut edit = Preedit::default();
+    let mut session = Session::default();
+    let code = "dvvhqkdj";
+    for end in 1..=code.len() {
+        edit.sync(&code[..end], end..end);
+        session.compose_edit(&ENGINE, &edit, "", false);
+    }
+    let result = session.compose_edit(&ENGINE, &edit, "", false);
+    assert_eq!(result.text(0), "对账清单");
+    let choices = ENGINE.choices(&edit, &result);
+    let mut prefixes = Vec::new();
+    for item in choices.iter().take(5) {
+        match &item.target {
+            Choice::Prefix(p) => prefixes.push(p),
+            Choice::Whole(i) => assert!(
+                !["对长清单", "对张清单", "对章清单", "队长青石"]
+                    .contains(&result.text(*i).as_str())
+            ),
+        }
+    }
+    for word in ["对账", "队长"] {
+        assert_eq!(prefixes.iter().filter(|p| p.text == word).count(), 1);
+    }
+    let prefix = prefixes.into_iter().find(|p| p.text == "对账").unwrap();
+    assert!(edit.lock_prefix(&result, prefix));
+    let rest = session.compose_edit(&ENGINE, &edit, "", false);
+    assert_eq!(rest.code, "qkdj");
+    assert_eq!(rest.text(0), "对账清单");
+    assert!(edit.undo_prefix(4));
+    session.set_dictionary([(code.into(), "队长清单".into())]);
+    assert_eq!(
+        session.compose_edit(&ENGINE, &edit, "", false).text(0),
+        "队长清单"
+    );
+    session.set_dictionary([("dvvh".into(), "队长".into())]);
+    assert_eq!(
+        session.compose_edit(&ENGINE, &edit, "", false).text(0),
+        "队长清单"
+    );
+}
+
+#[test]
 fn syllables_follow_the_candidate_path_independently_of_word_parts() {
     let rows = query("uurufa");
     assert_eq!(rows[0].parts, ["uurufa"]);
@@ -302,6 +443,65 @@ fn syllables_follow_the_candidate_path_independently_of_word_parts() {
     let mixed = query("nihc,https://example.com,uurufa");
     assert_eq!(mixed[0].syllables, [0..2, 2..4, 25..27, 27..29, 29..31]);
     assert!(mixed.last().unwrap().syllables.is_empty());
+}
+
+#[test]
+fn spoken_phrases_survive_early_pruning_and_competing_word_boundaries() {
+    for (keys, phrase) in [
+        ("qisiwo", "气死我"),
+        ("qisiwola", "气死我啦"),
+        ("qisiwole", "气死我了"),
+        ("qisiwoya", "气死我呀"),
+        ("qisiwomfla", "气死我们啦"),
+        ("qisitamfla", "气死他们啦"),
+        ("xnsinimfla", "笑死你们啦"),
+        ("jisinila", "急死你啦"),
+        ("jisiwola", "急死我啦"),
+        ("xnsiwola", "笑死我啦"),
+        ("lwsiwola", "累死我啦"),
+        ("xnsinila", "笑死你啦"),
+        ("xbkunila", "辛苦你啦"),
+        ("vfuiqisiwola", "真是气死我啦"),
+        ("wulnsiwola", "无聊死我啦"),
+    ] {
+        check_first(keys, phrase);
+        let rows = query(keys);
+        assert!(rows.iter().all(|r| !r.text.ends_with("斯沃拉")), "{keys}");
+        assert_eq!(rows[0].syllables.len() * 2, keys.len());
+    }
+    assert!(query("jisiwola").iter().any(|r| r.text == "挤死我啦"));
+}
+
+#[test]
+fn speech_evidence_respects_spelling_context_and_explicit_words() {
+    for (keys, phrase) in [
+        ("tesila", "特斯拉"),
+        ("manila", "马尼拉"),
+        ("wohewoma", "我和我妈"),
+        ("nauiwoba", "那是我爸"),
+        ("woxltama", "我像他吗"),
+        ("woxltale", "我想她了"),
+        ("niqisiwomale", "你气死我妈了"),
+    ] {
+        check_first(keys, phrase);
+    }
+    let mut session = Session::default();
+    for (before, keys, expected) in [
+        ("真是", "qisiwola", "气死我啦"),
+        ("气死", "wola", "我啦"),
+        ("气死我", "la", "啦"),
+        ("你在前面推后面", "wola", "我拉"),
+    ] {
+        assert_eq!(
+            session.compose(&ENGINE, keys, before, false).text(0),
+            expected
+        );
+    }
+    session.set_dictionary([("qisiwola".into(), "奇斯沃拉".into())]);
+    assert_eq!(
+        session.compose(&ENGINE, "qisiwola", "", false).text(0),
+        "奇斯沃拉"
+    );
 }
 
 fn check_first(keys: &str, goal: &str) {
@@ -960,8 +1160,12 @@ fn assessment_and_desktop_share_top_ten() {
             },
         );
         let desktop = Session::default().compose(&ENGINE, keys, "", false);
-        assert_eq!(normal[..10], expanded[..10], "{keys}");
-        assert_eq!(normal[..10], desktop.items[..10], "{keys}");
+        // A short list can exhaust all supported readings before ten.
+        // A larger limit must never change that list or fill it with guesses.
+        let top = |items: &[Candidate]| items.iter().take(10).cloned().collect::<Vec<_>>();
+        assert!(!normal.is_empty());
+        assert_eq!(top(&normal), top(&expanded), "{keys}");
+        assert_eq!(top(&normal), top(&desktop.items), "{keys}");
     }
 }
 
@@ -1055,5 +1259,117 @@ fn short_identifiers_compete_with_syllables_in_context() {
             text,
             "{keys}"
         );
+    }
+}
+
+#[test]
+fn final_particle_survives_reranking_but_not_a_continued_word() {
+    let mut session = Session::default();
+    for (keys, text) in [
+        ("wwuaya", "为啥呀"),
+        ("zfmehdngrfyizuheya", "怎么还能任意组合呀"),
+        ("githubngysya", "GitHub能用呀"),
+        ("wwufmeveyhya", "为什么这样呀"),
+        ("wwufmeveyhyaso", "为什么这样压缩"),
+        ("wwufmeveyhya", "为什么这样呀"),
+        ("rfvgma", "认证码"),
+        ("yavz", "亚洲"),
+        ("yajy", "亚军"),
+        ("dsnjya", "东南亚"),
+        ("aodaliya", "澳大利亚"),
+        ("sjya", "三亚"),
+    ] {
+        assert_eq!(session.compose(&ENGINE, keys, "", false).text(0), text);
+    }
+    for (context, expected) in [
+        ("那大模型也不会任意组合", "呀"),
+        ("在三", "亚"),
+        ("东南", "亚"),
+        ("澳大利", "亚"),
+        ("我想要一颗", "牙"),
+        ("", "亚"),
+    ] {
+        assert_eq!(
+            session.compose(&ENGINE, "ya", context, false).text(0),
+            expected
+        );
+    }
+}
+
+#[test]
+fn whole_alternatives_need_support_beyond_individual_syllables() {
+    for (code, goal, invalid) in [
+        (
+            "dvvhqkdj",
+            "对账清单",
+            &[
+                "对长清单",
+                "对张清单",
+                "对章清单",
+                "对彰清单",
+                "队长青石",
+                "队长清单",
+            ][..],
+        ),
+        (
+            "dvvhdj",
+            "对账单",
+            &["队长但", "队长弹", "队长石", "对张丹"],
+        ),
+        ("kkdidj", "快递单", &["块的石", "快递诞", "块的蛋"]),
+        ("ngbung", "能不能", &["能Bun公", "能Bun工"]),
+        ("uzhodivi", "收货地址", &[]),
+        ("ufpidj", "审批单", &[]),
+        ("hedvvhmu", "核对账目", &[]),
+    ] {
+        let rows = ENGINE.query(
+            code,
+            "",
+            QueryOptions {
+                limit: 64,
+                ..Default::default()
+            },
+        );
+        assert_eq!(rows[0].text, goal);
+        for row in rows {
+            assert!(!invalid.contains(&row.text.as_str()), "{code}: {row:?}");
+        }
+    }
+    let raw = "fsenfusehukfbseakufugbe";
+    let rows = query(raw);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].text, raw);
+}
+
+#[test]
+fn particles_exclude_unsupported_endings_but_allow_explicit_choices() {
+    for keys in [
+        "wwufmeveyhya",
+        "zfmehdngrfyizuheya",
+        "nadamoxkyebuhvrfyizuheya",
+        "keyiya",
+    ] {
+        let rows = ENGINE.query(
+            keys,
+            "",
+            QueryOptions {
+                limit: 64,
+                ..Default::default()
+            },
+        );
+        assert!(rows[0].text.ends_with('呀'), "{keys}");
+        assert!(
+            rows.iter().all(|r| !r.text.ends_with(['亚', '压'])),
+            "{keys}: {rows:?}"
+        );
+    }
+    let mut session = Session::default();
+    session.set_dictionary([("wwufmeveyhya".into(), "为什么这样压".into())]);
+    assert_eq!(
+        session.compose(&ENGINE, "wwufmeveyhya", "", false).text(0),
+        "为什么这样压"
+    );
+    for (code, word) in [("yaso", "压缩"), ("ya", "压"), ("ya", "亚")] {
+        assert!(query(code).iter().any(|v| v.text == word));
     }
 }

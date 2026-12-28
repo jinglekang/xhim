@@ -695,6 +695,22 @@ impl Engine {
                     } else {
                         lm
                     };
+                    // Only compare adjacent single-character edges. A dictionary
+                    // word, proper name or personal entry defines its own reading.
+                    let lm = if e.kind == "zh"
+                        && e.to - i == 2
+                        && i >= 2
+                        && p.row.kind == "exact"
+                        && p.chinese_ends & (1 << (i - 1)) != 0
+                        && (i == 2 || p.ends & (1 << (i - 3)) != 0)
+                        && let Some(left) = p.row.text.chars().next_back()
+                        && let Some(right) = word.chars().next()
+                        && self.lex.reading_conflict(&k[i - 2..e.to], left, right)
+                    {
+                        lm + 10.
+                    } else {
+                        lm
+                    };
                     let kind = match e.kind {
                         "personal" if p.row.kind == "exact" => "personal",
                         "short" | "predict" | "correct" | "partial" => e.kind,
@@ -826,9 +842,19 @@ impl Engine {
             if let Some(a) = analysis {
                 a.rerank(&mut rows, lm, &self.lex, ranker);
             }
+            if let Some(language) = &self.language {
+                ranking::recover(raw, context, &mut rows, &self.lex, lm, &language.topics);
+            }
         }
         if let Some(language) = self.language.as_ref() {
             language::continue_clause(language, raw, window, context, &mut rows);
+            if let Some(ranker) = &self.rank {
+                ranker.finish_clause(self, raw, context, &mut rows);
+            }
+        }
+        if let Some((ranker, lm)) = letters {
+            ranker.dialogue_tail(self, lm, raw, context, &mut rows);
+            ranking::continue_word(&self.lex, lm, raw, context, &mut rows);
         }
         if let Some(scores) = preferences.and_then(|p| p.frequencies.as_ref()) {
             scores.adjust(raw, &mut rows);
@@ -839,7 +865,16 @@ impl Engine {
                 r.cost -= 10.;
             }
         }
-        let mut rows = best(rows, options.limit, |p| p);
+        let mut rows = best(rows, usize::MAX, |p| p);
+        if letters.is_some() {
+            ranking::qualify(raw, context, &mut rows, self, |text| {
+                preferred.is_some_and(|p| text == p)
+                    || preferences
+                        .and_then(|p| p.frequencies.as_ref())
+                        .is_some_and(|s| s.selected(raw, text))
+            });
+        }
+        rows.truncate(options.limit);
         add_raw(&mut rows, raw);
         if options.all_singles && raw.len() == 2 {
             let tail = rows.len();

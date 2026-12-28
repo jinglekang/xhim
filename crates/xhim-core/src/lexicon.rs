@@ -5,6 +5,26 @@ use std::collections::{HashMap, HashSet};
 
 type Word = (String, f64);
 type Index = HashMap<String, Vec<Word>>;
+type Reading = ([char; 2], [u8; 4]);
+
+// Index the first committed character and the most recent key pair.
+// References share the text, full spelling and frequency in cn.
+#[derive(PartialOrd, Ord, PartialEq, Eq)]
+struct Ending {
+    first: char,
+    keys: [u8; 2],
+    group: u32,
+    slot: u16,
+}
+
+pub(crate) struct Completion<'a> {
+    pub code: &'a str,
+    pub word: &'a str,
+    pub tail: &'a str,
+    pub matched: usize,
+    pub cost: f64,
+}
+
 // Longer expressions fall outside the position-specific word scorer.
 pub(crate) const LONG_WORD_KEYS: usize = 10;
 const FREQUENCY_SCALE: f64 = 65e6;
@@ -15,6 +35,12 @@ pub(crate) struct Lexicon {
     pub cn: IndexMap<String, Vec<Word>>,
     #[serde(skip)]
     pub max_cn_keys: usize,
+    #[serde(skip)]
+    conflicts: HashSet<Reading>,
+    #[serde(skip)]
+    endings: Vec<Ending>,
+    #[serde(skip)]
+    readings: HashMap<char, Option<[u8; 2]>>,
     pub en: IndexMap<String, Word>,
     pub variants: Index,
     #[serde(rename = "caseHints")]
@@ -46,7 +72,7 @@ impl Lexicon {
     pub fn read(data: &[u8]) -> Result<Self> {
         let mut lex: Self = serde_json::from_slice(data)?;
         lex.technical.validate()?;
-        for (k, v) in &lex.cn {
+        for (group, (k, v)) in lex.cn.iter().enumerate() {
             ensure!(
                 k.is_ascii()
                     && k.len() % 2 == 0
@@ -57,10 +83,36 @@ impl Lexicon {
             );
             lex.max_cn_keys = lex.max_cn_keys.max(k.len());
             if k.len() == 2 {
+                let keys = k.as_bytes().try_into()?;
+                for (word, _) in v {
+                    let ch = word.chars().next().unwrap();
+                    lex.readings
+                        .entry(ch)
+                        .and_modify(|r| *r = None)
+                        .or_insert(Some(keys));
+                }
                 lex.prefix
                     .entry(k[..1].into())
                     .or_default()
                     .extend(v.iter().take(16).cloned());
+            } else {
+                // A long expression may already be recognisable while typing.
+                // Short words contribute only when their last syllable is entered.
+                let start = if k.len() >= LONG_WORD_KEYS {
+                    4
+                } else {
+                    k.len() - 2
+                };
+                for &keys in k.as_bytes()[start..].as_chunks::<2>().0 {
+                    for (slot, (word, _)) in v.iter().enumerate() {
+                        lex.endings.push(Ending {
+                            first: word.chars().next().unwrap(),
+                            keys,
+                            group: group.try_into()?,
+                            slot: slot.try_into()?,
+                        });
+                    }
+                }
             }
             if (4..=12).contains(&k.len()) {
                 lex.short
@@ -69,6 +121,10 @@ impl Lexicon {
                     .extend(v.iter().take(4).cloned());
             }
         }
+        lex.endings.sort_unstable();
+        lex.endings.dedup();
+        lex.endings.shrink_to_fit();
+        lex.conflicts = lex.reading_conflicts();
         for (k, (word, count)) in &lex.en {
             ensure!(
                 k.is_ascii() && !k.is_empty() && *count > 0. && word.to_ascii_lowercase() == *k,
@@ -239,6 +295,54 @@ impl Lexicon {
         (prior > 0.).then_some((ch, prior))
     }
 
+    pub fn unique_reading(&self, ch: char) -> Option<&str> {
+        std::str::from_utf8(self.readings.get(&ch)?.as_ref()?).ok()
+    }
+
+    // Match the actual text, including polyphonic characters. No need to
+    // reconstruct the spelling of an already committed dictionary entry.
+    pub fn completions(&self, context: &str, raw: &str) -> Vec<Completion<'_>> {
+        let mut result = Vec::new();
+        let Some(&keys) = raw.as_bytes().last_chunk::<2>() else {
+            return result;
+        };
+        let limit = self.max_cn_keys.saturating_sub(raw.len()) / 2;
+        for (i, (at, first)) in context.char_indices().rev().take(limit).enumerate() {
+            let offset = 2 * (i + 1);
+            let end = offset + raw.len();
+            let prefix = &context[at..];
+            let target = (first, keys);
+            let start = self.endings.partition_point(|e| (e.first, e.keys) < target);
+            for e in &self.endings[start..] {
+                if (e.first, e.keys) != target {
+                    break;
+                }
+                let (code, words) = self.cn.get_index(e.group as usize).unwrap();
+                if code.get(offset..end) != Some(raw)
+                    || (end < code.len() && (i == 0 || code.len() < LONG_WORD_KEYS))
+                {
+                    continue;
+                }
+                let (word, cost) = &words[e.slot as usize];
+                let Some(rest) = word.strip_prefix(prefix) else {
+                    continue;
+                };
+                let stop = rest
+                    .char_indices()
+                    .nth(raw.len() / 2)
+                    .map_or(rest.len(), |(j, _)| j);
+                result.push(Completion {
+                    code,
+                    word,
+                    tail: &rest[..stop],
+                    matched: end,
+                    cost: *cost,
+                });
+            }
+        }
+        result
+    }
+
     pub fn chinese_edges(&self, keys: &str) -> &[Word] {
         if !(2..=self.max_cn_keys).contains(&keys.len()) || !keys.len().is_multiple_of(2) {
             return &[];
@@ -246,6 +350,61 @@ impl Lexicon {
         let limit = if keys.len() == 2 { 32 } else { 8 };
         let entries = self.cn.get(keys).map_or(&[][..], Vec::as_slice);
         &entries[..entries.len().min(limit)]
+    }
+
+    // A character can have a valid reading in isolation that is unlikely
+    // inside a known word. Index only mismatches reachable by single edges.
+    fn reading_conflicts(&self) -> HashSet<Reading> {
+        let mut singles = HashMap::<char, Vec<[u8; 2]>>::new();
+        for code in self.cn.keys().filter(|code| code.len() == 2) {
+            let key = code.as_bytes().try_into().unwrap();
+            for (word, _) in self.chinese_edges(code) {
+                singles
+                    .entry(word.chars().next().unwrap())
+                    .or_default()
+                    .push(key);
+            }
+        }
+        let mut conflicts = HashSet::new();
+        for (code, words) in &self.cn {
+            if code.len() != 4 {
+                continue;
+            }
+            for (word, _) in words {
+                let mut chars = word.chars();
+                let pair = [chars.next().unwrap(), chars.next().unwrap()];
+                let (Some(left), Some(right)) = (singles.get(&pair[0]), singles.get(&pair[1]))
+                else {
+                    continue;
+                };
+                for &[a, b] in left {
+                    for &[c, d] in right {
+                        if [a, b, c, d] != code.as_bytes() {
+                            conflicts.insert((pair, [a, b, c, d]));
+                        }
+                    }
+                }
+            }
+        }
+        // A second dictionary reading, even in a longer phrase or name,
+        // is sufficient to protect the pair. This must be order independent.
+        for (code, words) in &self.cn {
+            for (word, _) in words {
+                let mut chars = word.chars();
+                let mut left = chars.next().unwrap();
+                for (right, keys) in chars.zip(code.as_bytes().windows(4).step_by(2)) {
+                    conflicts.remove(&([left, right], keys.try_into().unwrap()));
+                    left = right;
+                }
+            }
+        }
+        conflicts
+    }
+
+    pub(crate) fn reading_conflict(&self, keys: &str, left: char, right: char) -> bool {
+        keys.as_bytes()
+            .try_into()
+            .is_ok_and(|code| self.conflicts.contains(&([left, right], code)))
     }
 
     pub fn edges(

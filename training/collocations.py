@@ -116,9 +116,22 @@ def support(counts, cn, endings, talk, wiki):
     return priors
 
 
-def learned_contexts(cn, endings):
+def phrase_counts():
     source = RAW / BASE
     verify(source, BASE, json.loads(SOURCES.read_bytes())[BASE], False)
     with source.open(encoding="utf8") as f:
-        counts = phrases(f, protected_text())
-    return support(counts, cn, endings, rates("talk"), rates("wiki"))
+        return phrases(f, protected_text())
+
+
+def learned_contexts(cn, endings, closers):
+    import dialogue
+
+    talk, wiki = rates("talk"), rates("wiki")
+    source = RAW / BASE
+    verify(source, BASE, json.loads(SOURCES.read_bytes())[BASE], False)
+    blocked = protected_text()
+    with source.open(encoding="utf8") as lines:
+        contexts = support(phrases(lines, blocked), cn, endings, talk, wiki)
+        lines.seek(0)
+        spoken = dialogue.learn(lines, blocked, closers, talk, wiki)
+    return contexts, spoken

@@ -178,6 +178,12 @@ impl Frequencies {
         self.revision.fetch_add(1, Ordering::Release);
     }
 
+    pub fn selected(&self, code: &str, text: &str) -> bool {
+        let mut buf = [0; EXTENDED];
+        encode(code, text, &mut buf)
+            .is_some_and(|key| self.counts.read().unwrap().entries.contains_key(key))
+    }
+
     pub fn adjust(&self, code: &str, rows: &mut [Candidate]) {
         if !(2..=64).contains(&code.len()) || !code.bytes().all(|b| b.is_ascii_lowercase()) {
             return;

@@ -188,7 +188,8 @@ mod tests {
     use serde_json::{Value, json};
 
     fn read(entries: Value) -> Result<Ranker> {
-        let model = json!({"weights": vec![0.;10], "endings": {}, "contexts": entries});
+        let model =
+            json!({"weights": vec![0.;10], "endings": {}, "contexts": entries,"dialogue":{}});
         Ranker::read(&serde_json::to_vec(&model)?)
     }
 
