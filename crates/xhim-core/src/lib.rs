@@ -245,7 +245,7 @@ impl Engine {
                     "",
                     options,
                     None,
-                    Analysis::new(keys, "", self.language.as_ref(), &self.lex.technical).as_ref(),
+                    Analysis::new(keys, "", self).as_ref(),
                 )
                 .iter()
                 .any(|p| p.row.text.eq_ignore_ascii_case(goal))
@@ -550,7 +550,8 @@ impl Engine {
         // A plausible prefix can recover once the next word is known. Keep
         // the normal beam for short queries and only widen near a close race.
         let names = self.allow_names(raw);
-        let sentence = n >= 8 && self.rank.is_some();
+        let contexts = analysis.and_then(|a| a.contexts.as_ref());
+        let sentence = n >= 8 && self.rank.is_some() || contexts.is_some();
         // Keep additional splits beyond the reading model's full-weight range.
         let (beam, gap, pool) = if analysis.is_some() && n > 24 {
             (40, 12., 64)
@@ -592,10 +593,10 @@ impl Engine {
                 ranking::retain_prefix(lm, &raw[..i], &mut grid[i]);
             }
             if let Some(a) = analysis {
-                a.prune(&mut grid[i], &mut prefixes);
+                a.prune(i, &mut grid[i], &mut prefixes);
             }
             let mut prev = shortlist(std::mem::take(&mut grid[i]), beam, two_syllables && i == 2);
-            if sentence && prev.len() > BEAM {
+            if sentence && contexts.is_none() && prev.len() > BEAM {
                 let ceiling = prev[0].row.cost + gap;
                 prev.truncate(prev.partition_point(|p| p.row.cost <= ceiling).max(BEAM));
             }
@@ -716,7 +717,7 @@ impl Engine {
             }
         }
         if let Some(a) = analysis {
-            a.prune(&mut grid[n], &mut prefixes);
+            a.prune(n, &mut grid[n], &mut prefixes);
         }
         shortlist(grid.pop().unwrap(), options.limit.max(pool), two_syllables)
     }
@@ -731,7 +732,7 @@ impl Engine {
     ) -> Vec<Candidate> {
         let window = context;
         let context = language::clause(window);
-        let analysis = Analysis::new(raw, context, self.language.as_ref(), &self.lex.technical);
+        let analysis = Analysis::new(raw, context, self);
         let pool = self.search(raw, context, options, pins, analysis.as_ref());
         let k = raw.to_ascii_lowercase();
         let ranked = self
@@ -810,10 +811,8 @@ impl Engine {
                 self.rank_numbers(raw, &mut rows);
             }
             ranker.score_mixed_ending(raw, &mut rows);
-            if let Some(a) = analysis
-                && !ranker.keep_short_particle(raw, &mut rows)
-            {
-                a.rerank(&mut rows, lm, &self.lex);
+            if let Some(a) = analysis {
+                a.rerank(&mut rows, lm, &self.lex, ranker);
             }
         }
         if let Some(language) = self.language.as_ref() {

@@ -123,15 +123,19 @@ python training/train_phonetic.py
 |---|---|---|
 |`model/lm.int8.safetensors`|[export.py](../training/export.py)|五元语言模型、组词、同音词、按键、音节、整句复核和分领域统计|
 |`model/lexicon.json`|[lexicon.py](../training/lexicon.py) 生成基础索引，[recall.py](../training/recall.py) 在导出时补充整词|双拼索引 `cn`、英文词表 `en`、术语列表 `pinned`、备选写法 `variants`、上下文提示 `caseHints` 和技术词拼写与搭配 `technical`|
-|`model/rank.json`|[rank.py](../training/rank.py)|`weights` 为 [解码器](../crates/xhim-core/src/lib.rs) 的 10 个排序系数，`endings` 为句末单字的权重表|
+|`model/rank.json`|[rank.py](../training/rank.py)|`weights` 为 [解码器](../crates/xhim-core/src/lib.rs) 的 10 个排序系数，`endings` 为句末单字的权重表，`contexts` 为三音节搭配分数|
 
-若已保留同一轮的 `data/reports/rank.json` 与 `data/processed/talk.txt`，可复用拟合好的系数，只重算句末统计并导出 `model/rank.json`。缺少系数时按完整训练流程执行。更新程序时需一同更新排序文件。
+`--export-only` 沿用 `data/reports/rank.json` 的 10 个系数，重算句末统计与三音节搭配，写入 `model/rank.json`。需要同一轮的词典与神经权重、万象基础词表 `data/raw/jichu.dict.yaml`、`data/processed/talk.txt`、`data/processed/language/` 中的 `talk.counts` 和 `wiki.counts`，以及 [protected_text](../training/language_data.py) 读取的评测文件。材料不全时按完整训练流程执行。
 
 ```powershell
 .\.venv\Scripts\python.exe training/rank.py --export-only
 ```
 
 [排序器](../crates/xhim-core/src/ranking.rs)把当前分句末尾视为可能的句尾。训练时只统计普通话训练片段中的非首位汉字，要求出现至少 24 次且至少 90% 位于末尾。以加一平滑后的句末对数几率减去全体汉字的对应值，权重限制在 0 到 5。当前语料选出了「啊、吗、吧、哦、呢、啦、呀、喔」。纯中文输入只给一条受支持的完整路径加分，且最多领先原首选 1 个代价单位。已识别的强整词和单独输入的无上文单字保持原排序。续打从原始按键重新计算，搜索过程不累积句末分。
+
+[搭配训练](../training/collocations.py)将万象基础词表中的三、四字词按词面去重，取最大词频，先排除评测集的完整文本。分别以开头和结尾的两个字为上下文，统计哪些单字和词经常与同一批上下文搭配。每个参与比较的表达至少需要 40 种上下文，两者至少共享 10 种。只给对话中相对频率高于百科的单字推断新搭配，保留同码高频整词和句末语气词的优先级。`contexts` 按六个双拼键索引，每项记录三字文本、首段字数和对数分数。
+
+[解码时](../crates/xhim-core/src/ranking/collocations.rs)，当前分句没有左文、按键为 6 至 12 个小写字母且长度为偶数时，检查开头和末尾各三个音节。命中搭配时，搜索多保留一些合法中文路径，整句重排后结合成词分复核。句尾「二字加一字」的证据在续打后失效。「一字加二字」若要改动前面的同音字，重叠词的成词分和整句对话分必须同时支持。个人调频最后生效。
 
 三音节整词与「一字加二字」「二字加一字」竞争时，结合词典路径与组词模型评分。在长串搜索中，首个三字词获得的补偿最多抵消它与当前最佳前缀的差距。整句重排保留已有的词边界，切分相同的前五条路径可用句中二字词的成词证据打破接近的分数。
 

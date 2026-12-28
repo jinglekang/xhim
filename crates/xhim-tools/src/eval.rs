@@ -41,6 +41,7 @@ fn fingerprint() -> Result<String> {
         include_str!("../../xhim-core/src/language.rs"),
         include_str!("../../xhim-core/src/language/technical.rs"),
         include_str!("../../xhim-core/src/ranking.rs"),
+        include_str!("../../xhim-core/src/ranking/collocations.rs"),
         include_str!("../../xhim-core/src/frequency.rs"),
         include_str!("../../xhim-core/src/compose.rs"),
         include_str!("../../xhim-core/src/compose/preedit.rs"),

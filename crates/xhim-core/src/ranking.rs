@@ -1,3 +1,6 @@
+mod collocations;
+pub(super) use collocations::Contexts;
+
 use super::{Candidate, Features, Model, Route};
 use anyhow::{Result, ensure};
 use serde::Deserialize;
@@ -7,6 +10,8 @@ use std::collections::HashMap;
 pub(super) struct Ranker {
     pub weights: Features,
     endings: HashMap<char, f64>,
+    #[serde(default)]
+    contexts: HashMap<String, Vec<collocations::Association>>,
 }
 
 // Without explicit entries, require at least one plausible whole word.
@@ -33,6 +38,7 @@ impl Ranker {
                 .all(|(ch, v)| ('一'..='鿿').contains(ch) && (0.0..=5.0).contains(v)),
             "Invalid ending score"
         );
+        collocations::validate(&model.contexts)?;
         Ok(model)
     }
 

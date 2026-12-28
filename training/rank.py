@@ -54,8 +54,12 @@ def learned_endings():
 def export_rank(weights):
     if len(weights) != 10 or not all(math.isfinite(x) for x in weights):
         raise ValueError("Expected ten finite ranking weights")
-    rank = {"weights": weights, "endings": learned_endings()}
-    data = (json.dumps(rank, ensure_ascii=False, allow_nan=False)+"\n").encode("utf8")
+    from collocations import learned_contexts
+
+    endings = learned_endings()
+    cn = json.loads((MODEL / "lexicon.json").read_bytes())["cn"]
+    rank = {"weights": weights, "endings": endings, "contexts": learned_contexts(cn, endings)}
+    data = (json.dumps(rank, ensure_ascii=False, allow_nan=False, separators=(",", ":"))+"\n").encode("utf8")
     size = deployment_size((MODEL / "lm.int8.safetensors").stat().st_size,
                            (MODEL / "lexicon.json").stat().st_size, len(data))
     (MODEL / "rank.json").write_bytes(data)
@@ -96,7 +100,7 @@ def train():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--export-only", action="store_true",
-                        help="Reuse fitted coefficients from data/reports/rank.json and recompute clause endings")
+                        help="Reuse fitted coefficients from data/reports/rank.json and recompute ending and collocation scores")
     if parser.parse_args().export_only:
         weights = json.loads((REPORTS/"rank.json").read_text(encoding="utf8"))["weights"]
     else:

@@ -11,18 +11,14 @@ pub(super) struct Analysis<'a> {
     raw: &'a str,
     model: &'a Language,
     terms: &'a Technical,
+    pub(super) contexts: Option<ranking::Contexts<'a>>,
     keys: Option<Evidence>,
     phonetic: Option<Vec<[f32; 60]>>,
 }
 
 impl<'a> Analysis<'a> {
-    pub(super) fn new(
-        raw: &'a str,
-        context: &str,
-        model: Option<&'a Language>,
-        terms: &'a Technical,
-    ) -> Option<Self> {
-        let model = model?;
+    pub(super) fn new(raw: &'a str, context: &str, engine: &'a super::Engine) -> Option<Self> {
+        let model = engine.language.as_ref()?;
         if !(6..=64).contains(&raw.len())
             || (raw.len() <= 8 && context.ends_with(|c: char| !c.is_ascii_alphabetic()))
             || !raw.bytes().all(|b| b.is_ascii_lowercase())
@@ -33,7 +29,8 @@ impl<'a> Analysis<'a> {
         Some(Self {
             raw,
             model,
-            terms,
+            terms: &engine.lex.technical,
+            contexts: engine.rank.as_ref().and_then(|r| r.contexts(raw, context)),
             keys,
             phonetic: model.phonetic.evaluate(raw, &model.reviewer),
         })
@@ -200,7 +197,10 @@ impl<'a> Analysis<'a> {
             row.cost -= floor - previous;
         }
     }
-    pub(super) fn prune(&self, rows: &mut Vec<Route>, prefixes: &mut Vec<Prefix>) {
+    pub(super) fn prune(&self, end: usize, rows: &mut Vec<Route>, prefixes: &mut Vec<Prefix>) {
+        if let Some(hints) = &self.contexts {
+            hints.retain(rows, end);
+        }
         if rows.len() < 2 {
             for r in rows {
                 r.search_cost = r.row.cost;
@@ -231,9 +231,20 @@ impl<'a> Analysis<'a> {
         );
     }
 
-    pub(super) fn rerank(&self, rows: &mut Vec<Candidate>, lm: &Model, lex: &super::Lexicon) {
-        self.rank_splits(rows, lm, lex);
-        self.collocations(rows, lm);
+    pub(super) fn rerank(
+        &self,
+        rows: &mut Vec<Candidate>,
+        lm: &Model,
+        lex: &super::Lexicon,
+        ranker: &ranking::Ranker,
+    ) {
+        if !ranker.keep_short_particle(self.raw, rows) {
+            self.rank_splits(rows, lm, lex);
+            self.collocations(rows, lm);
+        }
+        if let Some(hints) = &self.contexts {
+            hints.adjust(ranker, lm, &self.model.grammar, rows);
+        }
     }
 
     fn rank_splits(&self, rows: &mut Vec<Candidate>, lm: &Model, lex: &super::Lexicon) {

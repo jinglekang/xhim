@@ -319,6 +319,20 @@ fn check_first(keys: &str, goal: &str) {
 }
 
 #[test]
+fn conversational_endings_preserve_readings_and_continued_words() {
+    for (keys, goal) in [
+        ("keyime", "可以么"),
+        ("keyima", "可以吗"),
+        ("ngysme", "能用么"),
+        ("ngysma", "能用吗"),
+        ("xitsbwff", "系统备份"),
+        ("wfhxbwjk", "文化背景"),
+    ] {
+        check_first(keys, goal);
+    }
+}
+
+#[test]
 fn sentence_ranking_preserves_words_spelling_and_personal_choices() {
     for (keys, goal) in [
         ("woqujpni", "我去接你"),

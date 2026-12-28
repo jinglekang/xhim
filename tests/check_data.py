@@ -134,12 +134,41 @@ def check_endings():
     assert not {"把", "试", "呀", "哦", "X"} & scores.keys()
 
 
+def check_collocations():
+    from collocations import phrases, support
+
+    lines = ["甲乙丙\ta b c\t90", "甲乙丙\ta b c\t50", "乙丙丁\tb c d\t60",
+             "丁戊己\td e f\t0", "A乙丙\ta b c\t99"]
+    assert phrases(lines, {"乙丙丁"}) == {"甲乙丙": 90}
+
+    # Only the longer expression was seen next to the held-out pair.
+    pairs = {f"ab{chr(97+i//26)}{chr(97+i%26)}": chr(0x4e10+i)+"丁" for i in range(80)}
+    cn = {code: [(pair, 9)] for code, pair in pairs.items()}
+    cn.update({"jx": [("甲", 12)], "yibk": [("乙丙", 8)]})
+    def estimate(suffix, n=40, blocked=None, talk=.01):
+        def join(word, pair):
+            return pair+word if suffix else word+pair
+        counts = {join("甲", p): 500 for p in list(pairs.values())[:n]}
+        counts.update({join("乙丙", p): 600 for p in pairs.values()})
+        return support(counts, cn, blocked or {}, {"甲": talk}, {"甲": .001})
+
+    code = list(pairs)[-1]
+    assert estimate(False)["jx"+code][0][:2] == ("甲"+pairs[code], 1)
+    assert estimate(True)[code+"jx"][0][:2] == (pairs[code]+"甲", 2)
+    assert not estimate(False, n=39)
+    assert not estimate(False, talk=.001)
+    cn["jx"].append(("加", 8))
+    assert not estimate(True, blocked={"加": 4.})
+    assert estimate(False, blocked={"加": 4.})
+
+
 def check_daily():
     cases = json.loads(Path(__file__).with_name("daily.json").read_text(encoding="utf8"))
     assert {k: len(rows) for k, rows in cases.items()} == {
         "chat": 40, "office": 40, "online": 40, "punctuation": 30, "typo": 60,
         "mixChat": 20, "mixOffice": 20, "mixCode": 20, "mixMany": 20, "mixDigits": 20,
-        "literal": 20, "mixGuard": 20, "mixBoundary": 20, "collision": 20, "continuation": 20}
+        "literal": 20, "mixGuard": 20, "mixBoundary": 20, "collision": 20, "continuation": 20,
+        "spoken": 60, "spokenGuard": 40, "spokenFollow": 20, "spokenContrast": 20}
     seen = set()
     codes = set()
     punctuation = {"，": ",", "。": ".", "\n": "\n"}
@@ -162,6 +191,7 @@ check_deployment_rows()
 check_direct_words()
 check_spelling_clues()
 check_associations()
+check_collocations()
 check_daily()
 
 for py,key in {"a":"aa","ang":"ah","an":"an","er":"er","eng":"eg","ai":"ai","e":"ee","xiao":"xn",
