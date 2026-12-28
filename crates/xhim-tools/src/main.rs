@@ -24,7 +24,7 @@ cargo xhim eval words|frequent|context|daily
 cargo xhim replay
 cargo xhim check [--dev | --strict]
 cargo xhim fetch-model
-cargo xhim package  (Windows x64 MSI / Linux Fcitx 5)";
+cargo xhim package  (Windows MSI / Ubuntu .deb / Arch Linux .pkg.tar.zst)";
 
 const MODEL_FILES: [&str; 3] = ["lm.int8.safetensors", "lexicon.json", "rank.json"];
 

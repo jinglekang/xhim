@@ -2,7 +2,7 @@
 
 行鹤（XHIM）是用 Rust 编写的离线输入法引擎，支持小鹤双拼和英文混打。输入 `woysaixpddma` 可以得到「我用AI写代码」。同一组按键 `ai`，接在「我」后面首选「爱」，接在「生成式」后面首选「AI」。
 
-从 [GitHub Releases](https://github.com/jinglekang/xhim/releases/latest) 下载 [Windows x64 安装包](docs/WINDOWS.md#安装)或 [Linux Fcitx 5 插件](docs/FCITX.md)。安装包已包含离线模型，两端共用 Rust 输入引擎，支持分步选词和本地学习。
+从 [GitHub Releases](https://github.com/jinglekang/xhim/releases/latest) 下载 [Windows x64 安装包](docs/WINDOWS.md#安装)或 [Ubuntu 和 Arch Linux 的 Fcitx 5 安装包](docs/FCITX.md#安装)。安装包已包含离线模型，两端共用 Rust 输入引擎，支持分步选词和本地学习。
 
 ## 快速开始
 

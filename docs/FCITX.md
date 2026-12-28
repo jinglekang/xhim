@@ -4,55 +4,73 @@
 
 GTK/Qt/Electron、X11/XWayland/原生 Wayland 的区别、光标单位及回归命令见[桌面兼容性审查与验证](FCITX-COMPATIBILITY.md)。
 
-## Ubuntu 24.04 和 26.04
+## 安装
 
-行鹤支持 Fcitx 5.1.7 及以上版本。Ubuntu 24.04 的 5.1.7 和 26.04 的 5.1.19 都可以从系统仓库安装。两个版本的 x86_64 桌面可以共用在 Ubuntu 24.04 上构建的插件包。
+从[发布页](https://github.com/jinglekang/xhim/releases/latest)下载对应系统的 x86_64 安装包。包内已含插件、注册文件、图标、离线模型和数据许可。以下命令在下载目录执行，通配符只应匹配一个版本。
 
-首次配置 Fcitx 5 时，在桌面终端运行以下命令。用当前用户执行 `im-config`，然后注销并重新登录。
+如果曾手动解压旧包到系统目录，先退出 Fcitx 5，用 `tar -tzf 旧包.tar.gz` 核对清单，只移除先前解压的行鹤专属文件。保留共享目录和个人词库，避免用全局覆盖参数跳过 pacman 的文件冲突检查。
+
+### Ubuntu 24.04 和 26.04
+
+两个版本共用在 Ubuntu 24.04 上构建的 `.deb`。APT 会从系统软件源安装缺少的运行依赖。
 
 ```sh
 sudo apt update
-sudo apt install fcitx5 fcitx5-config-qt fcitx5-frontend-all im-config
-im-config -n fcitx5
+sudo apt install ./xhim-*-fcitx5-ubuntu-x86_64.deb
 ```
 
-已有 Ubuntu 安装包可直接按[安装和启用](#安装和启用)操作。插件目录在 Ubuntu x86_64 上是 `/usr/lib/x86_64-linux-gnu/fcitx5/`，Arch Linux 的 `/usr/lib/fcitx5/` 包无法直接使用。
+首次使用 Fcitx 5 时，用当前用户执行 `im-config -n fcitx5`，然后注销并重新登录。如果系统关闭了推荐包安装，可用 `sudo apt install fcitx5-config-qt fcitx5-frontend-all im-config` 补齐桌面组件。
+
+### Arch Linux
+
+```sh
+sudo pacman -U ./xhim-*-fcitx5-arch-x86_64.pkg.tar.zst
+```
+
+pacman 会安装缺少的运行依赖。需要图形配置工具时可运行 `sudo pacman -S --needed fcitx5-configtool`。首次使用 Fcitx 5 时，按[桌面环境的设置方式](https://wiki.archlinux.org/title/Fcitx5)启用框架。
+
+## 启用行鹤
+
+安装包只部署系统文件，保留当前用户的输入法列表和桌面设置。
+
+1. 启动或重新启动 Fcitx 5，运行 `fcitx5-configtool`，在输入法列表中添加「行鹤输入法」（XHIM）。找不到时取消「仅显示当前语言」过滤。
+2. 切换到行鹤，在文本编辑器中输入 `nihc`，按空格应得到「你好」。再试 `aidamoxk` 和 `ciku`，首选分别为「AI大模型」和「词库」。
+
+## 升级和卸载
+
+升级前先结束正在输入的内容并退出 Fcitx 5。下载新版后重复对应系统的安装命令，再启动 Fcitx 5。已经添加过的行鹤无需重复添加。从 GitHub 下载的本地包不会随系统自动更新。
+
+卸载时先在配置工具中移除行鹤并退出 Fcitx 5。Ubuntu 运行 `sudo apt remove fcitx5-xhim`，Arch Linux 运行 `sudo pacman -R fcitx5-xhim`。两者都会保留个人词库。
 
 ## 构建
 
-在目标发行版安装 Fcitx 5、对应的 Core 开发包、Rust 稳定版、支持 C++20 的编译器、`pkg-config`、GNU tar、gzip 和 coreutils。Ubuntu 上安装编译依赖可运行 `sudo apt install build-essential pkg-config libfcitx5core-dev`。可先用以下命令确认开发包和运行时版本。
+使用 Rust 稳定版、Cargo 和 Fcitx 5.1.7 及以上版本。在目标发行版安装构建依赖。
 
 ```sh
-pkg-config --modversion Fcitx5Core
-fcitx5 --version
+# Ubuntu
+sudo apt install build-essential dpkg-dev pkg-config curl fcitx5 libfcitx5core-dev
+
+# Arch Linux
+sudo pacman -S --needed base-devel curl fcitx5
 ```
 
-安装 curl 后，在仓库根目录用普通用户下载配套模型并打包。已有[自行训练的模型](TRAINING.md)时跳过下载。
+在仓库根目录以普通用户执行。已有[自行训练的模型](TRAINING.md)时跳过下载。
 
 ```sh
 cargo xhim fetch-model
 cargo xhim package
 ```
 
-产物为 `release/xhim-<版本>-fcitx5-<架构>.tar.gz`，包含插件、Fcitx 注册文件、折纸鹤图标、模型与许可文件。打包时从 `pkg-config` 读取当前发行版的库目录结构，保留 `lib`、`lib64` 或多架构目录。安装包面向标准 `/usr` 布局。跨发行版或处理器架构使用时，请在目标环境重新打包。
+构建命令按 `/etc/os-release` 识别当前系统，从 `pkg-config` 读取 Fcitx 插件目录。版本来自 Cargo 工作区。
 
-打包会在临时目录启动隔离的 `fcitx5`，加载待发布的插件和模型，通过模拟 InputContext 逐键验证预编辑、分词、选词、翻页、分步造词、调频输入、数字、标点、焦点和敏感输入框。退出后重新打开临时个人词库，检查造词结果。验证通过才生成安装包。测试模块和临时词库均留在打包进程的临时目录，结束后自动删除。真实桌面的工具包、协议和候选窗定位按兼容性文档单独验收。
+| 构建环境 | 打包工具 | x86_64 产物 |
+| --- | --- | --- |
+| Ubuntu | `dpkg-shlibdeps`、`dpkg-gencontrol`、`dpkg-deb` | `release/xhim-<版本>-fcitx5-ubuntu-x86_64.deb` |
+| Arch Linux | `makepkg` | `release/xhim-<版本>-fcitx5-arch-x86_64.pkg.tar.zst` |
 
-如果只需要编译共享库，可运行 `cargo build --locked --release -p xhim-fcitx`。完整安装还需要包里的配置、图标和模型。
+打包后从成品提取插件和模型，启动隔离的 Fcitx 5 进程，逐键验证预编辑、分词、选词、翻页、分步造词、调频、数字、标点、焦点和敏感输入框。退出后重新打开临时个人词库检查造词结果。验证通过才向 `release/` 写入安装包。测试模块和临时词库不会进入安装包。GitHub Release 工作流还会用对应的包管理器验证安装和卸载。
 
-## 安装和启用
-
-1. 确认当前桌面已使用 Fcitx 5。升级时先完成输入并退出正在运行的 Fcitx 5。
-2. [发布页](https://github.com/jinglekang/xhim/releases/latest)提供带 `ubuntu` 和 `arch` 标记的独立包。Ubuntu 24.04 和 26.04 共用 `ubuntu` 包。将下例中的路径换成对应发行版的安装包，检查内容后再解包到系统目录。
-
-   ```sh
-   package=xhim-0.1.4-fcitx5-ubuntu-x86_64.tar.gz
-   tar -tzf "$package"
-   sudo tar --no-overwrite-dir -xzf "$package" -C /
-   ```
-
-3. 启动 Fcitx 5，运行 `fcitx5-configtool` 打开配置工具，在输入法列表中添加「行鹤输入法」（XHIM）。找不到时取消「仅显示当前语言」过滤。
-4. 切换到行鹤，在文本编辑器中输入 `nihc`，按空格应得到「你好」。再试 `aidamoxk` 和 `ciku`，首选分别为「AI大模型」和「词库」。
+只编译共享库可运行 `cargo build --locked --release -p xhim-fcitx`。完整安装还需要包里的配置、图标和模型。
 
 ## 输入
 
@@ -73,5 +91,4 @@ cargo xhim package
 - 主动改选并上屏后，单字只在单独输入时调频，中文词和中英词组可在连打时参与排序。超过 16 键的组合只学习可明确区分的改选词段。[调频规则](WINDOWS.md#常用词调频)与 Windows 端一致。
 - 个人词库和调频数据保存在 Fcitx 用户数据目录下的 `xhim/user.db`，默认是 `~/.local/share/fcitx5/xhim/user.db`。数据库打不开时仍可使用基础模型，可查看同目录下 `logs/xhim.log` 的诊断信息。
 - 应用提供周围文本时，行鹤只在组合开始或转换独立标点时读取选区前最多 64 个字符。密码、敏感和禁用输入法的输入框直接透传，切换到这些状态会取消现有组合。
-- 输入法列表缺少行鹤时，检查 `/usr/share/fcitx5/addon/xhim.conf` 和 `/usr/share/fcitx5/inputmethod/xhim.conf`。可选中却无法输入时，检查 `/usr/share/fcitx5/xhim/` 的模型是否完整，以及 `$(pkg-config --variable=libdir Fcitx5Core)/fcitx5/libxhim_fcitx.so` 是否位于当前系统的插件目录。
-- 卸载时先在配置工具中移除行鹤并退出 Fcitx 5，按原安装包的文件清单删除行鹤专属文件。保留共享目录，个人词库可单独备份或删除。
+- 输入法列表缺少行鹤时，检查 `/usr/share/fcitx5/addon/xhim.conf` 和 `/usr/share/fcitx5/inputmethod/xhim.conf`。可选中却无法输入时，检查 `/usr/share/fcitx5/xhim/` 的模型是否完整。Ubuntu 用 `dpkg -L fcitx5-xhim` 查看安装清单，Arch Linux 用 `pacman -Ql fcitx5-xhim`。

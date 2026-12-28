@@ -1,0 +1,13 @@
+Source: fcitx5-xhim
+Section: utils
+Priority: optional
+Maintainer: XHIM <jinglekang@users.noreply.github.com>
+Homepage: https://github.com/jinglekang/xhim
+
+Package: fcitx5-xhim
+Architecture: any
+Depends: fcitx5 (>= 5.1.7), ${shlibs:Depends}
+Recommends: fcitx5-config-qt, fcitx5-frontend-all, im-config
+Description: Offline Xiaohe Shuangpin and English input method for Fcitx 5
+ XHIM blends Chinese and English input with an offline model and a
+ per-user dictionary.

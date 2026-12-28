@@ -136,7 +136,9 @@ fn concurrent_clients_increment_the_same_rows_and_sync_by_revision() -> Result<(
         a.record(code, "测试");
     }
     b.record("test", "test");
-    b.refresh()?;
+    // Refresh reads external changes but does not wait for a busy writer to retry.
+    wait_for_writes(&a);
+    wait_for_writes(&b);
     a.refresh()?;
     b.refresh()?;
     assert_eq!(

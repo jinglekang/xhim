@@ -1,0 +1,16 @@
+pkgname=fcitx5-xhim
+pkgver=${XHIM_VERSION:?}
+pkgrel=1
+pkgdesc='Offline Xiaohe Shuangpin and English input method for Fcitx 5'
+arch=('x86_64')
+url='https://github.com/jinglekang/xhim'
+license=('LicenseRef-unknown')
+depends=('fcitx5>=5.1.7' 'glibc' 'libgcc_s.so' 'libstdc++.so')
+optdepends=('fcitx5-configtool: graphical input method setup')
+options=('!debug')
+
+package() {
+    cp -R "$startdir/image/usr" "$pkgdir/"
+    # makepkg reads ELF dependencies from executable files.
+    chmod 755 "$pkgdir/usr/lib/fcitx5/libxhim_fcitx.so"
+}

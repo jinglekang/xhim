@@ -1,5 +1,6 @@
 #[path = "../../../../resources/icon.rs"]
 mod icon;
+mod native;
 
 use super::{cargo, execute};
 use anyhow::{Context, Result, ensure};
@@ -27,6 +28,7 @@ fn install(source: &Path, dest: &Path) -> Result<()> {
 }
 
 pub(super) fn package(root: &Path, target: &Path, version: &str, build: &Path) -> Result<PathBuf> {
+    let distro = native::Distribution::detect(&fs::read_to_string("/etc/os-release")?)?;
     execute(
         cargo()
             .args([
@@ -39,36 +41,34 @@ pub(super) fn package(root: &Path, target: &Path, version: &str, build: &Path) -
             ])
             .arg(target),
     )?;
-    // Preserve the distribution's lib, lib64 or multiarch suffix under /usr.
     let prefix = PathBuf::from(pkg_config(&["--variable=prefix"])?);
+    ensure!(
+        prefix == Path::new("/usr"),
+        "请使用发行版提供的 Fcitx 5 开发包"
+    );
     let lib = PathBuf::from(pkg_config(&["--variable=libdir"])?);
     let lib = lib
         .strip_prefix(&prefix)
         .context("Fcitx 库目录位于安装前缀之外")?;
     ensure!(
-        lib.components().all(|c| matches!(c, Component::Normal(_))),
+        !lib.as_os_str().is_empty() && lib.components().all(|c| matches!(c, Component::Normal(_))),
         "无效的 Fcitx 库目录"
     );
 
-    let image = build.join("image");
+    let image = distro.image(build);
     let usr = image.join("usr");
-    let addons = usr.join(lib).join("fcitx5");
+    let addons = lib.join("fcitx5");
+    let plugin = usr.join(&addons).join("libxhim_fcitx.so");
     let data = usr.join("share/fcitx5");
     let src = root.join("crates/xhim-fcitx");
-    install(
-        &target.join("release/libxhim_fcitx.so"),
-        &addons.join("libxhim_fcitx.so"),
-    )?;
+    install(&target.join("release/libxhim_fcitx.so"), &plugin)?;
     install(&src.join("xhim-addon.conf"), &data.join("addon/xhim.conf"))?;
     install(&src.join("xhim.conf"), &data.join("inputmethod/xhim.conf"))?;
-    for file in [
-        "lm.int8.safetensors",
-        "lexicon.json",
-        "rank.json",
+    for file in crate::MODEL_FILES.into_iter().chain([
         "jieba-LICENSE.txt",
         "pypinyin-LICENSE.txt",
         "wanxiang-LICENSE.txt",
-    ] {
+    ]) {
         install(
             &root.join("model").join(file),
             &data.join("xhim").join(file),
@@ -81,23 +81,21 @@ pub(super) fn package(root: &Path, target: &Path, version: &str, build: &Path) -
         icon::png(&fs::read(root.join("resources/xhim.ico"))?),
     )?;
 
-    verify(build, &src, &addons, &data, &prefix)?;
-    let archive = build.join(format!(
-        "xhim-{version}-fcitx5-{}.tar.gz",
-        env::consts::ARCH
-    ));
-    execute(
-        Command::new("tar")
-            .args(["--owner=0", "--group=0", "-czf"])
-            .arg(&archive)
-            .arg("-C")
-            .arg(image)
-            .arg("usr"),
+    let package = distro.pack(build, version, &plugin)?;
+    let extracted = build.join("extracted");
+    distro.extract(&package, &extracted)?;
+    let installed = extracted.join("usr");
+    verify(
+        build,
+        &src,
+        &installed.join(addons),
+        &installed.join("share/fcitx5"),
+        &prefix,
     )?;
-    Ok(archive)
+    Ok(package)
 }
 
-// Load the staged plugin with an instrumented test InputContext on an isolated
+// Load the packaged plugin with an instrumented test InputContext on an isolated
 // Fcitx event loop. Real toolkit/protocol validation is documented separately.
 // The test module, profile and personal database all stay outside the archive.
 fn verify(build: &Path, src: &Path, addons: &Path, data: &Path, prefix: &Path) -> Result<()> {

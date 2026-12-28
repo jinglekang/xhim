@@ -100,6 +100,12 @@ pub fn run() -> Result<()> {
     let output = release.join(artifact.file_name().unwrap());
     let mut file = tempfile::NamedTempFile::new_in(&release)?;
     io::copy(&mut fs::File::open(artifact)?, &mut file)?;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o644))?;
+    }
     file.persist(&output)?;
     println!("{}", output.display());
     Ok(())

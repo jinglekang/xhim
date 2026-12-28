@@ -31,7 +31,10 @@ jobs:
     steps:
       - name: Install Arch Linux dependencies
         if: matrix.platform == 'arch'
-        run: pacman -Syu --needed --noconfirm git rust fcitx5
+        run: |
+          pacman -Syu --needed --noconfirm git rust fcitx5
+          useradd --create-home --user-group builder
+          echo "CARGO_HOME=/home/builder/.cargo" >> "$GITHUB_ENV"
 
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -52,7 +55,7 @@ jobs:
         if: matrix.platform == 'ubuntu'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config fcitx5 libfcitx5core-dev
+          sudo apt-get install -y --no-install-recommends build-essential dpkg-dev pkg-config fcitx5 libfcitx5core-dev
 
       - name: Download and verify model
         run: cargo xhim fetch-model
@@ -64,7 +67,37 @@ jobs:
         run: cargo xhim replay
 
       - name: Build and verify package
+        if: matrix.platform != 'arch'
         run: cargo xhim package
+
+      - name: Build and verify package as an unprivileged user
+        if: matrix.platform == 'arch'
+        run: |
+          mkdir -p release
+          chown -R builder:builder "$CARGO_HOME" "$CARGO_TARGET_DIR" model release
+          runuser -u builder -- cargo xhim package
+
+      - name: Test native installation and removal
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          plugin="$(pkg-config --variable=libdir Fcitx5Core)/fcitx5/libxhim_fcitx.so"
+          model=/usr/share/fcitx5/xhim/lm.int8.safetensors
+          if [[ "${{ matrix.platform }}" == arch ]]; then
+            pacman -U --noconfirm release/*.pkg.tar.zst
+            pacman -Qk fcitx5-xhim
+          else
+            sudo apt-get install -y --no-install-recommends ./release/*.deb
+          fi
+          test -s "$plugin"
+          cmp "$model" model/lm.int8.safetensors
+          if [[ "${{ matrix.platform }}" == arch ]]; then
+            pacman -R --noconfirm fcitx5-xhim
+          else
+            sudo apt-get remove -y fcitx5-xhim
+          fi
+          test ! -e "$plugin"
+          test ! -e "$model"
 
       - name: Upload package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -93,12 +126,11 @@ jobs:
         run: |
           version=${GITHUB_REF_NAME#v}
           windows="xhim-$version-windows-x64.msi"
-          linux="xhim-$version-fcitx5-x86_64.tar.gz"
-          ubuntu="xhim-$version-fcitx5-ubuntu-x86_64.tar.gz"
-          arch="xhim-$version-fcitx5-arch-x86_64.tar.gz"
+          ubuntu="xhim-$version-fcitx5-ubuntu-x86_64.deb"
+          arch="xhim-$version-fcitx5-arch-x86_64.pkg.tar.zst"
           mv "windows/$windows" "$windows"
-          mv "ubuntu/$linux" "$ubuntu"
-          mv "arch/$linux" "$arch"
+          mv "ubuntu/$ubuntu" "$ubuntu"
+          mv "arch/$arch" "$arch"
           sha256sum "$windows" "$ubuntu" "$arch" > SHA256SUMS
           docs="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs"
           gh release create "$GITHUB_REF_NAME" --verify-tag \
