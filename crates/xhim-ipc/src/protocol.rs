@@ -19,6 +19,7 @@ pub enum Request {
         owner: isize,
         revision: usize,
     },
+    Hide,
     Learn,
 }
 
@@ -35,6 +36,9 @@ pub struct Preview {
     pub selection: Range<usize>,
     pub reverse: bool,
     pub digits: bool,
+    /// Same order as the popup, including prefix choices. Selection is absolute.
+    pub choices: Vec<String>,
+    pub highlighted: usize,
 }
 
 #[derive(Serialize, Deserialize)]

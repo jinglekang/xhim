@@ -30,6 +30,11 @@ pub enum Key {
     Type(char),
     Punctuation(char),
     Pick(usize),
+    /// Absolute selection by an application that renders the candidate list.
+    Candidate {
+        index: usize,
+        confirm: bool,
+    },
     Confirm,
     Step(bool),
     Page(bool),

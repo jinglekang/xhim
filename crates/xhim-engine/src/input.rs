@@ -134,7 +134,10 @@ impl Learning {
 
 impl Input {
     pub fn learning(&self, key: Key, engine: &Engine, text: &str) -> Option<Learning> {
-        if !matches!(key, Key::Pick(_) | Key::Confirm) {
+        if !matches!(
+            key,
+            Key::Pick(_) | Key::Confirm | Key::Candidate { confirm: true, .. }
+        ) {
             return None;
         }
         let assembled = self.edit.assembled_word(engine, &self.candidates, text);
@@ -212,9 +215,17 @@ impl Input {
                 self.highlight(next);
                 return Outcome::Preview;
             }
-            Pick(_) | Confirm | Lock(false) => {
+            Candidate {
+                index,
+                confirm: false,
+            } => {
+                self.highlight(index);
+                return Outcome::Preview;
+            }
+            Pick(_) | Candidate { confirm: true, .. } | Confirm | Lock(false) => {
                 let index = match key {
                     Pick(row) => self.page() * PAGE + row,
+                    Candidate { index, .. } => index,
                     _ => self.highlighted,
                 };
                 let Some(choice) = self.choices.get(index) else {
@@ -227,9 +238,7 @@ impl Input {
                     Choice::Prefix(prefix) => {
                         self.undo_step = self.edit.lock_prefix(&self.candidates, prefix);
                     }
-                    Choice::Whole(i)
-                        if matches!(key, Pick(_) | Confirm) && !self.edit.is_local() =>
-                    {
+                    Choice::Whole(i) if key != Lock(false) && !self.edit.is_local() => {
                         return Outcome::Commit(self.candidates.text(*i));
                     }
                     Choice::Whole(i) => {

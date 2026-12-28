@@ -1,4 +1,5 @@
 mod actions;
+mod candidates;
 mod caret;
 mod edit;
 mod mode;
@@ -40,11 +41,13 @@ struct State {
     actions: OnceCell<actions::Actions>,
     revision: Cell<usize>,
     location: Cell<Option<caret::Anchor>>,
+    ui: ITfUIElementMgr,
+    list: RefCell<Option<windows::core::ComObject<candidates::List>>>,
     _lifetime: Lifetime,
 }
 
 impl State {
-    fn new(client: u32, local: Option<&LocalService>) -> Rc<Self> {
+    fn new(client: u32, local: Option<&LocalService>, ui: ITfUIElementMgr) -> Rc<Self> {
         let endpoint = OnceCell::new();
         if let Some(service) = local {
             let _ = endpoint.set(service.endpoint.clone());
@@ -67,6 +70,8 @@ impl State {
             actions: OnceCell::new(),
             revision: Cell::new(0),
             location: Cell::new(None),
+            ui,
+            list: RefCell::default(),
             _lifetime: Lifetime::new(),
         })
     }
@@ -85,7 +90,9 @@ impl State {
         self.serial.set(self.serial.get().wrapping_add(1));
         self.location.take();
         self.pipe.take();
-        self.pending.take()
+        let pending = self.pending.take();
+        self.end_list();
+        pending
     }
 
     // Strip display separators in the original document, never in a new context.
@@ -122,7 +129,20 @@ impl State {
                 .as_ref()
                 .filter(|p| p.ctx == *ctx)
                 .map(|p| p.preview.digits);
-            input::translate(wp.0, Modifiers::current(), self.chinese(), active)?
+            let key = input::translate(wp.0, Modifiers::current(), self.chinese(), active)?;
+            if active == Some(false)
+                && (0x36..=0x39).contains(&wp.0)
+                && matches!(key, Key::Type('6'..='9'))
+                && self
+                    .list
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|list| list.has_shortcut(wp.0 - 0x31))
+            {
+                Key::Pick(wp.0 - 0x31)
+            } else {
+                key
+            }
         };
         (!edit::disabled(ctx)).then_some(key)
     }
@@ -170,9 +190,23 @@ impl State {
             return Ok(());
         }
         self.busy.set(true);
+        let key = self
+            .list
+            .borrow()
+            .as_ref()
+            .map_or(key, |list| list.route(key));
         let result = self.process(ctx, key);
+        if result.is_ok() {
+            self.publish();
+        }
         self.busy.set(false);
-        if result.is_ok() && self.pending.borrow().is_some() {
+        if result.is_ok()
+            && self
+                .list
+                .borrow()
+                .as_ref()
+                .is_some_and(|list| list.native.get())
+        {
             let retry = self.location.get().is_none_or(|a| a.approximate);
             self.present();
             if retry {
@@ -267,14 +301,19 @@ impl State {
     }
 
     fn present(&self) {
-        if let Some(caret::Anchor { rect: r, hwnd, .. }) = self.location.take()
+        if let Some(list) = self.list.borrow().as_ref()
+            && list.native.get()
+            && let Some(caret::Anchor { rect: r, hwnd, .. }) = self.location.get()
             && let Some(pipe) = self.pipe.borrow_mut().as_mut()
         {
-            let _ = pipe.send(&Request::Show {
-                rect: [r.left, r.top, r.right, r.bottom],
-                owner: hwnd.0 as isize,
-                revision: self.revision.get(),
-            });
+            list.visible.set(
+                pipe.send(&Request::Show {
+                    rect: [r.left, r.top, r.right, r.bottom],
+                    owner: hwnd.0 as isize,
+                    revision: self.revision.get(),
+                })
+                .is_ok(),
+            );
         }
     }
 
@@ -416,7 +455,7 @@ impl LocalService {
 
 impl TextSession {
     fn new(manager: &ITfThreadMgr, client: u32, local: Option<&LocalService>) -> Result<Self> {
-        let state = State::new(client, local);
+        let state = State::new(client, local, manager.cast()?);
         let mut session = Self {
             source: manager.cast()?,
             cookies: Vec::new(),
@@ -496,7 +535,7 @@ impl ITfTextInputProcessor_Impl for Processor_Impl {
 impl ITfTextInputProcessorEx_Impl for Processor_Impl {
     fn ActivateEx(&self, manager: Ref<ITfThreadMgr>, client: u32, flags: u32) -> Result<()> {
         self.Deactivate()?;
-        if flags & (TF_TMAE_SECUREMODE | TF_TMAE_UIELEMENTENABLEDONLY) != 0 {
+        if flags & TF_TMAE_SECUREMODE != 0 {
             return Ok(());
         }
         let manager = manager.ok()?;

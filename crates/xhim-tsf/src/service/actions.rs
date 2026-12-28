@@ -76,6 +76,11 @@ unsafe extern "system" fn action(
     if let Some(state) = owner.upgrade()
         && !state.busy.get()
         && wp.0 == state.revision.get()
+        && state
+            .list
+            .borrow()
+            .as_ref()
+            .is_some_and(|list| list.visible.get())
     {
         let ctx = state.pending.borrow().as_ref().map(|p| p.ctx.clone());
         if let Some(ctx) = ctx {

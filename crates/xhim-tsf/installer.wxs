@@ -73,6 +73,7 @@
     <CustomAction Id="RepairModule" BinaryRef="Setup" ExeCommand="repair" Execute="deferred" Impersonate="no" />
     <CustomAction Id="FinishModule" BinaryRef="Setup" ExeCommand="finish" Execute="commit" Impersonate="no" />
     <CustomAction Id="RemoveModule" BinaryRef="Setup" ExeCommand="retire" Execute="commit" Impersonate="no" />
+    <CustomAction Id="RefreshCategories" BinaryRef="Setup" ExeCommand="categories" Execute="commit" Impersonate="no" />
     <CustomAction Id="RegisterTip" BinaryRef="Setup" ExeCommand="register" Execute="deferred" Impersonate="no" />
     <CustomAction Id="UndoRegister" BinaryRef="Setup" ExeCommand="unregister" Execute="rollback" Impersonate="no" Return="ignore" />
     <CustomAction Id="UnregisterTip" BinaryRef="Setup" ExeCommand="unregister" Execute="deferred" Impersonate="no" />
@@ -103,6 +104,8 @@
       <Custom Action="RegisterTip" After="UndoRegister" Condition="NOT REMOVE AND (NOT EXISTINGSERVER OR REINSTALL)" />
       <Custom Action="UndoEnable" After="RegisterTip" Condition="NOT REMOVE AND NOT EXISTINGSERVER" />
       <Custom Action="EnableTip" After="UndoEnable" Condition="NOT REMOVE AND NOT EXISTINGSERVER" />
+      <!-- Upgrades refresh TSF capabilities without recreating the user's profile. -->
+      <Custom Action="RefreshCategories" Before="FinishModule" Condition="NOT REMOVE AND EXISTINGSERVER AND NOT REINSTALL" />
       <Custom Action="FinishModule" Before="RemoveModule" Condition="NOT REMOVE" />
       <Custom Action="RemoveModule" Before="InstallFinalize" Condition="$(var.Removing)" />
       <Custom Action="FinishRemoval" After="StartEngine" Condition="$(var.Removing)" />

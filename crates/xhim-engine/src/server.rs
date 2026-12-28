@@ -208,6 +208,10 @@ impl Runtime {
                         selection: input.display.selection(span.clone()),
                         reverse: span.start == input.cursor && !span.is_empty(),
                         digits: input.digits,
+                        choices: (0..input.choices.len())
+                            .map(|i| input.choice_text(i).unwrap().to_owned())
+                            .collect(),
+                        highlighted: input.highlighted,
                     }))?;
                 }
             }
@@ -239,6 +243,11 @@ impl Runtime {
                                 bottom,
                             };
                             let _ = popup.show(Panel::from_input(&input), caret, HWND(owner as _));
+                        }
+                    }
+                    Request::Hide => {
+                        if let Some(popup) = &window {
+                            popup.hide();
                         }
                     }
                     _ => return Err(ErrorKind::InvalidData.into()),

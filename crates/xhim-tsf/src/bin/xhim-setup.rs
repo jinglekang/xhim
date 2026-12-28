@@ -115,27 +115,38 @@ mod actions {
         }
     }
 
-    fn configure(module: &Path, install: bool) -> Result<()> {
+    fn categories(register: bool) -> Result<()> {
         unsafe {
-            let profiles: ITfInputProcessorProfileMgr =
-                CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)?;
-            let categories: ITfCategoryMgr =
+            let manager: ITfCategoryMgr =
                 CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)?;
             let supported = [
                 GUID_TFCAT_TIP_KEYBOARD,
                 GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
                 GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
+                GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
             ];
+            if register {
+                for id in &supported {
+                    manager.RegisterCategory(&CLASS, id, &CLASS)?;
+                }
+            } else {
+                for id in supported.iter().rev() {
+                    manager.UnregisterCategory(&CLASS, id, &CLASS)?;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    fn configure(module: &Path, install: bool) -> Result<()> {
+        unsafe {
+            let profiles: ITfInputProcessorProfileMgr =
+                CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)?;
             if !install {
                 profiles.UnregisterProfile(&CLASS, LANG, &PROFILE, 0)?;
-                for id in supported.iter().rev() {
-                    categories.UnregisterCategory(&CLASS, id, &CLASS)?;
-                }
-                return Ok(());
+                return categories(false);
             }
-            for id in &supported {
-                categories.RegisterCategory(&CLASS, id, &CLASS)?;
-            }
+            categories(true)?;
             let name: Vec<_> = "行鹤输入法".encode_utf16().collect();
             let icon: Vec<_> = module.as_os_str().encode_wide().collect();
             profiles.RegisterProfile(
@@ -191,7 +202,7 @@ mod actions {
         let root = install_dir()?;
         let engine = root.join("xhim-engine.exe");
         match action.as_str() {
-            "register" | "unregister" | "enable" | "disable" | "remove" => unsafe {
+            "register" | "unregister" | "categories" | "enable" | "disable" | "remove" => unsafe {
                 CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
                 let result = match action.as_str() {
                     "remove" => {
@@ -199,6 +210,7 @@ mod actions {
                         let _ = switch_away();
                         set_enabled(false)
                     }
+                    "categories" => categories(true),
                     "enable" | "disable" => set_enabled(action == "enable"),
                     _ => configure(&root.join("xhim_tsf.dll"), action == "register"),
                 };

@@ -239,6 +239,32 @@ fn setup_waits_for_a_blocked_final_frequency_write() {
 }
 
 #[test]
+fn full_length_composition_preserves_the_host_candidate_list() {
+    let install = install();
+    let endpoint = &install.endpoint;
+    let _engine = launch(&install.exe, endpoint);
+    let mut pipe = type_keys(endpoint, &format!("{}uurufa", "nihc,".repeat(50)));
+    pipe.send(&Request::Key(Key::Candidate {
+        index: 0,
+        confirm: false,
+    }))
+    .unwrap();
+    let Reply::Preview(preview) = pipe.receive(None).unwrap() else {
+        panic!()
+    };
+    assert_eq!(preview.keys.len(), 256);
+    assert_eq!(preview.highlighted, 0);
+    // The list covers the active clause, as in the native panel. A commit
+    // must retain the earlier clauses even at the composition limit.
+    assert_eq!(preview.choices[0], "输入法");
+    pipe.send(&Request::Key(Key::Confirm)).unwrap();
+    let Reply::Commit { text, .. } = pipe.receive(None).unwrap() else {
+        panic!()
+    };
+    assert_eq!(text, format!("{}输入法", "你好，".repeat(50)));
+}
+
+#[test]
 fn replace_engine_in_place_and_reconnect() {
     let install = install();
     let exe = &install.exe;

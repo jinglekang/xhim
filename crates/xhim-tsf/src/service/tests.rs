@@ -1,3 +1,4 @@
+mod candidates;
 use super::*;
 use crate::{CLASS, DllGetClassObject};
 use std::{ptr, sync::atomic::Ordering};
@@ -304,8 +305,9 @@ fn windows_tsf_composition_and_focus() -> Result<()> {
         exercise_tsf()
     })
     .join();
-    unsafe { CloseDesktop(desktop)? };
-    result.unwrap()
+    let closed = unsafe { CloseDesktop(desktop) };
+    result.unwrap()?;
+    closed
 }
 
 fn exercise_tsf() -> Result<()> {
@@ -334,7 +336,15 @@ fn exercise_tsf() -> Result<()> {
             assert_eq!(crate::DllCanUnloadNow(), S_FALSE);
             factory.LockServer(false)?;
             let service: ITfTextInputProcessor = factory.CreateInstance(None)?;
-            service.cast::<ITfTextInputProcessorEx>()?;
+            let ime: ITfTextInputProcessorEx = service.cast()?;
+            ime.ActivateEx(&mgr, tid, TF_TMAE_SECUREMODE | TF_TMAE_UIELEMENTENABLEDONLY)?;
+            assert!(EVENTS.take().is_none());
+            // Only secure mode skips activation. UI-only activation must require
+            // the thread manager, even when no desktop popup will be used.
+            assert!(
+                ime.ActivateEx(None, tid, TF_TMAE_UIELEMENTENABLEDONLY)
+                    .is_err()
+            );
             let profiles: ITfInputProcessorProfileMgr =
                 CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)?;
             let name: Vec<_> = "XHIM Test".encode_utf16().collect();
@@ -644,6 +654,7 @@ fn exercise_tsf() -> Result<()> {
             assert!(!accepts(&ctx3, VK_A)?);
             assert!(!accepts(&ctx3, VK_OEM_COMMA)?);
             exercise_hidden_site(&mgr, tid, press)?;
+            candidates::exercise(&mgr, tid, &events)?;
             mgr.SetFocus(None)?;
             doc3.Pop(TF_POPF_ALL)?;
             doc2.Pop(TF_POPF_ALL)?;
