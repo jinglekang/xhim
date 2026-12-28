@@ -3,7 +3,7 @@
 mod technical;
 pub(crate) use technical::Technical;
 
-use super::{Candidate, Route, WORD, ranking};
+use super::{Candidate, Route, WORD, lexicon::LONG_WORD_KEYS, ranking};
 use std::collections::HashMap;
 use xhim_model::{Evidence, Language, Model, Prefix};
 
@@ -83,7 +83,11 @@ impl<'a> Analysis<'a> {
     // Compare character readings inside a common segmentation first. A Latin
     // word contributes one grammar token but can consume many keys, so its
     // raw surprise cannot be compared directly with several Han characters.
-    fn score<'b>(&self, pool: impl Iterator<Item = (&'b mut Candidate, [f64; 3])>, beam: bool) {
+    fn score<'b>(
+        &self,
+        pool: impl Iterator<Item = (&'b mut Candidate, [f64; 3], f64)>,
+        beam: bool,
+    ) {
         let mut scores = Vec::new();
         let repeats = if !beam && self.keys.is_none() {
             repeated_contexts(self.raw)
@@ -95,7 +99,7 @@ impl<'a> Analysis<'a> {
         let (mut general, mut technical) = (f64::INFINITY, f64::INFINITY);
         let mut prior = (f64::INFINITY, false);
         let mut dialogue = (f64::INFINITY, None);
-        for (row, [wiki, docs, chat]) in pool {
+        for (row, [wiki, docs, chat], coverage) in pool {
             let ([character, language, case, phonetic], mask) = self.aligned(&row.text);
             let letters = f64::from(mask.count_ones());
             general = general.min(wiki.min(chat) + 1.6 * letters);
@@ -136,7 +140,8 @@ impl<'a> Analysis<'a> {
             // Phonetic costs sum the log gaps to the best character per
             // syllable. A small total means the entire reading is plausible.
             if !beam && mask == 0 && self.raw.len() > 8 && self.phonetic.is_some() {
-                let confident = phonetic <= 1. && conversational([wiki, docs, chat]);
+                let confident =
+                    coverage > 0. || phonetic <= 1. && conversational([wiki, docs, chat]);
                 if confident {
                     boundary -= 6.;
                 }
@@ -164,7 +169,7 @@ impl<'a> Analysis<'a> {
             let best = groups.entry(mask).or_insert(f64::INFINITY);
             *best = best.min(reading);
             min = min.min(reading);
-            scores.push((row, reading, boundary, mask));
+            scores.push((row, reading, boundary, mask, coverage));
         }
 
         // A confident short-context winner needs no further correction.
@@ -179,7 +184,7 @@ impl<'a> Analysis<'a> {
         // Evidence for a technical topic is shared by all competing splits,
         // including the one that would turn the identifier into Chinese.
         let signal = ((general - technical - 1.) * 0.22).clamp(0., 1.);
-        for (row, reading, boundary, mask) in &mut scores {
+        for (row, reading, boundary, mask, coverage) in &mut scores {
             let best = groups[mask];
             let topic = if *mask != 0 && !beam {
                 -signal * 3.2
@@ -188,12 +193,15 @@ impl<'a> Analysis<'a> {
             };
             let split = *boundary + 0.25 * (best - min).min(24.) + topic;
             previous = previous.min(row.cost);
-            row.cost +=
-                scale * (factor * (*reading - best) + if beam { factor * split } else { split });
+            // Long dictionary expressions have their own reading and cost.
+            // Only the remaining characters need full homophone rescoring.
+            let uncovered = 1. - *coverage;
+            let homophones = factor * (*reading - best) * uncovered;
+            row.cost += scale * (homophones + if beam { factor * split } else { split });
             floor = floor.min(row.cost);
         }
         // Keep literal, incomplete and personal alternatives on their original scale.
-        for (row, _, _, _) in scores {
+        for (row, _, _, _, _) in scores {
             row.cost -= floor - previous;
         }
     }
@@ -225,7 +233,11 @@ impl<'a> Analysis<'a> {
                 let (state, score) = self.model.grammar.extend(prefixes[r.prefix], &r.row.text);
                 r.prefix = prefixes.len();
                 prefixes.push(state);
-                (&mut r.row, score)
+                // A complete long edge must survive beam pruning even when
+                // its rare characters are outside the phonetic vocabulary.
+                let whole =
+                    end >= LONG_WORD_KEYS && r.ends.is_power_of_two() && r.ends == r.chinese_ends;
+                (&mut r.row, score, f64::from(whole))
             }),
             true,
         );
@@ -279,7 +291,19 @@ impl<'a> Analysis<'a> {
         let original = top.cost;
         let complete = rows.iter_mut().filter(|r| eligible(r)).map(|r| {
             let g = self.model.grammar.score(&r.text, true);
-            (r, g)
+            let n = self.raw.len();
+            let coverage = if n >= LONG_WORD_KEYS && r.syllables.len() * 2 == n {
+                let covered = r
+                    .parts
+                    .iter()
+                    .filter(|p| p.len() >= LONG_WORD_KEYS)
+                    .map(String::len)
+                    .sum::<usize>();
+                covered as f64 / n as f64
+            } else {
+                0.
+            };
+            (r, g, coverage)
         });
         self.score(complete, false);
         // A short acronym competes with an equally valid syllable path.

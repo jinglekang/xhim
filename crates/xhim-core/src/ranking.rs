@@ -14,6 +14,16 @@ pub(super) struct Ranker {
     contexts: HashMap<String, Vec<collocations::Association>>,
 }
 
+// Only called for an exact four-syllable dictionary edge. A repeated
+// two-syllable word is independently verified when building the index.
+pub(super) fn strong_compound(lm: &Model, raw: &str, word: &str) -> bool {
+    let repeated = |text: &str| {
+        text.split_at_checked(text.len() / 2)
+            .is_some_and(|(a, b)| a == b)
+    };
+    lm.word_score(raw, word).is_some_and(|value| value >= 6.) || repeated(raw) && repeated(word)
+}
+
 // Without explicit entries, require at least one plausible whole word.
 // If complete homophones already exceed a page, preserve their fine-grained
 // ranking and the effect of personal selection counts.

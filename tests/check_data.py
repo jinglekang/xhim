@@ -13,7 +13,7 @@ from adapt_terms import dictionary_examples, examples
 from prepare import document_split, finalize_training, sentence_key, tokenize
 from rank import ending_scores
 from export import deployment_rows, select_rows
-from recall import augment
+from recall import augment, index_phrases
 from train_words import reading_support
 from technical import useful_clue
 from train_grams import mark, associations, conversation_phrases, linked, ROW
@@ -134,6 +134,29 @@ def check_endings():
     assert not {"把", "试", "呀", "哦", "X"} & scores.keys()
 
 
+def check_phrase_index():
+    line = "万事开头难\twàn shì kāi tóu nán\t10"
+    long_line = "恰似一江春水向东流\tqià sì yī jiāng chūn shuǐ xiàng dōng liú\t10"
+    repeated = "尝试尝试\tcháng shì cháng shì\t99"
+    bad = "无效的读音\twú xiào\t40"
+    other = "无风不起浪\twú fēng bù qǐ làng\t10"
+    absent = "五十步笑百步\twǔ shí bù xiào bǎi bù\t10"
+    source = [line, line, long_line, repeated, bad, other, absent]
+    evidence = [line, long_line, bad, other]
+    cn = {}
+    pairs = [("尝试", "ihui", 500, [])]
+    index_phrases(cn, source, evidence, pairs, {"无风不起浪"})
+    assert {k: [r[0] for r in v] for k, v in cn.items()} == {
+        "wjuikdtznj": ["万事开头难"], "qxsiyijliyuvxldslq": ["恰似一江春水向东流"],
+        "ihuiihui": ["尝试尝试"]}
+    assert all(len(k) == len(v[0][0])*2 for k, v in cn.items())
+    # Preserve existing entries, including all eight slots on a full key.
+    full = [["甲乙丙丁" + chr(i), 20.] for i in range(0x4e00, 0x4e08)]
+    original = {"wjuikdtznj": full.copy()}
+    index_phrases(original, [line, repeated], evidence, [], set())
+    assert original == {"wjuikdtznj": full}
+
+
 def check_collocations():
     from collocations import phrases, support
 
@@ -168,7 +191,9 @@ def check_daily():
         "chat": 40, "office": 40, "online": 40, "punctuation": 30, "typo": 60,
         "mixChat": 20, "mixOffice": 20, "mixCode": 20, "mixMany": 20, "mixDigits": 20,
         "literal": 20, "mixGuard": 20, "mixBoundary": 20, "collision": 20, "continuation": 20,
-        "spoken": 60, "spokenGuard": 40, "spokenFollow": 20, "spokenContrast": 20}
+        "spoken": 60, "spokenGuard": 40, "spokenFollow": 20, "spokenContrast": 20,
+        "verse5": 24, "verse7": 24, "proverb": 20, "verseFollow": 12,
+        "phraseContext": 10, "phraseGuard": 15, "verseCi": 20}
     seen = set()
     codes = set()
     punctuation = {"，": ",", "。": ".", "\n": "\n"}
@@ -179,7 +204,20 @@ def check_daily():
             assert keys not in codes, (group, keys)
             codes.add(keys)
             expected = "".join(punctuation.get(p) or encode(p) for p in re.split("([，。\\n])", goal))
-            assert keys == expected, (group, goal)
+            if group.startswith("verse"):
+                # Classical readings may differ from the phrase segmenter's
+                # modern default. Validate every supplied syllable and separator.
+                from pypinyin import Style, pinyin
+                pos = 0
+                for ch in goal:
+                    readings = [punctuation[ch]] if ch in punctuation else [
+                        syllable(py) for py in pinyin(ch, style=Style.NORMAL, heteronym=True)[0]]
+                    end = pos + (1 if ch in punctuation else 2)
+                    assert keys[pos:end] in readings, (group, goal, ch, keys[pos:end])
+                    pos = end
+                assert pos == len(keys)
+            else:
+                assert keys == expected, (group, goal)
             if group == "typo":
                 assert keys.isalpha() and keys.islower() and len(keys) == 2*len(goal)
     for mark in punctuation:
@@ -191,6 +229,7 @@ check_deployment_rows()
 check_direct_words()
 check_spelling_clues()
 check_associations()
+check_phrase_index()
 check_collocations()
 check_daily()
 

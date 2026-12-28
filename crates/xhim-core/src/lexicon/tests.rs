@@ -42,6 +42,26 @@ fn direct_chinese_lookup_respects_the_search_limits() {
 }
 
 #[test]
+fn long_expressions_use_the_dictionary_limit_and_match_at_word_boundaries() {
+    let data = r#"{"cn":{"qxsiyijliyuvxldslq":[["恰似一江春水向东流",15.0]]},
+        "en":{},"variants":{},"pinned":[],"caseHints":{},
+        "technical":{"terms":{},"forms":{},"clues":{}}}"#;
+    let lex = Lexicon::read(data.as_bytes()).unwrap();
+    let line = "qxsiyijliyuvxldslq";
+    assert_eq!(lex.max_cn_keys, line.len());
+    assert_eq!(lex.chinese_edges(line)[0].0, "恰似一江春水向东流");
+    let keys = format!("ui{line}ma");
+    assert!(
+        lex.edges(&keys, &keys, 2, false, false, true)
+            .iter()
+            .any(|edge| edge.kind == "zh"
+                && edge.to == 2 + line.len()
+                && edge.word == "恰似一江春水向东流")
+    );
+    assert!(lex.chinese_edges(&line[..line.len() - 2]).is_empty());
+}
+
+#[test]
 fn chinese_words_consume_two_keys_per_character() {
     assert!(!LEX.cn.is_empty());
     let broken = r#"{"cn":{"ni":[["你好",1]]},"en":{},"variants":{},"pinned":[],"caseHints":{},"technical":{"terms":{},"forms":{},"clues":{}}}"#;

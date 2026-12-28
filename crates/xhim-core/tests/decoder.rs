@@ -490,6 +490,41 @@ fn supported_homophones_share_the_first_page_with_the_matching_initial() {
 }
 
 #[test]
+fn complete_expressions_survive_pruning_and_personal_words_stay_first() {
+    use xhim_core::{Choice, Preedit};
+    for (keys, goal) in [
+        ("xigrigzirj", "习惯成自然"),
+        ("wjuikdtznj", "万事开头难"),
+        ("kkdcvjlrma", "快刀斩乱麻"),
+        ("wfguervixb", "温故而知新"),
+        ("xkxkxixkxk", "惺惺惜惺惺"),
+        ("dajldsqu", "大江东去"),
+        ("xyxymimi", "寻寻觅觅"),
+    ] {
+        check_first(keys, goal);
+    }
+
+    let keys = "xigrigzirj";
+    let mut session = Session::default();
+    let extended = format!("{keys}le");
+    for n in 1..=extended.len() {
+        session.compose(&ENGINE, &extended[..n], "", false);
+    }
+    assert_eq!(
+        session.compose(&ENGINE, keys, "", false).text(0),
+        "习惯成自然"
+    );
+    session.set_dictionary([(keys.to_owned(), "习惯称自然".into())]);
+    let mut edit = Preedit::default();
+    edit.sync(keys, keys.len()..keys.len());
+    let result = session.compose_edit(&ENGINE, &edit, "", false);
+    assert_eq!(result.text(0), "习惯称自然");
+    assert!(ENGINE.choices(&edit, &result).iter().take(5).any(
+        |choice| matches!(choice.target, Choice::Whole(i) if result.items[i].text == "习惯成自然")
+    ));
+}
+
+#[test]
 fn common_words_zero_initials_and_identifiers() {
     for (keys, goal) in [
         ("xnheulpb", "小鹤双拼"),

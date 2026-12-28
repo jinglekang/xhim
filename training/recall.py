@@ -4,7 +4,7 @@ import math
 
 import numpy as np
 
-from dictionaries import BASE, OTHER_FREQUENCIES, fields, key, load_dictionary
+from dictionaries import BASE, OTHER_FREQUENCIES, fields, held_out, key, load_dictionary
 from language_data import LANGUAGE
 from paths import PROCESSED, RAW, REPORTS
 from rank import learned_endings
@@ -93,6 +93,39 @@ def augment(cn, words, counts, source, english, endings):
         rows.sort(key=lambda row: row[1])
 
 
+def index_phrases(cn, source, corroboration, words, excluded):
+    """Keep marked readings from the base dictionary for attested long expressions."""
+    # Most entries in this range have the same default count. Require a
+    # second attestation of the text instead of treating that count as usage.
+    # A single input clause supports up to 64 keys.
+    attested = {row[0] for row in fields(corroboration)
+                if len(row) == 3 and 5 <= len(row[0]) <= 32
+                and row[-1].isdecimal() and int(row[-1]) > 0}
+    # A four-character repetition also has independent evidence when its
+    # underlying word is known with the same reading. Require the complete
+    # expression to occur in the source; never synthesize new repetitions.
+    pairs = {(w, code) for w, code, *_ in words if len(w) == 2}
+    for row in fields(source):
+        if len(row) != 3 or row[0] in excluded:
+            continue
+        text, reading, count = row
+        repeated = len(text) == 4 and text[:2] == text[2:]
+        if not repeated and text not in attested:
+            continue
+        if not count.isdecimal() or int(count) == 0 or not all("一" <= c <= "鿿" for c in text):
+            continue
+        seq = [key(s) for s in reading.split()]
+        if len(seq) != len(text) or not all(seq):
+            continue
+        code = "".join(seq)
+        if repeated and (code[:4] != code[4:] or (text[:2], code[:4]) not in pairs):
+            continue
+        entries = cn.setdefault(code, [])
+        if len(entries) < WORD_LIMIT and not any(w == text for w, _ in entries):
+            entries.append([text, round(math.log(65e6 / int(count)), 3)])
+            entries.sort(key=lambda item: item[1])
+
+
 def deployment_lexicon():
     lex = json.loads((PROCESSED / "lexicon.json").read_bytes())
     data, report = load_dictionary()
@@ -103,4 +136,6 @@ def deployment_lexicon():
     with (RAW / BASE).open(encoding="utf8") as source:
         counts = corpus_counts(row for row in words if row[2] >= MIN_FREQUENCY)
         augment(lex["cn"], words, counts, source, lex["en"], learned_endings())
+    with (RAW / BASE).open(encoding="utf8") as source, (RAW / "ice-base.dict.yaml").open(encoding="utf8") as other:
+        index_phrases(lex["cn"], source, other, words, held_out())
     return json.dumps(lex, ensure_ascii=False, separators=(",", ":")).encode("utf8")

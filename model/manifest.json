@@ -1,8 +1,8 @@
 {
-  "tag": "model-4a2c810145a9",
+  "tag": "model-83ba407f90ef",
   "sha256": {
     "lm.int8.safetensors": "365afeb2de1633ad88d22b461cac6dce39a58782eb30304c8240c404401c520b",
-    "lexicon.json": "90bd62f851afc6a177d44b6711fbef5c0738002ccb9bfc0c680834d02203ec35",
-    "rank.json": "5df4e8e02d70f2fe8a74bd482fcbcd6ca8617430b9372c934f2bd75f49a4681b"
+    "lexicon.json": "4cad21040ca271da4d50c8dd082975f49ea0e125d36b7306734f8bf18158fdfc",
+    "rank.json": "c42a3d824b69f650b8c9f50e6cd1a3f2e6a536fe6f182623949677dbd808ce49"
   }
 }

@@ -5,13 +5,16 @@ use std::collections::{HashMap, HashSet};
 
 type Word = (String, f64);
 type Index = HashMap<String, Vec<Word>>;
-pub(crate) const MAX_CN_KEYS: usize = 14;
+// Longer expressions fall outside the position-specific word scorer.
+pub(crate) const LONG_WORD_KEYS: usize = 10;
 const FREQUENCY_SCALE: f64 = 65e6;
 const LETTERS: usize = 27; // zero marks either word boundary
 
 #[derive(Deserialize)]
 pub(crate) struct Lexicon {
     pub cn: IndexMap<String, Vec<Word>>,
+    #[serde(skip)]
+    pub max_cn_keys: usize,
     pub en: IndexMap<String, Word>,
     pub variants: Index,
     #[serde(rename = "caseHints")]
@@ -52,6 +55,7 @@ impl Lexicon {
                         .all(|(w, f)| w.chars().count() * 2 == k.len() && f.is_finite()),
                 "Invalid Chinese key"
             );
+            lex.max_cn_keys = lex.max_cn_keys.max(k.len());
             if k.len() == 2 {
                 lex.prefix
                     .entry(k[..1].into())
@@ -236,7 +240,7 @@ impl Lexicon {
     }
 
     pub fn chinese_edges(&self, keys: &str) -> &[Word] {
-        if !(2..=MAX_CN_KEYS).contains(&keys.len()) || !keys.len().is_multiple_of(2) {
+        if !(2..=self.max_cn_keys).contains(&keys.len()) || !keys.len().is_multiple_of(2) {
             return &[];
         }
         let limit = if keys.len() == 2 { 32 } else { 8 };
@@ -265,7 +269,7 @@ impl Lexicon {
                 base,
             })
         };
-        for j in (i + 2..=end.min(i + MAX_CN_KEYS)).step_by(2) {
+        for j in (i + 2..=end.min(i + self.max_cn_keys)).step_by(2) {
             for (word, c) in self.chinese_edges(&k[i..j]) {
                 add(
                     j,

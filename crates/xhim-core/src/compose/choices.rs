@@ -77,6 +77,17 @@ impl Engine {
             {
                 gap += OTHER_PREFIX_GAP;
             }
+            // An exact dictionary phrase should remain ahead of unrelated
+            // initials, even when another full reading or a personal word wins.
+            if prefixes
+                && code.len() >= crate::lexicon::LONG_WORD_KEYS
+                && kind == ChoiceKind::Word
+                && gap > MATCHING_PREFIX_GAP
+            {
+                let delta = gap - MATCHING_PREFIX_GAP;
+                gap = MATCHING_PREFIX_GAP
+                    + (OTHER_PREFIX_GAP - MATCHING_PREFIX_GAP) * delta / (1. + delta);
+            }
             if prefixes && i != 0 && code.len() == 4 {
                 // Strong homophones can compete with prefix selections even
                 // when the sentence model strongly prefers the first word.
@@ -107,7 +118,7 @@ impl Engine {
             if let Some(prefix) = &result.personal_prefix {
                 add(prefix.code.len(), &prefix.text, 1.);
             }
-            let max = (code.len() - 1).min(crate::lexicon::MAX_CN_KEYS);
+            let max = (code.len() - 1).min(self.lex.max_cn_keys);
             for len in (4..=max).rev().filter(|n| n % 2 == 0) {
                 if let Some((text, _)) = self.lex.cn.get(&code[..len]).and_then(|v| v.first()) {
                     if result

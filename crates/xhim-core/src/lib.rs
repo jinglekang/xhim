@@ -647,6 +647,18 @@ impl Engine {
                     && e.to < n
                     && self.lex.pinned.contains(&word.to_ascii_lowercase());
                 let whole = matches!(e.kind, "zh" | "personal");
+                let phrase = analysis.is_some()
+                    && e.kind == "zh"
+                    && (e.to - i >= lexicon::LONG_WORD_KEYS
+                        || (i == 0
+                            && e.to == n
+                            && n == 8
+                            && context.is_empty()
+                            && !self.lex.en.contains_key(raw)
+                            && self
+                                .lm
+                                .as_ref()
+                                .is_some_and(|m| ranking::strong_compound(m, raw, word))));
                 let rescue = whole && e.word.chars().count() >= 2;
                 let chinese = whole || matches!(e.kind, "short" | "partial" | "correct");
                 let width = if whole { prev.len() } else { beam };
@@ -662,10 +674,10 @@ impl Engine {
                         .lm
                         .as_ref()
                         .map_or((p.state, 0.), |model| scorer.advance(model, p.state, word));
-                    // A learned name is one familiar word. Advance on every
-                    // character for the next prediction, but cap its own cost
-                    // so rare characters aren't penalized again at each step.
-                    let lm = if e.kind == "personal" {
+                    // Keep the character history for following words. For a
+                    // complete long expression or a learned name the dictionary
+                    // provides an alternative to paying for each rare character.
+                    let lm = if e.kind == "personal" || phrase {
                         lm.min(e.lex)
                     } else if two_syllables
                         && context.is_empty()
