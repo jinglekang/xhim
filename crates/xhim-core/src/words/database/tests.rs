@@ -284,7 +284,7 @@ fn idle_clock_repair_runs_even_when_only_the_worker_wrote_to_sqlite() -> Result<
 fn queued(store: &Database, code: &str, word: &str, time: i64) -> Selection {
     let pair = Pair::new(code, word).unwrap();
     let mut counts = store.index.scores.counts.write().unwrap();
-    *counts.pending.entry(pair).or_default() += 1;
+    *counts.pending.entry(pair.clone()).or_default() += 1;
     counts.pending_total += 1;
     Selection {
         code: code.into(),
@@ -351,7 +351,7 @@ fn batch_retry_keeps_only_uncommitted_selections_for_the_same_pair() -> Result<(
     let mut events: Vec<_> = (0..BATCH_SIZE + 3)
         .map(|_| queued(&store, "ciku", "词库", 42))
         .collect();
-    let pair = events[0].pair;
+    let pair = events[0].pair.clone();
     let before = store.db.total_changes();
     assert!(store.flush(&mut events).is_err());
     assert_eq!(events.len(), 3);

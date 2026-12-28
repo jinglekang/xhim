@@ -79,8 +79,15 @@ fn await_first(endpoint: &Endpoint, code: &str, expected: &str) {
     }
 }
 
-fn select_alternative(endpoint: &Endpoint, index: usize, via_arrows: bool, acknowledge: bool) {
-    let mut pipe = type_keys(endpoint, "jijm");
+fn select_alternative(
+    endpoint: &Endpoint,
+    code: &str,
+    goal: &str,
+    index: usize,
+    via_arrows: bool,
+    acknowledge: bool,
+) {
+    let mut pipe = type_keys(endpoint, code);
     let key = if via_arrows {
         for _ in 0..index {
             pipe.send(&Request::Key(Key::Step(true))).unwrap();
@@ -93,9 +100,9 @@ fn select_alternative(endpoint: &Endpoint, index: usize, via_arrows: bool, ackno
     pipe.send(&Request::Key(key)).unwrap();
     let reply: Reply = pipe.receive(None).unwrap();
     let Reply::Commit { text, learn } = reply else {
-        panic!("未返回整词")
+        panic!("{code} 第 {} 项未返回整词 {goal}", index + 1)
     };
-    assert_eq!(text, "纪检");
+    assert_eq!(text, goal);
     assert!(learn);
     if acknowledge {
         pipe.send(&Request::Learn).unwrap();
@@ -106,7 +113,7 @@ fn select_alternative(endpoint: &Endpoint, index: usize, via_arrows: bool, ackno
 fn check_frequency(endpoint: &Endpoint) {
     assert_eq!(first(endpoint, "jijm"), "基建");
     for _ in 0..3 {
-        select_alternative(endpoint, 3, false, false);
+        select_alternative(endpoint, "jijm", "纪检", 3, false, false);
     }
     let mut cancelled = type_keys(endpoint, "jijm");
     cancelled.send(&Request::Key(Key::Cancel)).unwrap();
@@ -116,11 +123,27 @@ fn check_frequency(endpoint: &Endpoint) {
     assert!(
         matches!(literal.receive(None).unwrap(), Reply::Commit {text,learn:false} if text == "jijm")
     );
-    select_alternative(endpoint, 3, true, true);
-    select_alternative(endpoint, 1, false, true);
+    select_alternative(endpoint, "jijm", "纪检", 3, true, true);
+    select_alternative(endpoint, "jijm", "纪检", 1, false, true);
     assert_eq!(first(endpoint, "jijm"), "基建");
-    select_alternative(endpoint, 1, true, true);
+    select_alternative(endpoint, "jijm", "纪检", 1, true, true);
     assert_eq!(first(endpoint, "jijm"), "纪检");
+
+    assert_eq!(first(endpoint, "uiyslmjp"), "使用连接");
+    select_alternative(endpoint, "lmjp", "链接", 1, false, false);
+    assert_eq!(first(endpoint, "uiyslmjp"), "使用连接");
+    select_alternative(endpoint, "lmjp", "链接", 1, false, true);
+    assert_eq!(first(endpoint, "uiyslmjp"), "使用链接");
+
+    select_alternative(endpoint, "uiysid", "使用ID", 4, false, false);
+    assert_eq!(first(endpoint, "uiysid"), "使用id");
+    select_alternative(endpoint, "uiysid", "使用ID", 4, true, true);
+    assert_eq!(first(endpoint, "uiysid"), "使用ID");
+
+    for _ in 0..4 {
+        select_alternative(endpoint, "ai", "艾", 1, false, true);
+    }
+    assert_eq!(first(endpoint, "ai"), "艾");
 }
 
 struct Installation {
@@ -213,7 +236,7 @@ fn setup_waits_for_a_blocked_final_frequency_write() {
     let file = install.exe.parent().unwrap().join("xhim/user.db");
     let db = rusqlite::Connection::open(file).unwrap();
     db.execute_batch("BEGIN IMMEDIATE").unwrap();
-    select_alternative(endpoint, 3, false, true);
+    select_alternative(endpoint, "jijm", "纪检", 3, false, true);
     thread::scope(|scope| {
         let stop = scope.spawn(|| endpoint.pause_for_setup());
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -305,6 +328,9 @@ fn replace_engine_in_place_and_reconnect() {
     fs::copy(build, exe).unwrap();
     let _replacement = launch(exe, &endpoint);
     assert_eq!(first(&endpoint, "jijm"), "纪检");
+    assert_eq!(first(&endpoint, "uiyslmjp"), "使用链接");
+    assert_eq!(first(&endpoint, "uiysid"), "使用ID");
+    assert_eq!(first(&endpoint, "ai"), "艾");
     assert_eq!(first(&endpoint, "xkhe"), "行鹤");
     assert_eq!(first(&endpoint, "woysxkheuurufa"), "我用行鹤输入法");
     let words = personal.refresh().unwrap();

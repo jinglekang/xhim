@@ -208,14 +208,15 @@ impl Personal {
         let event = Selection {
             code: code.into(),
             text: text.into(),
-            pair,
+            pair: pair.clone(),
             time,
         };
         let queue = self.queue.as_ref().unwrap();
         if queue.send(Command::Select(event)).is_err() {
             return;
         }
-        let weight = counts.entries.entry(pair).or_default();
+        counts.lengths.insert(code);
+        let weight = counts.entries.entry(pair.clone()).or_default();
         *weight = weight.selected(time);
         *counts.pending.entry(pair).or_default() += 1;
         counts.pending_total += 1;

@@ -70,6 +70,7 @@ cargo xhim package
 
 ## 个人数据与排查
 
+- 主动改选并上屏后，单字只在单独输入时调频，中文词和中英词组可在连打时参与排序。超过 16 键的组合只学习可明确区分的改选词段。[调频规则](WINDOWS.md#常用词调频)与 Windows 端一致。
 - 个人词库和调频数据保存在 Fcitx 用户数据目录下的 `xhim/user.db`，默认是 `~/.local/share/fcitx5/xhim/user.db`。数据库打不开时仍可使用基础模型，可查看同目录下 `logs/xhim.log` 的诊断信息。
 - 应用提供周围文本时，行鹤只在组合开始或转换独立标点时读取选区前最多 64 个字符。密码、敏感和禁用输入法的输入框直接透传，切换到这些状态会取消现有组合。
 - 输入法列表缺少行鹤时，检查 `/usr/share/fcitx5/addon/xhim.conf` 和 `/usr/share/fcitx5/inputmethod/xhim.conf`。可选中却无法输入时，检查 `/usr/share/fcitx5/xhim/` 的模型是否完整，以及 `$(pkg-config --variable=libdir Fcitx5Core)/fcitx5/libxhim_fcitx.so` 是否位于当前系统的插件目录。

@@ -117,6 +117,25 @@ fn frequency_budget() -> Result<()> {
             }
             *slot = p95(times);
         }
+        // Exercise the same hits in the middle of a sentence, with both
+        // neighbours unchanged and no direct entry for the whole composition.
+        let mut joined = Vec::new();
+        for i in 0..if full { 20_000 } else { 100 } {
+            let raw = format!("tajbtm{}lema", code((i * 7919) % (size / 64)));
+            let mut candidates = rows[..20].to_owned();
+            for row in &mut candidates {
+                row.text = format!("他今天{}了吗", row.text);
+            }
+            let t = Instant::now();
+            personal
+                .index
+                .scores
+                .adjust(black_box(&raw), &mut candidates);
+            candidates.sort_by(|a, b| a.cost.total_cmp(&b.cost));
+            joined.push(t.elapsed());
+            assert_eq!(candidates[0].text, format!("他今天{}了吗", rows[3].text));
+        }
+        let joined = p95(joined);
         let mut front = Vec::new();
         let mut disk = Vec::new();
         for i in 0..if full { 200 } else { 5 } {
@@ -132,7 +151,7 @@ fn frequency_budget() -> Result<()> {
             );
         }
         println!(
-            "{size}: db={:.2} MiB, private=+{:.2} MiB, open={load:?}, p95 20={:?} 64={:?} queue={:?} durable={:?} capacity={capacity}",
+            "{size}: db={:.2} MiB, private=+{:.2} MiB, open={load:?}, p95 20={:?} 64={:?} joined={joined:?} queue={:?} durable={:?} capacity={capacity}",
             bytes as f64 / 1048576.,
             memory as f64 / 1048576.,
             samples[0],
@@ -143,6 +162,7 @@ fn frequency_budget() -> Result<()> {
         if !full {
             break;
         }
+        assert!(joined < Duration::from_micros(100));
         assert!(samples.into_iter().all(|t| t < Duration::from_micros(100)));
     }
     Ok(())

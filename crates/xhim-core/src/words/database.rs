@@ -4,7 +4,7 @@ mod tests;
 use super::{Command, Dictionary, Index, Pair, PersonalError, Selection, Word, validate};
 use crate::{
     diagnostics::record,
-    frequency::{CLOCK_TOLERANCE, Weight, now},
+    frequency::{CLOCK_TOLERANCE, Lengths, Weight, now},
 };
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -310,7 +310,7 @@ impl Database {
             let size: i64 = tx.query_row("SELECT count(*) FROM frequency", [], |r| r.get(0))?;
             let mut entries = HashMap::new();
             entries.try_reserve(usize::try_from(size)?)?;
-            Some(entries)
+            Some((entries, Lengths::default()))
         } else {
             None
         };
@@ -327,7 +327,8 @@ impl Database {
             stmt.query([self.frequency_revision])?
         };
         while let Some(row) = rows.next()? {
-            let pair = Pair::new(row.get_ref(0)?.as_str()?, row.get_ref(1)?.as_str()?);
+            let code = row.get_ref(0)?.as_str()?;
+            let pair = Pair::new(code, row.get_ref(1)?.as_str()?);
             let weight = Weight {
                 mass: row.get(2)?,
                 last: row.get(3)?,
@@ -339,20 +340,23 @@ impl Database {
             self.latest_use = self.latest_use.max(weight.last);
             self.frequency_revision = self.frequency_revision.max(row.get(4)?);
             let Some(pair) = pair else { continue };
-            if let Some(entries) = &mut initial {
+            if let Some((entries, lengths)) = &mut initial {
+                lengths.insert(code);
                 entries.insert(pair, weight);
                 continue;
             }
             // During incremental sync, never hold the lock across a SQLite read.
             let mut counts = scores.counts.write().unwrap();
             if !counts.pending.contains_key(&pair) {
+                counts.lengths.insert(code);
                 counts.entries.insert(pair, weight);
                 scores.changed();
             }
         }
-        if let Some(entries) = initial.filter(|map| !map.is_empty()) {
+        if let Some((entries, lengths)) = initial.filter(|(map, _)| !map.is_empty()) {
             let mut counts = scores.counts.write().unwrap();
             counts.entries = entries;
+            counts.lengths = lengths;
             scores.changed();
         }
         Ok(())
@@ -361,7 +365,7 @@ impl Database {
     fn persist(&mut self, batch: &mut [Selection]) -> Result<()> {
         // Group before taking the SQLite write lock. Stable order matters for
         // decay and clock corrections, even when timestamps go backwards.
-        batch.sort_by_key(|event| event.pair);
+        batch.sort_by(|a, b| a.pair.cmp(&b.pair));
         let groups = || batch.chunk_by(|a, b| a.pair == b.pair);
         let tx = self
             .db

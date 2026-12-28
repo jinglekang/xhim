@@ -1,4 +1,4 @@
-//! Personal scores only apply to exact, already recalled short Chinese candidates.
+//! Personal scores only apply to exact, already recalled candidates.
 use crate::Candidate;
 use std::{
     collections::HashMap,
@@ -47,33 +47,117 @@ impl Weight {
     }
 }
 
-// Eight ASCII keys followed by up to four BMP Han characters. No per-entry
-// strings or per-candidate allocations on the typing path.
-#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Pair([u8; 8], [u16; 4]);
+// A letter stands for itself, a Han character consumes a complete syllable.
+// Only learn mixed text when the Latin spelling matches the original keys.
+pub(crate) const MAX_KEYS: usize = 16;
+const INLINE: usize = 15;
+const EXTENDED: usize = 1 + (MAX_KEYS * 5).div_ceil(8) + 2 * MAX_KEYS;
+
+pub(crate) fn width(ch: char) -> Option<usize> {
+    match ch {
+        'a'..='z' | 'A'..='Z' => Some(1),
+        '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' => Some(2),
+        _ => None,
+    }
+}
+
+// Lowercase keys use five bits each, followed by the exact UTF-16 spelling.
+// Up to four Han characters fit inline. Lookups borrow the same bytes from
+// a stack buffer, including for longer entries. No hash-only identities.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Pair {
+    Short([u8; INLINE]),
+    Long(Box<[u8; EXTENDED]>),
+}
+
+impl std::borrow::Borrow<[u8]> for Pair {
+    fn borrow(&self) -> &[u8] {
+        match self {
+            Self::Short(bytes) => bytes,
+            Self::Long(bytes) => bytes.as_slice(),
+        }
+    }
+}
+
+impl std::hash::Hash for Pair {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        let bytes: &[u8] = std::borrow::Borrow::borrow(self);
+        bytes.hash(state);
+    }
+}
 
 impl Pair {
     pub fn new(code: &str, word: &str) -> Option<Self> {
-        if !matches!(code.len(), 4 | 6 | 8) || !code.bytes().all(|b| b.is_ascii_lowercase()) {
+        let mut bytes = [0; EXTENDED];
+        let key = encode(code, word, &mut bytes)?;
+        Some(if let Ok(short) = key.try_into() {
+            Self::Short(short)
+        } else {
+            Self::Long(Box::new(bytes))
+        })
+    }
+}
+
+fn encode<'a>(code: &str, word: &str, buf: &'a mut [u8; EXTENDED]) -> Option<&'a [u8]> {
+    if !(2..=MAX_KEYS).contains(&code.len()) || !code.bytes().all(|b| b.is_ascii_lowercase()) {
+        return None;
+    }
+    let packed = code
+        .bytes()
+        .fold(0u128, |n, b| (n << 5) | u128::from(b - b'a'));
+    let mut end = 1 + (code.len() * 5).div_ceil(8);
+    buf[0] = code.len() as u8;
+    buf[1..end].copy_from_slice(&packed.to_le_bytes()[..end - 1]);
+    let mut pos = 0;
+    let mut han = false;
+    for ch in word.chars() {
+        let step = width(ch)?;
+        if step == 1 && !code.as_bytes().get(pos)?.eq_ignore_ascii_case(&(ch as u8)) {
             return None;
         }
-        let mut pair = Self([0; 8], [0; 4]);
-        pair.0[..code.len()].copy_from_slice(code.as_bytes());
-        let mut chars = word.chars();
-        for slot in &mut pair.1[..code.len() / 2] {
-            let ch = chars.next()?;
-            if !matches!(ch, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}') {
-                return None;
-            }
-            *slot = ch as u16;
+        han |= step == 2;
+        pos += step;
+        if pos > code.len() {
+            return None;
         }
-        chars.next().is_none().then_some(pair)
+        buf[end..end + 2].copy_from_slice(&(ch as u16).to_le_bytes());
+        end += 2;
+    }
+    if !han || pos != code.len() {
+        return None;
+    }
+    Some(if end <= INLINE { &buf[..INLINE] } else { buf })
+}
+
+// A small negative filter shared by all rows of a query. A bit identifies a
+// recorded key length for its first two letters, never the spelling itself.
+pub(crate) struct Lengths([u16; 26 * 26]);
+
+impl Default for Lengths {
+    fn default() -> Self {
+        Self([0; 26 * 26])
+    }
+}
+
+impl Lengths {
+    fn index(code: &str) -> usize {
+        let keys = code.as_bytes();
+        usize::from(keys[0] - b'a') * 26 + usize::from(keys[1] - b'a')
+    }
+
+    pub fn insert(&mut self, code: &str) {
+        self.0[Self::index(code)] |= 1 << (code.len() - 1);
+    }
+
+    fn matches(&self, code: &str) -> u16 {
+        self.0[Self::index(code)] & (u16::MAX >> MAX_KEYS.saturating_sub(code.len()))
     }
 }
 
 #[derive(Default)]
 pub(crate) struct Counts {
     pub entries: HashMap<Pair, Weight>,
+    pub lengths: Lengths,
     // A different process can commit while our updates are still queued.
     pub pending: HashMap<Pair, usize>,
     pub pending_total: usize,
@@ -95,23 +179,135 @@ impl Frequencies {
     }
 
     pub fn adjust(&self, code: &str, rows: &mut [Candidate]) {
-        if !matches!(code.len(), 4 | 6 | 8) {
+        if !(2..=64).contains(&code.len()) || !code.bytes().all(|b| b.is_ascii_lowercase()) {
             return;
         }
         let counts = self.counts.read().unwrap();
         if counts.entries.is_empty() {
             return;
         }
-        let time = now();
-        for row in rows {
-            if row.kind == "exact"
-                && let Some(pair) = Pair::new(code, &row.text)
-                && let Some(weight) = counts.entries.get(&pair)
-            {
-                row.cost -= weight.bonus(time);
+        // A single character is meaningful on its own, but should never vote
+        // in every word containing the same syllable.
+        let mut spans = [0u16; 64];
+        let mut starts = 0u64;
+        for start in 0..code.len() - 1 {
+            let mut lengths = counts.lengths.matches(&code[start..]);
+            if code.len() > 2 {
+                lengths &= !2;
+            }
+            if lengths != 0 {
+                spans[start] = lengths;
+                starts |= 1 << start;
             }
         }
+        if starts == 0 {
+            return;
+        }
+        let time = now();
+        for row in rows.iter_mut().filter(|row| row.kind == "exact") {
+            let Some(offsets) = offsets(code, &row.text) else {
+                continue;
+            };
+            let mut positions = starts;
+            let mut best: f64 = 0.;
+            while positions != 0 {
+                let start = positions.trailing_zeros() as usize;
+                positions &= positions - 1;
+                if offsets[start] == INVALID {
+                    continue;
+                }
+                let mut lengths = spans[start];
+                while lengths != 0 {
+                    let end = start + lengths.trailing_zeros() as usize + 1;
+                    lengths &= lengths - 1;
+                    if offsets[end] == INVALID {
+                        continue;
+                    }
+                    let word = &row.text[offsets[start] as usize..offsets[end] as usize];
+                    let mut buf = [0; EXTENDED];
+                    if let Some(key) = encode(&code[start..end], word, &mut buf)
+                        && let Some(weight) = counts.entries.get(key)
+                    {
+                        best = best.max(weight.bonus(time));
+                    }
+                }
+            }
+            // Overlaps and repetitions must not multiply a personal preference.
+            row.cost -= if code.len() == 2 { best * 0.5 } else { best };
+        }
     }
+}
+
+const INVALID: u8 = u8::MAX;
+
+// Byte offset in the candidate at each legal key boundary. Start/end inside
+// a syllable or English identifier cannot be used to match a personal word.
+pub(crate) fn offsets(code: &str, text: &str) -> Option<[u8; 65]> {
+    if code.len() > 64 {
+        return None;
+    }
+    let mut result = [INVALID; 65];
+    let mut key = 0;
+    let mut latin = false;
+    for (byte, ch) in text.char_indices() {
+        let step = width(ch)?;
+        if step == 1 && !code.as_bytes().get(key)?.eq_ignore_ascii_case(&(ch as u8)) {
+            return None;
+        }
+        if !latin || step != 1 {
+            result[key] = byte as u8;
+        }
+        latin = step == 1;
+        key += step;
+        if key > code.len() {
+            return None;
+        }
+    }
+    result[key] = text.len() as u8;
+    (key == code.len()).then_some(result)
+}
+
+// A long composition is not a personal phrase. Compare only complete
+// segments whose raw boundaries agree in both routes. Disjoint edits do
+// not justify retaining the intervening text.
+pub(crate) fn changed_span<'a>(
+    code: &'a str,
+    original: &Candidate,
+    chosen: &'a Candidate,
+) -> Option<(&'a str, &'a str)> {
+    if original.kind != "exact" || chosen.kind != "exact" {
+        return None;
+    }
+    let left = offsets(code, &original.text)?;
+    let right = offsets(code, &chosen.text)?;
+    let mut boundaries = [false; 65];
+    let mut end = 0;
+    for part in &original.parts {
+        end += part.len();
+        *boundaries.get_mut(end)? = true;
+    }
+    let mut start = 0;
+    let mut changed: Option<std::ops::Range<usize>> = None;
+    end = 0;
+    for part in &chosen.parts {
+        end += part.len();
+        if !*boundaries.get(end)? || left[end] == INVALID || right[end] == INVALID {
+            continue;
+        }
+        let before = &original.text[left[start] as usize..left[end] as usize];
+        let after = &chosen.text[right[start] as usize..right[end] as usize];
+        if before != after {
+            match &mut changed {
+                None => changed = Some(start..end),
+                Some(span) if span.end == start => span.end = end,
+                _ => return None,
+            }
+        }
+        start = end;
+    }
+    let span = changed?;
+    let word = &chosen.text[right[span.start] as usize..right[span.end] as usize];
+    (start == code.len() && span.len() <= MAX_KEYS).then(|| (&code[span], word))
 }
 
 #[derive(Default)]

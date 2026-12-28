@@ -489,9 +489,10 @@ fn edit_limit_and_selection_replacement() {
 }
 
 #[test]
-fn frequency_requires_an_exact_short_chinese_alternative() {
+fn frequency_requires_an_exact_alternative_with_a_chinese_reading() {
     let engine = shared_model();
-    let eligible = |i: &Input, text: &str| i.edit.alternative(&engine, &i.candidates, text);
+    let eligible =
+        |i: &Input, text: &str| !i.edit.alternatives(&engine, &i.candidates, text).is_empty();
     let mut input = type_keys(&engine, "buzdxm");
     assert_eq!(input.candidates.text(0), "不在线");
     assert!(eligible(&input, "不再现"));
@@ -510,7 +511,15 @@ fn frequency_requires_an_exact_short_chinese_alternative() {
         assert!(i.candidates.rank(text).is_some());
         assert!(!eligible(&i, text));
     }
-    for code in ["buzdxm,", "buzdx", "buzdxm100", "ai", "woysxkheuurufa"] {
+    for (code, text) in [
+        ("ai", "艾"),
+        ("woysxkheuurufa", "我用行和输入法"),
+        ("woysgittijn", "我用git提交"),
+    ] {
+        let i = type_keys(&engine, code);
+        assert!(eligible(&i, text), "{code} {text}");
+    }
+    for code in ["buzdxm,", "buzdx", "buzdxm100"] {
         let i = type_keys(&engine, code);
         for row in i.candidates.items.iter() {
             assert!(!eligible(&i, &row.text), "unexpected learning for {code}");

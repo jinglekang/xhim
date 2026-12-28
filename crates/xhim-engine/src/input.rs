@@ -111,23 +111,25 @@ pub fn punctuation(context: &str, ch: char) -> Option<&'static str> {
     }
 }
 
-pub struct Learning {
-    code: String,
-    text: String,
-    assembled: bool,
+pub enum Learning {
+    Assembled { code: String, text: String },
+    Alternatives(Vec<(String, String)>),
 }
 
 impl Learning {
     /// Only changes to the custom dictionary require a UI refresh.
     pub fn save(self, personal: &Personal) -> Option<bool> {
-        if self.assembled {
-            match personal.learn(&self.code, &self.text) {
+        match self {
+            Self::Assembled { code, text } => match personal.learn(&code, &text) {
                 Ok(false) => None,
                 result => Some(result.is_ok()),
+            },
+            Self::Alternatives(pairs) => {
+                for (code, text) in pairs {
+                    personal.record(&code, &text);
+                }
+                None
             }
-        } else {
-            personal.record(&self.code, &self.text);
-            None
         }
     }
 }
@@ -140,11 +142,20 @@ impl Input {
         ) {
             return None;
         }
-        let assembled = self.edit.assembled_word(engine, &self.candidates, text);
-        (assembled || self.edit.alternative(engine, &self.candidates, text)).then(|| Learning {
-            code: self.edit.keys().into(),
-            text: text.into(),
-            assembled,
+        if self.edit.assembled_word(engine, &self.candidates, text) {
+            return Some(Learning::Assembled {
+                code: self.edit.keys().into(),
+                text: text.into(),
+            });
+        }
+        let choices = self.edit.alternatives(engine, &self.candidates, text);
+        (!choices.is_empty()).then(|| {
+            Learning::Alternatives(
+                choices
+                    .into_iter()
+                    .map(|(k, w)| (k.into(), w.into()))
+                    .collect(),
+            )
         })
     }
 

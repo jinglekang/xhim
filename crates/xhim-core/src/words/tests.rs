@@ -36,10 +36,13 @@ fn frequency_compares_with_the_unpinned_first_choice_even_on_cache_hits() -> Res
         for _ in 0..2 {
             let r = session.compose_edit(&model, &edit, "", false);
             assert_eq!(r.text(0), pin);
-            assert!(!edit.alternative(&model, &r, pin));
-            assert!(!edit.alternative(&model, &r, "不在线"));
-            assert_eq!(edit.alternative(&model, &r, "不再现"), pin != "不再现");
-            assert!(edit.alternative(&model, &r, "不再见"));
+            assert!(edit.alternatives(&model, &r, pin).is_empty());
+            assert!(edit.alternatives(&model, &r, "不在线").is_empty());
+            assert_eq!(
+                !edit.alternatives(&model, &r, "不再现").is_empty(),
+                pin != "不再现"
+            );
+            assert!(!edit.alternatives(&model, &r, "不再见").is_empty());
         }
         personal.remove(&personal.words(), code)?;
     }
@@ -56,7 +59,7 @@ fn phrase_display_penalty_only_applies_after_full_candidate_ranking() -> Result<
         assert!(edit.replace(0..0, code));
         let mut session = personal.session();
         let r = session.compose_edit(&model, &edit, "", false);
-        assert!(edit.alternative(&model, &r, phrase));
+        assert!(!edit.alternatives(&model, &r, phrase).is_empty());
         assert!(model.choices(&edit, &r).iter().any(|choice|
             choice.kind == crate::ChoiceKind::Phrase &&
             matches!(choice.target, crate::Choice::Whole(i) if r.items[i].text == phrase)));
@@ -291,6 +294,7 @@ fn typing_never_waits_for_the_sqlite_writer() -> Result<()> {
 
 #[cfg(windows)]
 mod performance;
+mod preferences;
 
 #[test]
 fn external_rename_delete_and_newer_edits_leave_no_stale_shortcuts() -> Result<()> {

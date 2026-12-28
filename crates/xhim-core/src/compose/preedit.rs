@@ -1,4 +1,5 @@
 use super::{Candidate, Composition, Engine, is_code, split};
+use crate::frequency;
 use std::ops::Range;
 
 /// A dictionary match that deliberately leaves keys for the next choice.
@@ -15,7 +16,8 @@ pub struct WordPrefix {
 pub struct Preedit {
     keys: String,
     selection: Range<usize>,
-    locks: Vec<(Range<usize>, Candidate)>,
+    // The flag marks an explicitly chosen alternative, not a prefix or default.
+    locks: Vec<(Range<usize>, Candidate, bool)>,
 }
 
 impl Preedit {
@@ -37,7 +39,7 @@ impl Preedit {
     }
 
     pub fn locked(&self) -> impl ExactSizeIterator<Item = (Range<usize>, &Candidate)> {
-        self.locks.iter().map(|(r, row)| (r.clone(), row))
+        self.locks.iter().map(|(r, row, _)| (r.clone(), row))
     }
 
     pub fn unlock_all(&mut self) {
@@ -59,7 +61,7 @@ impl Preedit {
         }
         let end = range.start + text.len();
         if !range.is_empty() || !text.is_empty() {
-            self.locks.retain_mut(|(r, _)| {
+            self.locks.retain_mut(|(r, ..)| {
                 if r.start >= range.end {
                     *r = r.start - range.end + end..r.end - range.end + end;
                     true
@@ -130,23 +132,76 @@ impl Preedit {
         {
             return false;
         }
-        self.insert_lock(range, row.clone());
+        let alternative = index > usize::from(result.promoted_pin)
+            && row.kind == "exact"
+            && range.len() <= frequency::MAX_KEYS;
+        self.insert_lock(range, row.clone(), alternative);
         true
     }
 
-    /// Only a deliberate alternative for the entire preedit can affect frequency.
-    pub fn alternative(&self, engine: &Engine, result: &Composition, text: &str) -> bool {
-        !self.is_local()
-            && self.locks.is_empty()
-            && result.active == (0..self.keys.len())
-            && result.code == self.keys
-            && crate::frequency::Pair::new(&self.keys, text).is_some()
-            && result
-                .items
+    /// Return only the explicit choices that survived editing and commit.
+    /// Prefix assembly has a separate learning path in the custom dictionary.
+    pub fn alternatives<'a>(
+        &'a self,
+        engine: &Engine,
+        result: &'a Composition,
+        text: &str,
+    ) -> Vec<(&'a str, &'a str)> {
+        let mut selected = Vec::new();
+        if self.is_local() || !self.keys.bytes().all(|b| b.is_ascii_lowercase()) {
+            return selected;
+        }
+        let Some(active) = text
+            .strip_prefix(&result.prefix)
+            .and_then(|s| s.strip_suffix(&result.suffix))
+        else {
+            return selected;
+        };
+        if !self.locks.is_empty() {
+            for (range, row, alternative) in &self.locks {
+                if *alternative && (range != &result.active || row.text == active) {
+                    let code = &self.keys[range.clone()];
+                    if engine.exact_reading(code, &row.text) {
+                        selected.push((code, row.text.as_str()));
+                    }
+                }
+            }
+            // Prefix picks belong to assembly. Do not count a locked
+            // occurrence a second time when the caret ends on it.
+            if self
+                .locks
                 .iter()
-                .skip(1 + usize::from(result.promoted_pin))
-                .any(|row| row.kind == "exact" && row.text == text)
-            && engine.matches_word(&self.keys, text)
+                .any(|(range, row, _)| *range == result.active || row.kind == "prefix")
+            {
+                return selected;
+            }
+        } else if result.active != (0..self.keys.len()) {
+            return selected;
+        }
+        if self.keys.get(result.active.clone()) != Some(&result.code) {
+            return selected;
+        }
+        let first = usize::from(result.promoted_pin);
+        let Some(chosen) = result
+            .items
+            .iter()
+            .skip(first + 1)
+            .find(|row| row.kind == "exact" && row.text == active)
+        else {
+            return selected;
+        };
+        let code = result.code.as_str();
+        let pair = if code.len() <= frequency::MAX_KEYS {
+            Some((code, chosen.text.as_str()))
+        } else {
+            frequency::changed_span(code, &result.items[first], chosen)
+        };
+        if let Some((keys, word)) = pair
+            && engine.exact_reading(keys, word)
+        {
+            selected.push((keys, word));
+        }
+        selected
     }
 
     /// A whole word deliberately assembled from a locked start and a final pick.
@@ -161,7 +216,7 @@ impl Preedit {
             return false;
         }
         let mut pos = 0;
-        for (range, row) in &self.locks {
+        for (range, row, _) in &self.locks {
             if range.start != pos || !matches!(row.kind, "prefix" | "exact") {
                 return false;
             }
@@ -176,7 +231,7 @@ impl Preedit {
             && self
                 .locks
                 .last()
-                .is_none_or(|(r, _)| r.end <= result.active.start)
+                .is_none_or(|(r, ..)| r.end <= result.active.start)
     }
 
     pub fn lock_prefix(&mut self, result: &Composition, prefix: &WordPrefix) -> bool {
@@ -196,6 +251,7 @@ impl Preedit {
                 kind: "prefix",
                 cost: 0.,
             },
+            false,
         );
         true
     }
@@ -205,7 +261,7 @@ impl Preedit {
             && self
                 .locks
                 .last()
-                .is_some_and(|(r, row)| r.end == start && row.kind == "prefix")
+                .is_some_and(|(r, row, _)| r.end == start && row.kind == "prefix")
         {
             self.locks.pop();
             return true;
@@ -213,10 +269,10 @@ impl Preedit {
         false
     }
 
-    fn insert_lock(&mut self, range: Range<usize>, row: Candidate) {
-        let start = self.locks.partition_point(|(r, _)| r.end <= range.start);
-        let end = self.locks.partition_point(|(r, _)| r.start < range.end);
-        self.locks.splice(start..end, [(range, row)]);
+    fn insert_lock(&mut self, range: Range<usize>, row: Candidate, alternative: bool) {
+        let start = self.locks.partition_point(|(r, ..)| r.end <= range.start);
+        let end = self.locks.partition_point(|(r, ..)| r.start < range.end);
+        self.locks.splice(start..end, [(range, row, alternative)]);
         self.selection = self.keys.len()..self.keys.len();
     }
 }
@@ -241,12 +297,12 @@ pub(super) fn chunks<'a>(raw: &str, edit: Option<&'a Preedit>) -> (Vec<Chunk<'a>
             && selection.end <= end
             && is_code(&raw[selection.clone()])
             && !edit.is_some_and(|e| {
-                e.locks.iter().any(|(r, _)| {
+                e.locks.iter().any(|(r, ..)| {
                     r.start < selection.end && selection.start < r.end && *r != selection
                 })
             });
         while offset < end {
-            while locks.peek().is_some_and(|(r, _)| r.end <= offset) {
+            while locks.peek().is_some_and(|(r, ..)| r.end <= offset) {
                 locks.next();
             }
             let mut next = end;

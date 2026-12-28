@@ -831,6 +831,7 @@ impl Engine {
         let mut rows = best(rows, options.limit, |p| p);
         add_raw(&mut rows, raw);
         if options.all_singles && raw.len() == 2 {
+            let tail = rows.len();
             if let Some(entries) = self.lex.cn.get(&k) {
                 let mut seen: HashSet<_> = rows.iter().map(|r| r.text.clone()).collect();
                 for (text, _) in entries {
@@ -844,6 +845,13 @@ impl Engine {
                         });
                     }
                 }
+            }
+            // The less common single characters are appended after the main
+            // ranking pass. Keep them in this tier, ordered by preference.
+            if let Some(scores) = preferences.and_then(|p| p.frequencies.as_ref()) {
+                let more = &mut rows[tail..];
+                scores.adjust(raw, more);
+                more.sort_by(|a, b| a.cost.total_cmp(&b.cost));
             }
             if let Some(i) = rows.iter().position(|r| Some(&r.text) == preferred) {
                 rows[..=i].rotate_right(1);

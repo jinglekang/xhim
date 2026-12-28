@@ -168,16 +168,43 @@ impl Engine {
     // Recreate the syllable boundaries of a manually assembled word. Arbitrary
     // aliases (such as "xh" for 行鹤) need not follow the Chinese spelling rules.
     fn matches_word(&self, code: &str, text: &str) -> bool {
-        if code.len() != text.chars().count() * 2 || !code.bytes().all(|b| b.is_ascii_lowercase()) {
+        code.len() == text.chars().count() * 2 && self.exact_reading(code, text)
+    }
+
+    // Match the actual letter/syllable sequence. An alias, abbreviation or
+    // completed English prefix cannot serve as an exact personal reading.
+    fn exact_reading(&self, code: &str, text: &str) -> bool {
+        if !code.bytes().all(|b| b.is_ascii_lowercase()) {
             return false;
         }
-        let spans = (0..code.len()).step_by(2).map(|i| i..i + 2);
-        spans.zip(text.chars()).all(|(span, ch)| {
-            self.lex
-                .cn
-                .get(&code[span])
-                .is_some_and(|rows| rows.iter().any(|(w, _)| w.starts_with(ch)))
-        })
+        let mut rest = code;
+        let mut han = false;
+        for ch in text.chars() {
+            if ch.is_ascii_alphabetic() {
+                let Some((head, tail)) = rest.split_at_checked(1) else {
+                    return false;
+                };
+                if head.as_bytes()[0] != ch.to_ascii_lowercase() as u8 {
+                    return false;
+                }
+                rest = tail;
+            } else {
+                let Some((head, tail)) = rest.split_at_checked(2) else {
+                    return false;
+                };
+                if !self
+                    .lex
+                    .cn
+                    .get(head)
+                    .is_some_and(|rows| rows.iter().any(|(w, _)| w.starts_with(ch)))
+                {
+                    return false;
+                }
+                rest = tail;
+                han = true;
+            }
+        }
+        rest.is_empty() && han
     }
 
     // Probe only substrings of the current composition. Arbitrary shortcuts
