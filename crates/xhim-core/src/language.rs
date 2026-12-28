@@ -292,6 +292,17 @@ impl<'a> Analysis<'a> {
         self.compare(rows);
         reinforce_words(lm, self.raw, rows);
 
+        // A repeated opening word followed by several independent units is
+        // common in requests. Keep the original winner when only this word
+        // changed, without promoting repetitions over a strong compound.
+        if let Some(leader) = best_index(rows)
+            && first != leader
+            && rows[first].syllables.len() * 2 == self.raw.len()
+            && replaces_repeated_word(&rows[first], &rows[leader])
+        {
+            rows[first].cost = rows[leader].cost - 0.25;
+        }
+
         if rows[first].kind == "exact" {
             for i in 0..rows.len() {
                 let top = &rows[first];
@@ -336,7 +347,77 @@ impl<'a> Analysis<'a> {
             let best = &rows[i];
             if best.syllables.len() * 2 < self.raw.len() && best.kind == "exact" {
                 let scores = self.model.grammar.score(&best.text, true);
+                self.check_suffix(rows, i, lex, scores);
                 self.terms.restore(rows, i, lex, scores);
+            }
+        }
+    }
+
+    // A technical topic may come entirely from the Chinese prefix. Compare
+    // readings of the same suffix without rewriting anything to its left.
+    fn check_suffix(
+        &self,
+        rows: &mut [Candidate],
+        i: usize,
+        lex: &super::Lexicon,
+        english: [f64; 3],
+    ) {
+        let top = &rows[i];
+        let prefix = top.text.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+        let key = &self.raw[top.syllables.len() * 2..];
+        if self.keys.is_none()
+            || key.is_empty()
+            || !key.len().is_multiple_of(2)
+            || !top.text[prefix.len()..].eq_ignore_ascii_case(key)
+            || lex.pinned.contains(key)
+        {
+            return;
+        }
+        let han = rows.iter().enumerate().filter(|(_, r)| {
+            r.kind == "exact"
+                && r.syllables.len() * 2 == self.raw.len()
+                && r.text.starts_with(prefix)
+        });
+        if key.len() == 2 {
+            let Some((ch, prior)) = lex.syllable_prior(key, prefix) else {
+                return;
+            };
+            if self.model.grammar.collocation(prefix, key, "") > 0. {
+                return;
+            }
+            let Some((j, other)) = han
+                .filter(|(_, r)| &r.text[prefix.len()..] == ch)
+                .min_by(|a, b| a.1.cost.total_cmp(&b.1.cost))
+            else {
+                return;
+            };
+            let keys = self.aligned(&top.text).0[1] - self.aligned(&other.text).0[1];
+            let chinese = self.model.grammar.score(&other.text, true);
+            if prior + keys > 0. && english.iter().zip(chinese).all(|(&a, b)| a > b) {
+                let margin = (english.iter().sum::<f64>() - chinese.iter().sum::<f64>()) / 3.;
+                rows[j].cost = (other.cost - margin - prior).max(top.cost - 1.);
+            }
+        } else if !lex.en.contains_key(key)
+            && !self.terms.terms.contains_key(key)
+            && top.parts.last().is_some_and(|last| last.len() < key.len())
+            && self.phonetic.is_some()
+        {
+            // Multiple English fragments collapse into one unknown grammar
+            // token. Trust a full reading only when both character models
+            // agree and the suffix starts with a known two-syllable word.
+            let words = lex.chinese_edges(&key[..4]);
+            if let Some((j, _)) = han
+                .filter(|(_, r)| {
+                    let suffix = &r.text[prefix.len()..];
+                    if !words.iter().any(|(word, _)| suffix.starts_with(word)) {
+                        return false;
+                    }
+                    let ([chars, _, _, syllables], _) = self.aligned(&r.text);
+                    chars <= 1. && syllables <= 1.
+                })
+                .min_by(|a, b| a.1.cost.total_cmp(&b.1.cost))
+            {
+                rows[j].cost = top.cost - 1.;
             }
         }
     }
@@ -500,6 +581,19 @@ fn split_disagreement(repeats: &[u64], latin: u64) -> f64 {
 
 fn conversational([wiki, docs, chat]: [f64; 3]) -> bool {
     chat + 2. < wiki.min(docs - 1.6)
+}
+
+fn replaces_repeated_word(original: &Candidate, other: &Candidate) -> bool {
+    if original.kind != "exact"
+        || other.kind != "exact"
+        || original.parts.len() < 3
+        || original.parts[0].len() != 4
+        || original.syllables != other.syllables
+    {
+        return false;
+    }
+    let mut chars = original.text.chars();
+    chars.next() == chars.next() && chars.eq(other.text.chars().skip(2))
 }
 
 fn eligible(r: &Candidate) -> bool {

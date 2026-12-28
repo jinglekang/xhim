@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 type Word = (String, f64);
 type Index = HashMap<String, Vec<Word>>;
 pub(crate) const MAX_CN_KEYS: usize = 14;
+const FREQUENCY_SCALE: f64 = 65e6;
 const LETTERS: usize = 27; // zero marks either word boundary
 
 #[derive(Deserialize)]
@@ -78,7 +79,7 @@ impl Lexicon {
                     .get(k)
                     .into_iter()
                     .flatten()
-                    .map(|(_, cost)| 65e6 * (-cost).exp())
+                    .map(|(_, cost)| FREQUENCY_SCALE * (-cost).exp())
                     .sum();
                 let bonus = (6.5 - (han / count).ln_1p()).max(0.);
                 if bonus > 0. {
@@ -90,7 +91,7 @@ impl Lexicon {
                     lex.english
                         .entry(k[..j].into())
                         .or_default()
-                        .push((word.clone(), (65e6 / count).ln()));
+                        .push((word.clone(), (FREQUENCY_SCALE / count).ln()));
                 }
             }
         }
@@ -216,6 +217,24 @@ impl Lexicon {
         }
     }
 
+    // Compare the most common syllable and the English word on the same
+    // frequency scale. Keep acronyms and attested English contexts intact.
+    pub fn syllable_prior(&self, key: &str, prefix: &str) -> Option<(&str, f64)> {
+        let (ch, cost) = self.chinese_edges(key).first()?;
+        let (spelling, count) = self.en.get(key)?;
+        if spelling.bytes().all(|c| c.is_ascii_uppercase()) {
+            return None;
+        }
+        if let Some(hints) = self.hints.get(key) {
+            let pos = prefix.char_indices().nth_back(1).map_or(0, |(pos, _)| pos);
+            if hints.contains_key(&format!("{}_", &prefix[pos..])) {
+                return None;
+            }
+        }
+        let prior = (FREQUENCY_SCALE / count).ln() - cost;
+        (prior > 0.).then_some((ch, prior))
+    }
+
     pub fn chinese_edges(&self, keys: &str) -> &[Word] {
         if !(2..=MAX_CN_KEYS).contains(&keys.len()) || !keys.len().is_multiple_of(2) {
             return &[];
@@ -284,7 +303,7 @@ impl Lexicon {
                 _ => 2.,
             };
             let display = if original != s { original } else { word };
-            let cost = (65e6 / freq).ln();
+            let cost = (FREQUENCY_SCALE / freq).ln();
             add(j, display, cost, "en", penalty, None);
             let digits = k[j..].bytes().take_while(u8::is_ascii_digit).count();
             if digits > 0 && term {

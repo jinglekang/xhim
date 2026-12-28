@@ -54,6 +54,110 @@ fn final_particles_use_only_the_current_clause_and_respect_personal_entries() {
 }
 
 #[test]
+fn combining_phrases_does_not_invent_an_english_suffix() {
+    for (keys, expected) in [
+        ("uujuku", "数据库"),
+        ("vybwhcleme", "准备好了么"),
+        ("uujukuvybwhcleme", "数据库准备好了么"),
+        ("coleme", "错了么"),
+        ("fhxlcoleme", "方向错了么"),
+        ("womffhxlcoleme", "我们方向错了么"),
+        ("njdcwomffhxlcoleme", "难道我们方向错了么"),
+        ("fhxlcolema", "方向错了吗"),
+        ("ninscoleme", "你弄错了么"),
+        ("fhxlCole", "方向Cole"),
+        ("fhxlColeMe", "方向ColeMe"),
+        ("uiysgithub", "使用GitHub"),
+        ("uiysopenai", "使用OpenAI"),
+    ] {
+        check_first(keys, expected);
+        let mut session = Session::default();
+        for n in 1..keys.len() {
+            session.compose(&ENGINE, &keys[..n], "", false);
+        }
+        assert_eq!(
+            session.compose(&ENGINE, keys, "", false).text(0),
+            expected,
+            "{keys}"
+        );
+    }
+}
+
+#[test]
+fn repeated_word_survives_a_shared_conversational_ending() {
+    for (keys, expected) in [
+        ("uiuingysme", "试试能用么"),
+        ("uiuingysma", "试试能用吗"),
+        ("uiuingys", "试试能用"),
+        ("uiuikeyime", "试试可以么"),
+        ("kjkjngysme", "看看能用么"),
+        ("uiuivgmk", "事实证明"),
+        ("uiuifhan", "实施方案"),
+        ("uiuiggxb", "实时更新"),
+        ("uiuiceui", "实时测试"),
+    ] {
+        check_first(keys, expected);
+    }
+}
+
+#[test]
+fn clause_end_competes_with_short_english_without_losing_the_spelling() {
+    for (keys, expected) in [
+        ("buhvtnvgme", "不会调整么"),
+        ("keyitnvgme", "可以调整么"),
+        ("keyitijnme", "可以提交么"),
+        ("buhvggxbme", "不会更新么"),
+        ("buhvtnvgma", "不会调整吗"),
+        ("buhvtnvgne", "不会调整呢"),
+        ("ykwfddcime", "英文代词me"),
+        ("qkuiysgo", "请使用Go"),
+        ("qkuiystv", "请使用TV"),
+        ("uiysai", "使用AI"),
+        ("ysgittijn", "用Git提交"),
+    ] {
+        check_first(keys, expected);
+    }
+}
+
+#[test]
+fn clause_end_is_reconsidered_when_typing_continues() {
+    use xhim_core::{Choice, Preedit};
+    let mut edit = Preedit::default();
+    let mut session = Session::default();
+    for (keys, goal) in [
+        ("buhvtnvgme", "不会调整么"),
+        ("buhvtnvgmessage", "不会调整message"),
+        ("buhvtnvgme", "不会调整么"),
+    ] {
+        edit.sync(keys, keys.len()..keys.len());
+        let result = session.compose_edit(&ENGINE, &edit, "", false);
+        assert_eq!(result.text(0), goal);
+        if keys.ends_with("me") {
+            let choices = ENGINE.choices(&edit, &result);
+            let page: Vec<_> = choices
+                .iter()
+                .take(5)
+                .filter_map(|c| match c.target {
+                    Choice::Whole(i) => Some(result.items[i].text.as_str()),
+                    Choice::Prefix(_) => None,
+                })
+                .collect();
+            assert!(page.contains(&"不会调整me"), "{page:?}");
+            assert_eq!(
+                page.iter()
+                    .filter(|s| s.eq_ignore_ascii_case("不会调整me"))
+                    .count(),
+                1,
+                "{page:?}"
+            );
+            for text in ["不会调整Me", "不会调整ME"] {
+                assert!(result.rank(text).is_some());
+            }
+        }
+    }
+}
+
+#[test]
 fn personal_words_compose_at_any_word_boundary_without_changing_the_model() {
     let mut session = Session::default();
     let plain = session.compose(&ENGINE, "xkheuurufa", "", false);

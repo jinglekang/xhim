@@ -26,6 +26,7 @@ pub struct RankedChoice {
 }
 
 const MATCHING_PREFIX_GAP: f64 = 1.5;
+const OTHER_PREFIX_GAP: f64 = 3.;
 
 impl Engine {
     fn choice_kind(row: &Candidate, word_score: f64) -> ChoiceKind {
@@ -66,6 +67,16 @@ impl Engine {
                 .unwrap_or_default();
             let kind = Self::choice_kind(row, word_score);
             let mut gap = (row.cost - first.cost).max(0.);
+            // After offering one spelling, let different readings compete
+            // with its case variants. Keep every variant selectable.
+            if prefixes
+                && kind == ChoiceKind::Mixed
+                && result.items[..i]
+                    .iter()
+                    .any(|prior| prior.text.eq_ignore_ascii_case(&row.text))
+            {
+                gap += OTHER_PREFIX_GAP;
+            }
             if prefixes && i != 0 && code.len() == 4 {
                 // Strong homophones can compete with prefix selections even
                 // when the sentence model strongly prefers the first word.
@@ -120,7 +131,7 @@ impl Engine {
                     let gap = if first.text.starts_with(text) {
                         MATCHING_PREFIX_GAP
                     } else {
-                        3. + (cost - min).max(0.)
+                        OTHER_PREFIX_GAP + (cost - min).max(0.)
                     };
                     add(2, text, gap);
                 }
