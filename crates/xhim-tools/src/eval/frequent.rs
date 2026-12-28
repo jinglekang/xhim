@@ -50,6 +50,7 @@ pub fn frequent_words() -> Result<Value> {
     let mut errors = Vec::new();
     let mut whole = Counts::default();
     let mut screen = Counts::default();
+    let mut direct = 0;
     let old_whole = previous_ranks(previous.as_ref(), "whole", words.len())?;
     let old_screen = previous_ranks(previous.as_ref(), "screen", words.len())?;
     let engine = Engine::load("model")?;
@@ -63,6 +64,8 @@ pub fn frequent_words() -> Result<Value> {
             "第 {} 个高频词格式无效",
             i + 1
         );
+        let indexed = engine.has_direct_word(keys, goal);
+        direct += usize::from(indexed);
         let mut edit = Preedit::default();
         edit.sync(keys, keys.len()..keys.len());
         let result = Session::default().compose_edit(&engine, &edit, "", false);
@@ -85,6 +88,10 @@ pub fn frequent_words() -> Result<Value> {
         whole.record(&hits, goal);
         screen.record(&shown, goal);
         let n = i + 1;
+        if SIZES.contains(&n) {
+            summary["direct"][n.to_string()] = json!({"hits":direct,"missing":n-direct});
+            println!("整词直达 {direct}/{n}，未直达 {}", n - direct);
+        }
         for (label, counts, old, rows) in [
             ("whole", &whole, old_whole, &hits),
             ("screen", &screen, old_screen, &shown),
@@ -93,7 +100,7 @@ pub fn frequent_words() -> Result<Value> {
             if rank != 1 {
                 let before = old.map(|r| r[i]);
                 errors.push(json!({
-                    "view":label, "number":n, "keys":keys, "goal":goal, "rank":rank,
+                    "view":label, "number":n, "keys":keys, "goal":goal, "rank":rank, "direct":indexed,
                     "previousRank":before, "lostTop1":before==Some(1),
                     "lostTop5":before.is_some_and(|r|lost(r,rank,5)),
                     "top5":&rows[..rows.len().min(5)]

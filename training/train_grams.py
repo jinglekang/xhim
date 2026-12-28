@@ -43,6 +43,13 @@ def mark(table, keys):
         np.bitwise_or.at(table, slots >> 3, np.uint8(1) << (slots.astype(np.uint8) & 7))
 
 
+def lookup_counts(rows, keys):
+    if not len(rows):
+        return np.zeros(len(keys), dtype=np.uint32)
+    ids = np.searchsorted(rows["key"], keys).clip(max=len(rows)-1)
+    return np.where(rows["key"][ids] == keys, rows["count"][ids], 0)
+
+
 def associations(levels, roots, n, triples=None):
     """Select repeated windows that add evidence beyond their shorter contexts.
 
@@ -53,11 +60,7 @@ def associations(levels, roots, n, triples=None):
     selected = []
 
     def lookup(order, keys):
-        rows = levels[order-2]
-        if not len(rows):
-            return np.zeros(len(keys), dtype=np.float64)
-        ids = np.searchsorted(rows["key"], keys).clip(max=len(rows)-1)
-        return np.where(rows["key"][ids] == keys, rows["count"][ids], 0).astype(np.float64)
+        return lookup_counts(levels[order-2], keys).astype(np.float64)
 
     rows = levels[n-2]
     for start in range(0, len(rows), 2_000_000):

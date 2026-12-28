@@ -46,7 +46,7 @@ cargo xhim package
 2. [发布页](https://github.com/jinglekang/xhim/releases/latest)提供带 `ubuntu` 和 `arch` 标记的独立包。Ubuntu 24.04 和 26.04 共用 `ubuntu` 包。将下例中的路径换成对应发行版的安装包，检查内容后再解包到系统目录。
 
    ```sh
-   package=xhim-0.1.3-fcitx5-ubuntu-x86_64.tar.gz
+   package=xhim-0.1.4-fcitx5-ubuntu-x86_64.tar.gz
    tar -tzf "$package"
    sudo tar --no-overwrite-dir -xzf "$package" -C /
    ```

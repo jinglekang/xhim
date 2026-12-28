@@ -28,6 +28,20 @@ fn spelling_variants_and_hints_preserve_keys() {
 }
 
 #[test]
+fn direct_chinese_lookup_respects_the_search_limits() {
+    for (length, limit) in [(2, 32), (4, 8)] {
+        let (keys, entries) = LEX
+            .cn
+            .iter()
+            .find(|(keys, rows)| keys.len() == length && rows.len() > limit)
+            .unwrap();
+        assert_eq!(LEX.chinese_edges(keys), &entries[..limit]);
+    }
+    assert!(LEX.chinese_edges("abc").is_empty());
+    assert!(LEX.chinese_edges("1234").is_empty());
+}
+
+#[test]
 fn chinese_words_consume_two_keys_per_character() {
     assert!(!LEX.cn.is_empty());
     let broken = r#"{"cn":{"ni":[["你好",1]]},"en":{},"variants":{},"pinned":[],"caseHints":{},"technical":{"terms":{},"forms":{},"clues":{}}}"#;

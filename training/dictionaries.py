@@ -1,4 +1,4 @@
-"""Build training-only pronunciation pairs and English continuations from pinned sources."""
+"""Build pronunciation pairs and English continuations from pinned sources."""
 from collections import Counter, defaultdict
 from functools import lru_cache
 import hashlib
@@ -28,6 +28,7 @@ PROFILES = {
     "THUOCL_IT.txt": ((10, 10, 10), 800),
 }
 ANNOTATIONS = ("luna_pinyin.dict.yaml", "ice-ext.dict.yaml")
+OTHER_FREQUENCIES = ("ice-base.dict.yaml", "essay.txt", "THUOCL_IT.txt")
 MIXED = ("mixed.dict.yaml", "ice-cn_en.txt", "THUOCL_IT.txt")
 LENGTHS = (2, 3, 4)
 HAN = re.compile("[一-鿿]{2,4}")
@@ -90,7 +91,7 @@ def merge(freqs):
     # Keep one maximum per family. Ice incorporates Essay and THUOCL, so these
     # three sources must not boost one another simply through republication.
     wan = max((n for src, n in freqs.items() if src.endswith(".yaml") and not src.startswith("ice-")), default=0)
-    other = max((freqs.get(src, 0) for src in ("ice-base.dict.yaml", "essay.txt", "THUOCL_IT.txt")))
+    other = max(freqs.get(src, 0) for src in OTHER_FREQUENCIES)
     return max(wan, other) + min(wan, other) // 4
 
 

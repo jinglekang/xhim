@@ -227,6 +227,14 @@ impl Engine {
             .collect())
     }
 
+    /// A single exact Chinese edge, before beam search or character composition.
+    pub fn has_direct_word(&self, keys: &str, goal: &str) -> bool {
+        self.lex
+            .chinese_edges(keys)
+            .iter()
+            .any(|(word, _)| word == goal)
+    }
+
     /// Check whether a default standalone query kept a spelling before reranking.
     /// For evaluation only. The raw fallback is appended after search.
     pub fn in_shortlist(&self, keys: &str, goal: &str, options: QueryOptions) -> bool {

@@ -13,6 +13,7 @@ from adapt_terms import dictionary_examples, examples
 from prepare import document_split, finalize_training, sentence_key, tokenize
 from rank import ending_scores
 from export import deployment_rows, select_rows
+from recall import augment
 from train_words import reading_support
 from technical import useful_clue
 from train_grams import mark, associations, conversation_phrases, linked, ROW
@@ -78,6 +79,48 @@ def check_deployment_rows():
     assert np.array_equal(actual.reshape(4, 2, 2), blocks[:, [2, 0]])
 
 
+def check_direct_words():
+    words = [
+        ("工单", "gsdj", 8000, [BASE]),
+        ("供单", "gsdj", 1000, [BASE]),
+        ("共担", "gsdj", 4000, [BASE]),
+        ("朝阳", "vcyh", 5000, ["other"]),
+        ("朝阳", "icyh", 5000, ["other"]),
+        ("不在线", "buzdxm", 15000, ["other"]),
+        ("训练", "xylm", 5000, ["other"]),
+        ("词表", "cibn", 2000, [BASE, "essay.txt"]),
+        ("词典", "cidm", 2000, ["ice-base.dict.yaml", "essay.txt", "THUOCL_IT.txt"]),
+    ]
+    source = ["朝阳\tzhāo yáng\t80", "不在线\tbú zài xiàn\t392"]
+    counts = {w: (0, 0, 0) for w, *_ in words}
+    counts["共担"] = (0, 100, 0)
+    counts["词表"] = counts["词典"] = (300, 0, 0)
+    source.append("词典\tcí diǎn\t10")
+    cn = {"gsdj": [["共担", 16.]], "gs": [["公", 2.]]}
+    augment(cn, words, counts, source, {}, {})
+    assert set(cn) == {"gsdj", "gs", "vcyh", "buzdxm", "cibn"}
+    assert cn["gs"] == [["公", 2.]]
+    assert [word for word, _ in cn["gsdj"]] == ["共担", "工单"]
+    assert cn["gsdj"][0][1] < 16.
+    assert cn["vcyh"][0][0] == "朝阳" and cn["buzdxm"][0][0] == "不在线"
+
+    # The search only sees eight whole words. Never push an existing word out.
+    crowded = {"gsdj": [[w, 16.] for w in ("工单", "公单", "共担", "公担", "共丹", "攻单", "供弹")]}
+    extra = [("供单", "gsdj", 4000, [BASE]), ("工丹", "gsdj", 8000, [BASE])]
+    augment(crowded, extra, {w: (0, 1, 0) for w, *_ in extra}, [], {}, {})
+    assert len(crowded["gsdj"]) == 8 and crowded["gsdj"][0][0] == "工丹"
+    assert "供单" not in dict(crowded["gsdj"])
+    guarded = {"site": [["斯特", 14.]], "hvfu": [["恢复", 9.], ["回复", 12.]]}
+    signals = [("斯特", "site", 20000, [BASE]), ("回复", "hvfu", 20000, [BASE]),
+               ("好呀", "hcya", 20000, [BASE])]
+    augment(guarded, signals, {w: (0, 5000, 0) for w, *_ in signals}, [], {"site"}, {"呀"})
+    assert guarded == {"site": [["斯特", 14.]], "hvfu": [["恢复", 9.], ["回复", 12.]]}
+    prefix = {"qici": [["其次", 10.]], "ui": [["是", 5.], ["时", 6.]]}
+    triples = [("其次是", "qiciui", 18000, [BASE]), ("其次时", "qiciui", 14000, [BASE])]
+    augment(prefix, triples, {w: (0, 0, 0) for w, *_ in triples}, [], {}, {})
+    assert list(dict(prefix["qiciui"])) == ["其次时"]
+
+
 def check_endings():
     assert ending_scores([]) == {}
     # Discard initials, isolated letters, sparse endings and ordinary
@@ -116,6 +159,7 @@ def check_daily():
 
 check_endings()
 check_deployment_rows()
+check_direct_words()
 check_spelling_clues()
 check_associations()
 check_daily()

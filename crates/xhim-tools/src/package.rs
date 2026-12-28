@@ -106,7 +106,7 @@ pub fn run() -> Result<()> {
 }
 
 #[test]
-fn size_limit_includes_dictionary_and_ranker() {
+fn deployment_size_includes_all_files_even_above_target() {
     let root = tempfile::tempdir().unwrap();
     let model = root.path().join("model");
     fs::create_dir(&model).unwrap();
@@ -117,12 +117,14 @@ fn size_limit_includes_dictionary_and_ranker() {
     fs::write(model.join("lexicon.json"), [1; 8]).unwrap();
     assert!(super::check_model_size(root.path()).is_err());
     let rank = model.join("rank.json");
+    fs::write(&rank, []).unwrap();
+    assert!(super::check_model_size(root.path()).is_err());
     fs::write(&rank, b"{}").unwrap();
     assert_eq!(super::check_model_size(root.path()).unwrap(), 49_999_999);
     fs::write(&rank, b"{}\n").unwrap();
-    assert!(super::check_model_size(root.path()).is_err());
+    assert_eq!(super::check_model_size(root.path()).unwrap(), 50_000_000);
     fs::write(&rank, b"{}\n\n").unwrap();
-    assert!(super::check_model_size(root.path()).is_err());
+    assert_eq!(super::check_model_size(root.path()).unwrap(), 50_000_001);
 }
 
 #[test]

@@ -57,7 +57,7 @@ python -m venv .venv
 |`data/checkpoints/`|五元语言模型 `lm.pt`、组词模型 `words.pt`、同音词输出层 `context.pt`、按键模型 `keys.pt`、音节模型 `phonetic.pt`、整句复核 `review.pt` 和分领域统计 `grams.safetensors`|
 |`data/reports/`|当前训练记录、评测结果和开发集错例|
 |`data/logs/`|本机保存的安装和训练日志|
-|`model/`|桌面端所用的量化权重、词典、排序器和许可文本。只有许可文本纳入 Git|
+|`model/`|桌面端所用的量化权重、词典、排序器和许可文本。许可文本与已发布的模型清单纳入 Git|
 
 ## 分领域统计和连续输入
 
@@ -109,7 +109,7 @@ python training/train_phonetic.py
 
 五元语言模型和同音词输出层训练完成后，依次执行基础术语补训和词库搭配补训，再用 [export.py](../training/export.py) 导出量化权重和词典。[rank.py](../training/rank.py) 用这套部署文件采集候选并训练排序器。中间检查点只写入本机训练目录。
 
-重新导出需要同一轮的 `lm.pt`、`words.pt`、`context.pt`、`keys.pt`、`review.pt`、`phonetic.pt`、`grams.safetensors` 以及 `data/processed/` 下的 `language/encoding.json` 和 `lexicon.json`。导出会重写部署权重和词典，保留已拟合的排序器。更新模型后，如需用新的候选重新拟合排序器，接着运行 `python training/rank.py`。
+重新导出需要同一轮的 `lm.pt`、`words.pt`、`context.pt`、`keys.pt`、`review.pt`、`phonetic.pt`、`grams.safetensors` 以及 `data/processed/` 下的 `language/encoding.json` 和 `lexicon.json`。整词索引还需要 `language/*.counts`、`talk.txt`、`dictionary.json`、原始词库及其校验材料、开发集和独立集按键文件，以及 `data/reports/{dictionary,words}.json`。词库摘要必须与组词训练报告一致。导出会重写部署权重和词典，保留已拟合的排序器。更新模型后，如需用新的候选重新拟合排序器，接着运行 `python training/rank.py`。
 
 ```powershell
 .\.venv\Scripts\python.exe training/export.py
@@ -118,7 +118,7 @@ python training/train_phonetic.py
 |运行文件|生产者|内容|
 |---|---|---|
 |`model/lm.int8.safetensors`|[export.py](../training/export.py)|五元语言模型、组词、同音词、按键、音节、整句复核和分领域统计|
-|`model/lexicon.json`|[lexicon.py](../training/lexicon.py) 生成，[export.py](../training/export.py) 复制|双拼索引 `cn`、英文词表 `en`、术语列表 `pinned`、备选写法 `variants`、上下文提示 `caseHints` 和技术词拼写与搭配 `technical`|
+|`model/lexicon.json`|[lexicon.py](../training/lexicon.py) 生成基础索引，[recall.py](../training/recall.py) 在导出时补充整词|双拼索引 `cn`、英文词表 `en`、术语列表 `pinned`、备选写法 `variants`、上下文提示 `caseHints` 和技术词拼写与搭配 `technical`|
 |`model/rank.json`|[rank.py](../training/rank.py)|`weights` 为 [解码器](../crates/xhim-core/src/lib.rs) 的 10 个排序系数，`endings` 为句末单字的权重表|
 
 若已保留同一轮的 `data/reports/rank.json` 与 `data/processed/talk.txt`，可复用拟合好的系数，只重算句末统计并导出 `model/rank.json`。缺少系数时按完整训练流程执行。更新程序时需一同更新排序文件。
@@ -131,7 +131,7 @@ python training/train_phonetic.py
 
 三音节整词与「一字加二字」「二字加一字」竞争时，结合词典路径与组词模型评分。在长串搜索中，首个三字词获得的补偿最多抵消它与当前最佳前缀的差距。整句重排保留已有的词边界，切分相同的前五条路径可用句中二字词的成词证据打破接近的分数。
 
-部署时直接读取上表三个文件，权重和词典均不压缩。三者的实际文件大小之和必须小于 50,000,000 字节。导出权重、写入排序器、检查和打包时都校验体积。安装包大小和[运行内存](BENCHMARKS.md#连续输入与领域重排)另计。
+部署时直接读取上表三个文件，权重和词典均不压缩。三者合计以 50 MB 左右为目标。导出、检查和打包时报告实际大小与目标的差值，超出目标仍可正常构建。根据候选命中率、逐键延迟和内存开销判断增量是否值得，避免为凑整裁掉有效词条或降低权重精度。体积大幅增长时，先按权重、词典和排序器分别排查原因。安装包大小和[运行内存](BENCHMARKS.md#连续输入与领域重排)另计。
 
 五元语言模型保留四个特殊单元、前 3,200 个高频汉字、前 384 个英文词、两个字母以内的标识符和全部补训术语。`lm.pt` 中的 `adapted` 记录两个补训阶段的词形。导出时按相同的 ID 映射选取各位置的输入行、输出行和偏置。组词模型按读音单独选行，见[短词打分模型](#更新公开词库和短词打分模型)。完整双拼词典和序列模型的同码字分组保持不变。
 
@@ -212,6 +212,18 @@ cargo xhim check --strict
 
 整句复核后，首选为完整中文且音节和按键模型可用时，再检查与首选代价相差至多 6 的前五个中文读法。百科语料明显优于对话和技术语料时，比较候选的百科搭配。对于音节模型支持的读法，比较有差异的三、四字片段，允许跨越原来的切词边界。多段重叠时合计最多调整 4 分。复核后把这一组的新最低代价移回原首选代价，保持与英文和混输分段的竞争关系。
 
+### 部署时补充整词
+
+[整词筛选](../training/recall.py)从训练词表取得词面、完整按键和融合频次。新增的词面与读音必须在万象基础词表中配对出现，低于该来源训练门槛的读音回查原表。多音字只匹配相应读音。基础索引和评测样本保持不变，筛选过程不读取高频词评测名单。
+
+融合频次至少为 1,500。训练语料中的相邻汉字计数按百科、对话、技术文档分别乘以 1、60、30 后相加，记为 E，补偿各语料规模的差异。
+
+- 二字词满足以下任一条件即可入选。融合频次至少 4,000，或 E 至少 3,000，或同时得到万象与另一来源组的支持且融合频次至少 2,000、语料原始出现次数至少 300。雾凇、八股文和 THUOCL 合计一组。
+- 三字词的融合频次至少为 14,000。若前两字的整词首选接第三字的单字首选就能得到目标，保留原切分。句尾模型识别出的语气词也保留独立音节。
+- 每个完整按键最多向搜索提供八个整词。已有条目优先占位，剩余位置按新增词代价从低到高填充。单字、英文和已满的同码组保持不变。
+
+令 F 为融合频次，S 为 `sqrt(F × (E + 1))`。新增词的等效频次为 `0.008 × S`，限制在 F 的 0.5% 至 2.5% 之间。已有整词只在该按键没有同码英文、原首选代价至少为 10 时才可按 `0.08 × S` 补强。等效频次沿用基础词典的自然对数代价 `ln(65,000,000 / 频次)`。整词和逐字路径继续参与同一套搜索、上下文与混输排序。运行时只加载导出的词典。
+
 ## 单独更新词典
 
 如果已有本版 `prepare.py` 生成的 `data/processed/` 和已下载的 `data/raw/`，可先更新训练词典并检查数据划分。更新部署文件还需要[导出所需的检查点和编码表](#导出和部署)。
@@ -223,7 +235,7 @@ cargo xhim check --strict
 .\.venv\Scripts\python.exe training/export.py
 ```
 
-这一步同时刷新开发集和测试集的按键文件。若改动了单字读音组或同码字顺序，需要从编码阶段重新训练，确保按键、音节和整句模型使用同一组编号。词频和术语变动可直接按[评测说明](BENCHMARKS.md)对照后重新打包。
+这一步同时刷新开发集和测试集的按键文件。若清洗后的训练词表摘要变化，先重新运行 `python training/train_words.py` 再导出。若改动了单字读音组或同码字顺序，需要从编码阶段重新训练，确保按键、音节和整句模型使用同一组编号。词频和术语变动可直接按[评测说明](BENCHMARKS.md)对照后重新打包。
 
 英文索引按训练集统计词频，保留常用的大小写备选。OneDrive、Teams、CSV 等办公产品和格式沿用技术词的规范写法和最低频次。词典可以单独更新，生成训练例句的随机采样序列不变。额外从 MDN 训练文档原文补入重复出现的 5–24 字母标识符，允许整词命中，限制它们参与短前缀补全。代码块不进入语言模型训练。文档的训练、开发和测试划分与正文清洗共用同一个函数。
 

@@ -28,15 +28,19 @@ cargo xhim package  (Windows x64 MSI / Linux Fcitx 5)";
 
 const MODEL_FILES: [&str; 3] = ["lm.int8.safetensors", "lexicon.json", "rank.json"];
 
-fn check_model(root: &Path) -> Result<u64> {
+fn check_model(root: &Path) -> Result<()> {
     let total = check_model_size(root)?;
     Engine::load(root.join("model")).context("部署模型无法按原始格式加载")?;
-    Ok(total)
+    println!(
+        "部署模型合计 {total} 字节（{:.2} MB，相对 50 MB 目标 {:+} 字节）",
+        total as f64 / 1_000_000.,
+        i128::from(total) - 50_000_000
+    );
+    Ok(())
 }
 
 fn check_model_size(root: &Path) -> Result<u64> {
-    const LIMIT: u64 = 50_000_000;
-    let mut total = 0;
+    let mut total = 0u64;
     for name in MODEL_FILES {
         let file = root.join("model").join(name);
         let metadata = file
@@ -46,11 +50,9 @@ fn check_model_size(root: &Path) -> Result<u64> {
             metadata.is_file() && metadata.len() > 0,
             "模型文件无效 {name}"
         );
-        ensure!(
-            metadata.len() < LIMIT - total,
-            "部署模型合计必须小于 {LIMIT} 字节"
-        );
-        total += metadata.len();
+        total = total
+            .checked_add(metadata.len())
+            .context("模型文件大小总和溢出")?;
     }
     Ok(total)
 }

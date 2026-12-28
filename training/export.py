@@ -5,10 +5,8 @@ import numpy as np
 import torch
 from safetensors.numpy import save_file
 
-from paths import CHECKPOINTS, MODEL, PROCESSED
-
-
-MAX_MODEL_BYTES = 50_000_000
+from paths import CHECKPOINTS, MODEL, deployment_size
+from recall import deployment_lexicon
 
 
 def deployment_rows(vocab, readings, adapted, support):
@@ -126,7 +124,7 @@ def export(checkpoint, words_checkpoint, context_checkpoint, destination):
     }
     add_review(tensors, metadata)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    lexicon = (PROCESSED / "lexicon.json").read_bytes()
+    lexicon = deployment_lexicon()
     lex = destination.with_name("lexicon.json")
     rank = destination.with_name("rank.json")
     tmp = destination.with_suffix(".tmp")
@@ -134,16 +132,16 @@ def export(checkpoint, words_checkpoint, context_checkpoint, destination):
     try:
         save_file(tensors, str(tmp), metadata=metadata)
         # A clean training run fits the ranker after the first export.
-        size = tmp.stat().st_size + len(lexicon) + (rank.stat().st_size if rank.exists() else 0)
-        if size >= MAX_MODEL_BYTES:
-            raise ValueError(f"Deployment files require {size:,} bytes (limit {MAX_MODEL_BYTES:,})")
+        size = deployment_size(tmp.stat().st_size, len(lexicon),
+                               rank.stat().st_size if rank.exists() else 0)
         lex_tmp.write_bytes(lexicon)
         lex_tmp.replace(lex)
         tmp.replace(destination)
     finally:
         tmp.unlink(missing_ok=True)
         lex_tmp.unlink(missing_ok=True)
-    print(f"Exported {destination} ({len(vocab)} tokens, {dim} dimensions, {size:,} bytes total)")
+    print(f"Exported {destination} ({len(vocab)} tokens, {dim} dimensions)")
+    print(f"Deployment: {size}")
 
 
 if __name__ == "__main__":

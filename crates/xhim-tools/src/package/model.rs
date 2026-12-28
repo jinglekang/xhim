@@ -60,8 +60,8 @@ impl Manifest {
 pub fn fetch_model() -> Result<()> {
     let manifest: Manifest = serde_json::from_slice(&fs::read("model/manifest.json")?)?;
     manifest.fetch(Path::new("model"), super::download)?;
-    let bytes = crate::check_model(Path::new("."))?;
-    println!("{} 已校验，共 {bytes} 字节", manifest.tag);
+    crate::check_model(Path::new("."))?;
+    println!("{} 已校验", manifest.tag);
     Ok(())
 }
 

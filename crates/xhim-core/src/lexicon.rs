@@ -216,6 +216,15 @@ impl Lexicon {
         }
     }
 
+    pub fn chinese_edges(&self, keys: &str) -> &[Word] {
+        if !(2..=MAX_CN_KEYS).contains(&keys.len()) || !keys.len().is_multiple_of(2) {
+            return &[];
+        }
+        let limit = if keys.len() == 2 { 32 } else { 8 };
+        let entries = self.cn.get(keys).map_or(&[][..], Vec::as_slice);
+        &entries[..entries.len().min(limit)]
+    }
+
     pub fn edges(
         &self,
         raw: &str,
@@ -238,17 +247,15 @@ impl Lexicon {
             })
         };
         for j in (i + 2..=end.min(i + MAX_CN_KEYS)).step_by(2) {
-            if let Some(entries) = self.cn.get(&k[i..j]) {
-                for (word, c) in entries.iter().take(if j == i + 2 { 32 } else { 8 }) {
-                    add(
-                        j,
-                        word,
-                        *c,
-                        "zh",
-                        if raw[i..j] != k[i..j] { 5. } else { 0. },
-                        None,
-                    );
-                }
+            for (word, c) in self.chinese_edges(&k[i..j]) {
+                add(
+                    j,
+                    word,
+                    *c,
+                    "zh",
+                    if raw[i..j] != k[i..j] { 5. } else { 0. },
+                    None,
+                );
             }
         }
         for j in i + 1..=end.min(i + 24) {

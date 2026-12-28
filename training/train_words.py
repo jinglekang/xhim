@@ -1,4 +1,4 @@
-"""Fit a short Chinese word scorer from a pronunciation dictionary, without shipping its rows."""
+"""Fit a short Chinese word scorer from the full pronunciation dictionary."""
 import json
 import math
 

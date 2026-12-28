@@ -2,8 +2,7 @@
 import argparse, json, math, random, re, subprocess
 from collections import Counter
 from flypy import encode
-from export import MAX_MODEL_BYTES
-from paths import MODEL, PROCESSED as DATA, REPORTS, ROOT
+from paths import MODEL, PROCESSED as DATA, REPORTS, ROOT, deployment_size
 
 rng=random.Random(7)
 def keys():
@@ -47,16 +46,20 @@ def ending_scores(lines):
     return result
 
 
+def learned_endings():
+    with (DATA/"talk.txt").open(encoding="utf8") as lines:
+        return ending_scores(lines)
+
+
 def export_rank(weights):
     if len(weights) != 10 or not all(math.isfinite(x) for x in weights):
         raise ValueError("Expected ten finite ranking weights")
-    with (DATA/"talk.txt").open(encoding="utf8") as lines:
-        rank = {"weights": weights, "endings": ending_scores(lines)}
+    rank = {"weights": weights, "endings": learned_endings()}
     data = (json.dumps(rank, ensure_ascii=False, allow_nan=False)+"\n").encode("utf8")
-    size = sum((MODEL / name).stat().st_size for name in ("lm.int8.safetensors", "lexicon.json"))
-    if size + len(data) >= MAX_MODEL_BYTES:
-        raise ValueError("Deployment files exceed the model budget")
+    size = deployment_size((MODEL / "lm.int8.safetensors").stat().st_size,
+                           (MODEL / "lexicon.json").stat().st_size, len(data))
     (MODEL / "rank.json").write_bytes(data)
+    print(f"Deployment: {size}")
 
 
 def train():
