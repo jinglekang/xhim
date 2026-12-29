@@ -8,7 +8,7 @@ use indexmap::IndexMap;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, io::Write, path::Path};
-use xhim_core::{Engine, QueryOptions};
+use xhim_core::{Choice, Engine, Preedit, QueryOptions, Session};
 
 type Cases = IndexMap<String, Vec<[String; 3]>>;
 
@@ -23,6 +23,40 @@ pub fn context_coverage() -> Result<Value> {
         serde_json::from_slice(&buf)?,
         &buf,
     )
+}
+
+pub fn continuation_coverage() -> Result<Value> {
+    let buf = fs::read("tests/continuation.json")?;
+    run(
+        "continuation",
+        "上屏续打",
+        serde_json::from_slice(&buf)?,
+        &buf,
+    )
+}
+
+// Reproduce the visible order, including partial selections and the default
+// correction setting. A fresh session prevents earlier samples affecting a case.
+fn continuation_menu(engine: &Engine, ctx: &str, keys: &str) -> Result<Vec<String>> {
+    let mut edit = Preedit::default();
+    let mut session = Session::default();
+    ensure!(!keys.is_empty() && keys.is_ascii(), "续打按键无效");
+    for n in 1..keys.len() {
+        edit.sync(&keys[..n], n..n);
+        session.compose_edit(engine, &edit, ctx, true);
+    }
+    edit.sync(keys, keys.len()..keys.len());
+    let result = session.compose_edit(engine, &edit, ctx, true);
+    validate(keys, &result.items)?;
+    Ok(engine
+        .choices(&edit, &result)
+        .into_iter()
+        .take(10)
+        .map(|choice| match choice.target {
+            Choice::Whole(i) => result.text(i),
+            Choice::Prefix(prefix) => prefix.text,
+        })
+        .collect())
 }
 
 fn run(name: &str, title: &str, data: Cases, buf: &[u8]) -> Result<Value> {
@@ -42,7 +76,13 @@ fn run(name: &str, title: &str, data: Cases, buf: &[u8]) -> Result<Value> {
     let mut ranks = Ranks::new();
     let mut diff = Comparison::default();
     let mut daily = (name == "daily").then(daily::Daily::default);
-    println!("{title}专项（整句名次，独立于固定基线）");
+    let continuation = name == "continuation";
+    let order = if continuation {
+        "候选窗名次"
+    } else {
+        "整句名次"
+    };
+    println!("{title}专项（{order}，独立于固定基线）");
     println!("              样本     首选      前五      前十     忽略大小写   MRR@10");
     for (group, rows) in data {
         let mut counts = Counts::default();
@@ -50,6 +90,8 @@ fn run(name: &str, title: &str, data: Cases, buf: &[u8]) -> Result<Value> {
         for (index, [ctx, keys, goal]) in rows.iter().enumerate() {
             let texts = if let Some(daily) = &mut daily {
                 daily.query(&engine, &group, keys, goal)?
+            } else if continuation {
+                continuation_menu(&engine, ctx, keys)?
             } else {
                 let candidates = engine.query(keys, ctx, QueryOptions::default());
                 validate(keys, &candidates)?;

@@ -117,6 +117,86 @@ fn single_syllable_continuations_follow_the_committed_word() {
 }
 
 #[test]
+fn short_questions_compete_with_continuations_and_preserve_complete_words() {
+    let mut session = Session::default();
+    for (context, keys, expected) in [
+        ("在", "ma", "吗"),
+        ("在", "me", "么"),
+        ("", "zdma", "在吗"),
+        ("是", "ma", "吗"),
+        ("行", "ma", "吗"),
+        ("对", "ma", "吗"),
+        ("好", "ma", "吗"),
+        ("你在", "ma", "吗"),
+        ("他在", "ma", "吗"),
+        ("能配置shift上屏", "ma", "吗"),
+        ("在", "malu", "马路"),
+        ("在", "mauh", "马上"),
+        ("验证", "ma", "码"),
+        ("密", "ma", "码"),
+        ("代", "ma", "码"),
+        ("白", "ma", "马"),
+        ("妈", "ma", "妈"),
+        ("", "hcma", "号码"),
+        ("", "ma", "马"),
+        ("在。", "ma", "马"),
+        ("长", "ua", "沙"),
+        ("是", "bw", "被"),
+    ] {
+        for correct in [false, true] {
+            let result = session.compose(&ENGINE, keys, context, correct);
+            assert_eq!(
+                result.text(0),
+                expected,
+                "{context} + {keys}, correct={correct}"
+            );
+        }
+    }
+    session.set_dictionary([("ma".into(), "嘛".into())]);
+    assert_eq!(session.compose(&ENGINE, "ma", "在", true).text(0), "嘛");
+}
+
+#[test]
+fn collocations_are_independent_of_where_the_user_commits() {
+    let mut session = Session::default();
+    for (context, keys, goal) in [
+        ("", "kjdcua", "看到啥"),
+        ("看", "dcua", "到啥"),
+        ("看到", "ua", "啥"),
+        ("你刚才看到", "ua", "啥"),
+        ("他", "kjdcua", "看到啥"),
+        ("", "nighcddcdikjdcua", "你刚才到底看到啥"),
+        ("试", "uibw", "试呗"),
+        ("试试", "bw", "呗"),
+        ("等等", "bw", "呗"),
+        ("还有", "ua", "啥"),
+        ("干点", "ua", "啥"),
+        ("今天中午想吃", "ua", "啥"),
+        ("到了", "mw", "没"),
+        ("", "nixlxlzajpjt", "你想想咋解决"),
+        ("咋", "hvfu", "回复"),
+        ("水", "vybw", "准备"),
+        ("看到", "uayu", "鲨鱼"),
+        ("看到。", "ua", "沙"),
+        ("看到，", "ua", "沙"),
+        ("", "ua", "沙"),
+        ("看到", "ua", "啥"),
+    ] {
+        for correct in [false, true] {
+            let r = session.compose(&ENGINE, keys, context, correct);
+            assert_eq!(r.text(0), goal, "{context} + {keys}, correct={correct}");
+            assert_eq!(r.items[0].parts.concat(), keys);
+            assert_eq!(r.items[0].syllables.len(), goal.chars().count());
+            assert_eq!(r.items.iter().filter(|c| c.text == goal).count(), 1);
+        }
+    }
+    session.remember("ua", "沙");
+    assert_eq!(session.compose(&ENGINE, "ua", "看到", true).text(0), "沙");
+    session.set_dictionary([("ua".into(), "莎".into())]);
+    assert_eq!(session.compose(&ENGINE, "ua", "看到", true).text(0), "莎");
+}
+
+#[test]
 fn dictionary_continuations_use_the_whole_committed_prefix_and_only_the_typed_tail() {
     let mut session = Session::default();
     for (before, keys, expected) in [

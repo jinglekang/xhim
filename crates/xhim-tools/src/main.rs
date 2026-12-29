@@ -20,7 +20,7 @@ cargo xhim query [按键] [上文] [--correct] [--lexicon | --no-rank]
 cargo xhim corpus
 cargo xhim features [按键样本.json] [输出特征.json]
 cargo xhim eval dev|test [--sweep]
-cargo xhim eval words|frequent|context|daily
+cargo xhim eval words|frequent|context|continuation|daily
 cargo xhim replay
 cargo xhim check [--dev | --strict]
 cargo xhim fetch-model
@@ -86,6 +86,8 @@ fn main() -> Result<()> {
             finish(args)?;
             if split == "context" && !sweep {
                 eval::context_coverage()?;
+            } else if split == "continuation" && !sweep {
+                eval::continuation_coverage()?;
             } else if split == "daily" && !sweep {
                 eval::daily_coverage()?;
             } else if split == "frequent" && !sweep {

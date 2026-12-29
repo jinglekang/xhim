@@ -19,8 +19,11 @@ pub(super) struct Analysis<'a> {
 impl<'a> Analysis<'a> {
     pub(super) fn new(raw: &'a str, context: &str, engine: &'a super::Engine) -> Option<Self> {
         let model = engine.language.as_ref()?;
+        let contexts = engine.rank.as_ref().and_then(|r| r.contexts(raw));
         if !(6..=64).contains(&raw.len())
-            || (raw.len() <= 8 && context.ends_with(|c: char| !c.is_ascii_alphabetic()))
+            || (contexts.is_none()
+                && raw.len() <= 8
+                && context.ends_with(|c: char| !c.is_ascii_alphabetic()))
             || !raw.bytes().all(|b| b.is_ascii_lowercase())
         {
             return None;
@@ -30,7 +33,7 @@ impl<'a> Analysis<'a> {
             raw,
             model,
             terms: &engine.lex.technical,
-            contexts: engine.rank.as_ref().and_then(|r| r.contexts(raw, context)),
+            contexts,
             keys,
             phonetic: model.phonetic.evaluate(raw, &model.reviewer),
         })
@@ -241,6 +244,9 @@ impl<'a> Analysis<'a> {
             }),
             true,
         );
+        if let Some(hints) = &self.contexts {
+            hints.retain_stem(rows, end);
+        }
     }
 
     pub(super) fn rerank(

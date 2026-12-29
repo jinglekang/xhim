@@ -6,6 +6,7 @@
 
 |程序标签|模型标签|Linux 安装包|
 |---|---|---|
+|[v0.2.1](https://github.com/jinglekang/xhim/releases/tag/v0.2.1)|[model-5739047fd91c](https://github.com/jinglekang/xhim/releases/tag/model-5739047fd91c)|Ubuntu DEB、Arch Linux 原生包|
 |[v0.2.0](https://github.com/jinglekang/xhim/releases/tag/v0.2.0)|[model-5739047fd91c](https://github.com/jinglekang/xhim/releases/tag/model-5739047fd91c)|Ubuntu DEB、Arch Linux 原生包|
 |[v0.1.9](https://github.com/jinglekang/xhim/releases/tag/v0.1.9)|[model-5739047fd91c](https://github.com/jinglekang/xhim/releases/tag/model-5739047fd91c)|Ubuntu DEB、Arch Linux 原生包|
 |[v0.1.8](https://github.com/jinglekang/xhim/releases/tag/v0.1.8)|[model-52b3127cbbbc](https://github.com/jinglekang/xhim/releases/tag/model-52b3127cbbbc)|Ubuntu DEB、Arch Linux 原生包|
@@ -58,7 +59,7 @@ git tag -a "v$version" -m "XHIM v$version" HEAD
 git push --atomic origin main "refs/tags/v$version"
 ```
 
-[Release](https://github.com/jinglekang/xhim/actions/workflows/release.yml) 只响应 `v*` 标签。工作流名称、任务、步骤和 GitHub 发布说明使用英文。三个平台各自验证模型、运行测试和逐键回放，再用 `cargo xhim package` 打包。Windows 任务通过 `rustup target add i686-pc-windows-msvc` 增加 x86 目标。一个 x64 MSI 同时包含两种架构的 TSF DLL。打包后还要跑双目录安装与回滚测试，并用 32 位 TSF 连接随包的 64 位后台，验证组合输入、上屏和数字选词。
+[Release](https://github.com/jinglekang/xhim/actions/workflows/release.yml) 只响应 `v*` 标签。工作流名称、任务、步骤和 GitHub 发布说明使用英文。三个平台各自验证模型、运行测试和逐键回放，再用 `cargo xhim package` 打包。Windows 任务通过 `rustup target add i686-pc-windows-msvc` 增加 x86 目标。一个 x64 MSI 同时包含两种架构的 TSF DLL。打包后验证双目录安装与回滚。32 位 TSF 在两个独立的测试进程中验证。前者用测试线程的当前输入语言临时注册服务并检查前台激活，后者直连随包的 64 位后台，验证组合输入、上屏和数字选词。两项均不要求运行器预装中文输入法。
 
 Ubuntu 24.04 构建的包供 24.04 和 26.04 使用。Arch Linux 在 Arch 容器中构建。两个 Linux 任务还会安装、检查并卸载原生包。
 

@@ -5,7 +5,6 @@ mod dialogue;
 mod quality;
 pub(super) use collocations::Contexts;
 pub(super) use compounds::recover;
-pub(super) use continuation::continue_word;
 pub(super) use quality::qualify;
 
 use super::{Candidate, Features, Model, Route};
@@ -19,7 +18,9 @@ pub(super) struct Ranker {
     endings: HashMap<char, f64>,
     dialogue: dialogue::Dialogue,
     #[serde(default)]
-    contexts: HashMap<String, Vec<collocations::Association>>,
+    contexts: collocations::Table,
+    #[serde(skip)]
+    joins: collocations::Joins,
 }
 
 // Only called for an exact four-syllable dictionary edge. A repeated
@@ -48,7 +49,7 @@ pub(super) fn sparse_pair(lm: &Model, raw: &str, pool: &[Route]) -> bool {
 
 impl Ranker {
     pub fn read(data: &[u8]) -> Result<Self> {
-        let model: Self = serde_json::from_slice(data)?;
+        let mut model: Self = serde_json::from_slice(data)?;
         ensure!(
             model
                 .endings
@@ -56,7 +57,7 @@ impl Ranker {
                 .all(|(ch, v)| ('一'..='鿿').contains(ch) && (0.0..=5.0).contains(v)),
             "Invalid ending score"
         );
-        collocations::validate(&model.contexts)?;
+        model.joins = collocations::index(&model.contexts)?;
         dialogue::validate(&model.dialogue)?;
         Ok(model)
     }

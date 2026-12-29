@@ -92,6 +92,58 @@ fn selecting_a_prefix_keeps_the_same_continuation_as_typing_the_whole_word() {
 }
 
 #[test]
+fn collocations_track_prefix_selection_extension_and_erasure() {
+    let engine = shared_model();
+    let mut input = type_keys(&engine, "kjdcua");
+    assert_eq!(input.choice_text(0), Some("看到啥"));
+    assert!(matches!(
+        pick(&mut input, &engine, "看到"),
+        Outcome::Preview
+    ));
+    assert_eq!(input.choice_text(0), Some("啥"));
+    assert!(matches!(input.apply(Key::Confirm, &engine), Outcome::Commit(s) if s == "看到啥"));
+
+    let mut input = Input::new(Default::default(), "看到".into());
+    for (keys, expected) in [("ua", "啥"), ("tj", "沙滩")] {
+        for ch in keys.chars() {
+            assert!(matches!(
+                input.apply(Key::Type(ch), &engine),
+                Outcome::Preview
+            ));
+        }
+        assert_eq!(input.choice_text(0), Some(expected));
+    }
+    for _ in 0..2 {
+        input.apply(Key::Erase(true), &engine);
+    }
+    assert_eq!(input.choice_text(0), Some("啥"));
+    assert!(matches!(input.apply(Key::Confirm, &engine), Outcome::Commit(s) if s == "啥"));
+}
+
+#[test]
+fn a_question_can_turn_into_a_place_and_back_before_commit() {
+    let engine = shared_model();
+    for (context, keys, short, extended) in
+        [("", "zdma", "在吗", "在马路"), ("在", "ma", "吗", "马路")]
+    {
+        let mut input = Input::new(Default::default(), context.into());
+        for ch in keys.chars() {
+            input.apply(Key::Type(ch), &engine);
+        }
+        assert_eq!(input.choice_text(0), Some(short));
+        for ch in "lu".chars() {
+            input.apply(Key::Type(ch), &engine);
+        }
+        assert_eq!(input.choice_text(0), Some(extended));
+        for _ in 0..2 {
+            input.apply(Key::Erase(true), &engine);
+        }
+        assert_eq!(input.choice_text(0), Some(short));
+        assert!(matches!(input.apply(Key::Confirm, &engine), Outcome::Commit(s) if s == short));
+    }
+}
+
+#[test]
 fn continuing_a_long_expression_tracks_typed_syllables_and_backspace() {
     let engine = shared_model();
     let mut input = Input::new(Default::default(), "习惯".into());

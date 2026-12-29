@@ -76,8 +76,10 @@ fn type_chinese(endpoint: &Endpoint) -> Result<()> {
     unsafe {
         let mgr: ITfThreadMgr = CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER)?;
         let mut tid = 0;
-        mgr.cast::<ITfThreadMgrEx>()?
-            .ActivateEx(&mut tid, TF_TMAE_NOACTIVATEKEYBOARDLAYOUT)?;
+        mgr.cast::<ITfThreadMgrEx>()?.ActivateEx(
+            &mut tid,
+            TF_TMAE_NOACTIVATETIP | TF_TMAE_NOACTIVATEKEYBOARDLAYOUT,
+        )?;
         let (data, doc, ctx) = test_document(&mgr, tid)?;
         let session = LocalService::new(endpoint.clone()).bind(&mgr, tid)?;
         let events = session.events();

@@ -347,7 +347,6 @@ fn exercise_tsf() -> Result<()> {
         {
             let mgr: ITfThreadMgr =
                 CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER)?;
-            let mut tid = 0;
             let mut out = ptr::null_mut();
             assert_eq!(
                 DllGetClassObject(&GUID::zeroed(), &IClassFactory::IID, &mut out),
@@ -360,16 +359,21 @@ fn exercise_tsf() -> Result<()> {
             factory.LockServer(false)?;
             let service: ITfTextInputProcessor = factory.CreateInstance(None)?;
             let ime: ITfTextInputProcessorEx = service.cast()?;
-            ime.ActivateEx(&mgr, tid, TF_TMAE_SECUREMODE | TF_TMAE_UIELEMENTENABLEDONLY)?;
+            ime.ActivateEx(&mgr, 0, TF_TMAE_SECUREMODE | TF_TMAE_UIELEMENTENABLEDONLY)?;
             assert!(EVENTS.take().is_none());
             // Only secure mode skips activation. UI-only activation must require
             // the thread manager, even when no desktop popup will be used.
             assert!(
-                ime.ActivateEx(None, tid, TF_TMAE_UIELEMENTENABLEDONLY)
+                ime.ActivateEx(None, 0, TF_TMAE_UIELEMENTENABLEDONLY)
                     .is_err()
             );
             let profiles: ITfInputProcessorProfileMgr =
                 CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)?;
+            // A profile in a different input language would only become active
+            // on a later language switch. Match this thread without changing the desktop.
+            let lang = profiles
+                .cast::<ITfInputProcessorProfiles>()?
+                .GetCurrentLanguage()?;
             let name: Vec<_> = "XHIM Test".encode_utf16().collect();
             let token =
                 CoRegisterClassObject(&CLASS, &factory, CLSCTX_INPROC_SERVER, REGCLS_MULTIPLEUSE)?;
@@ -377,7 +381,7 @@ fn exercise_tsf() -> Result<()> {
             // manager. A client ID obtained by the application cannot stand in for it.
             profiles.RegisterProfile(
                 &CLASS,
-                crate::LANG,
+                lang,
                 &crate::PROFILE,
                 &name,
                 &[],
@@ -385,18 +389,17 @@ fn exercise_tsf() -> Result<()> {
                 Default::default(),
                 0,
                 true,
-                TF_RP_LOCALPROCESS,
+                TF_RP_LOCALTHREAD,
             )?;
             profiles.ActivateProfile(
                 TF_PROFILETYPE_INPUTPROCESSOR,
-                crate::LANG,
+                lang,
                 &CLASS,
                 &crate::PROFILE,
                 Default::default(),
-                TF_IPPMF_FORPROCESS | TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE,
+                0,
             )?;
-            mgr.cast::<ITfThreadMgrEx>()?
-                .ActivateEx(&mut tid, TF_TMAE_NOACTIVATEKEYBOARDLAYOUT)?;
+            let tid = mgr.Activate()?;
             let (data, doc, ctx) = test_document(&mgr, tid)?;
             let keys: ITfKeystrokeMgr = mgr.cast()?;
             assert_eq!(keys.GetForeground()?, CLASS);
@@ -711,12 +714,7 @@ fn exercise_tsf() -> Result<()> {
             doc3.Pop(TF_POPF_ALL)?;
             doc2.Pop(TF_POPF_ALL)?;
             doc.Pop(TF_POPF_ALL)?;
-            profiles.UnregisterProfile(
-                &CLASS,
-                crate::LANG,
-                &crate::PROFILE,
-                TF_URP_LOCALPROCESS,
-            )?;
+            profiles.UnregisterProfile(&CLASS, lang, &crate::PROFILE, TF_URP_LOCALTHREAD)?;
             CoRevokeClassObject(token)?;
             mgr.Deactivate()?;
         }

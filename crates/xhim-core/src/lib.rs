@@ -854,7 +854,7 @@ impl Engine {
         }
         if let Some((ranker, lm)) = letters {
             ranker.dialogue_tail(self, lm, raw, context, &mut rows);
-            ranking::continue_word(&self.lex, lm, raw, context, &mut rows);
+            ranker.continue_input(self, lm, raw, context, &mut rows);
         }
         if let Some(scores) = preferences.and_then(|p| p.frequencies.as_ref()) {
             scores.adjust(raw, &mut rows);
