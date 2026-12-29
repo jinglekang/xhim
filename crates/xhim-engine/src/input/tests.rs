@@ -30,6 +30,10 @@ fn ranked_words_reach_the_first_slot_and_commit_while_typing() {
         ("", "xlmusoxurftm", "项目所需人天"),
         ("", "rftmth", "任天堂"),
         ("", "rftmthyzxi", "任天堂游戏"),
+        ("", "uide", "是的"),
+        ("像做梦", "uide", "似的"),
+        ("衣服是", "uide", "湿的"),
+        ("", "veuidewftiggfuza", "这使得问题更复杂"),
         ("他是我的", "tsui", "同事"),
         ("这两件事可以", "tsui", "同时"),
         ("收到消息请", "hvfu", "回复"),
@@ -47,6 +51,30 @@ fn ranked_words_reach_the_first_slot_and_commit_while_typing() {
         assert_eq!(input.choice_text(0), Some(goal), "{context} {keys}");
         assert!(matches!(input.apply(Key::Confirm, &engine), Outcome::Commit(s) if s == goal));
     }
+}
+
+#[test]
+fn a_compound_keeps_its_first_word_when_extending_and_erasing_the_suffix() {
+    let engine = shared_model();
+    let mut input = type_keys(&engine, "wwxb");
+    assert_eq!(input.choice_text(0), Some("微信"));
+    for (keys, expected) in [("uuru", "微信输入"), ("fa", "微信输入法")] {
+        for ch in keys.chars() {
+            assert!(matches!(
+                input.apply(Key::Type(ch), &engine),
+                Outcome::Preview
+            ));
+        }
+        assert_eq!(input.choice_text(0), Some(expected));
+    }
+    for _ in 0..2 {
+        input.apply(Key::Erase(true), &engine);
+    }
+    assert_eq!(input.choice_text(0), Some("微信输入"));
+    for ch in "fa".chars() {
+        input.apply(Key::Type(ch), &engine);
+    }
+    assert!(matches!(input.apply(Key::Confirm, &engine), Outcome::Commit(s) if s == "微信输入法"));
 }
 
 #[test]

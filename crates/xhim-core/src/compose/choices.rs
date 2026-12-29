@@ -46,6 +46,34 @@ impl Engine {
         }
     }
 
+    // A supported pair can still be a useful alternative when context
+    // favors two single characters in front of the very same final word.
+    fn paired_alternative(&self, first: &Candidate, row: &Candidate) -> bool {
+        let ([a, b, suffix], [head, tail], Some(lm)) = (&first.parts[..], &row.parts[..], &self.lm)
+        else {
+            return false;
+        };
+        if first.kind != "exact"
+            || row.kind != "exact"
+            || a.len() != 2
+            || b.len() != 2
+            || head.len() != 4
+            || tail != suffix
+            || tail.len() < 4
+            || first.syllables.len() * 2 != head.len() + tail.len()
+            || first.syllables.len() != row.syllables.len()
+        {
+            return false;
+        }
+        let Some((at, _)) = row.text.char_indices().nth(2) else {
+            return false;
+        };
+        let (word, rest) = row.text.split_at(at);
+        first.text.ends_with(rest)
+            && lm.word_score(head, word).is_some_and(|s| s >= 10.)
+            && lm.word_score(tail, rest).is_some_and(|s| s >= 6.)
+    }
+
     /// Interleave complete conversions and partial selections before pagination.
     /// A relative score represents the gap to the best action, not a probability.
     pub fn choices(&self, edit: &Preedit, result: &Composition) -> Vec<RankedChoice> {
@@ -77,12 +105,12 @@ impl Engine {
             {
                 gap += OTHER_PREFIX_GAP;
             }
-            // An exact dictionary phrase should remain ahead of unrelated
-            // initials, even when another full reading or a personal word wins.
+            // Keep supported long words and pairs ahead of unrelated
+            // initials without changing the winner or the matching prefix.
             if prefixes
-                && code.len() >= crate::lexicon::LONG_WORD_KEYS
-                && kind == ChoiceKind::Word
                 && gap > MATCHING_PREFIX_GAP
+                && ((kind == ChoiceKind::Word && code.len() >= crate::lexicon::LONG_WORD_KEYS)
+                    || (kind == ChoiceKind::Phrase && self.paired_alternative(first, row)))
             {
                 let delta = gap - MATCHING_PREFIX_GAP;
                 gap = MATCHING_PREFIX_GAP

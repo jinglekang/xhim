@@ -12,7 +12,7 @@ pub(super) type Dialogue = HashMap<String, Box<Readings>>;
 pub(super) fn validate(entries: &Dialogue) -> Result<()> {
     for (code, words) in entries {
         ensure!(
-            code.len() >= 6
+            code.len() >= 4
                 && code.bytes().all(|b| b.is_ascii_lowercase())
                 && !words.is_empty()
                 && words
@@ -44,6 +44,17 @@ impl Ranker {
         context: &str,
         rows: &mut Vec<Candidate>,
     ) {
+        // A standalone reply is evidence for the whole composition only.
+        // Never borrow it from the end of a longer word or an earlier commit.
+        if code.len() == 4 {
+            if context.is_empty()
+                && !engine.lex.en.contains_key(code)
+                && let Some(readings) = self.dialogue.get(code)
+            {
+                rank_replies(lm, code, rows, readings);
+            }
+            return;
+        }
         let Some((start, entries)) = self.spoken_suffix(code) else {
             return;
         };
@@ -121,6 +132,29 @@ impl Ranker {
     }
 }
 
+fn rank_replies(lm: &Model, code: &str, rows: &mut [Candidate], readings: &Readings) {
+    let Some(first) = best_chinese(rows, code.len()).filter(|r| r.kind == "exact") else {
+        return;
+    };
+    let support = |text: &str| {
+        readings
+            .iter()
+            .find(|(word, _)| word == text)
+            .filter(|_| lm.word_score(code, text).is_some_and(|s| s >= 6.))
+            .map_or(0., |(_, weight)| *weight)
+    };
+    let best = first.cost;
+    let prior = support(&first.text);
+    for row in rows {
+        if row.kind == "exact" && row.syllables.len() == 2 {
+            // Only the extra support over the current leader matters. Leave
+            // room for a learned selection to win a close contest.
+            let gain = (support(&row.text) - prior).max(0.);
+            row.cost = (row.cost - gain).max(best - 1.);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,6 +188,7 @@ mod tests {
     #[test]
     fn reject_invalid_phonetic_spans_and_support() {
         for data in [
+            json!({"aa":[["甲",3.]]}),
             json!({"aabbcc":[]}),
             json!({"aabbcc":[["甲乙",3.]]}),
             json!({"aaBbcc":[["甲乙丙",3.]]}),

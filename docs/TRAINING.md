@@ -76,7 +76,7 @@ python training/train_phonetic.py
 [语料编码器](../crates/xhim-tools/src/corpus.rs)按领域清洗输入，单独统计各阶段跳过的标题、重复句和无训练目标的窗口。
 
 - 百科跨分片去重，跳过「参考资料」「外部链接」等独立标题。含数字且没有英文字母的行，去重时忽略空白并把每段连续数字视作同一标记。这条规则只用于判重。带英文字母的产品名和版本号按原拼写区分。
-- 普通话例句和补充对话合并去重，重复时优先保留普通话例句。技术文档只跳过连续重复行。分领域统计还会按编码后的完整序列去重，排除合成模板和开发集。
+- 普通话例句和补充对话合并去重，重复时优先保留普通话例句。二字短回复另按对话中的不同语境统计，见[独立回复与连续组词](#独立回复与连续组词)。技术文档只跳过连续重复行。分领域统计还会按编码后的完整序列去重，排除合成模板和开发集。
 - 序列训练共用 `language/encoding.json` 中的英文词 ID 和每个双拼码前 60 个汉字的次序。读音优先匹配长词，再按单字处理。音节和整句复核训练跳过没有可预测汉字的窗口。按键模型仍保留这些窗口中的英文、数字和大小写标签，切窗时保持双拼音节完整。这些序列模型只用开发样本计算验证损失。
 
 |产物|训练方法|用途|
@@ -110,7 +110,7 @@ python training/train_phonetic.py
 
 五元语言模型和同音词输出层训练完成后，依次执行基础术语补训和词库搭配补训，再用 [export.py](../training/export.py) 导出量化权重和词典。[rank.py](../training/rank.py) 用这套部署文件采集候选并训练排序器。中间检查点只写入本机训练目录。
 
-重新导出需要同一轮的 `lm.pt`、`words.pt`、`context.pt`、`keys.pt`、`review.pt`、`phonetic.pt`、`grams.safetensors` 以及 `data/processed/` 下的 `language/encoding.json` 和 `lexicon.json`。整词索引还需要 `language/*.counts`、`talk.txt`、`dictionary.json`、原始词库及其校验材料、开发集和独立集按键文件，以及 `data/reports/{dictionary,words}.json`。词库摘要必须与组词训练报告一致。导出还会读取万象基础词库，按 `data/processed/dev.txt`、`data/processed/context_keys.json`、`tests/daily.json` 和留出集过滤完整目标，再训练二字词关联向量。导出会重写部署权重和词典，保留已拟合的排序器。更新保护名单后，已有同轮 `data/reports/rank.json` 时执行 `python training/rank.py --export-only`，用同一份过滤结果更新搭配分数。更新模型后，如需用新的候选重新拟合排序器，接着运行 `python training/rank.py`。
+重新导出需要同一轮的 `lm.pt`、`words.pt`、`context.pt`、`keys.pt`、`review.pt`、`phonetic.pt`、`grams.safetensors` 以及 `data/processed/` 下的 `language/encoding.json` 和 `lexicon.json`。整词索引还需要 `language/*.counts`、`talk.txt`、`dictionary.json`、原始词库及其校验材料、开发集和独立集按键文件，以及 `data/reports/{dictionary,words}.json`。词库摘要必须与组词训练报告一致。导出还会读取万象基础词库，按 `data/processed/dev.txt`、`data/processed/context_keys.json`、`tests/daily.json` 和留出集过滤完整目标，再训练二字词关联向量。导出会重写部署权重和词典，保留已拟合的排序器。更新保护名单后，已有同轮 `data/reports/rank.json` 时执行 `python training/rank.py --export-only`，用同一份过滤结果更新搭配分数。计算短回复分数还需已校验的原始对话 `data/raw/hundredcv-chat.jsonl` 和普通话例句训练集 `data/processed/talk.txt`。分句文件 `language/dialogue.txt` 已丢失话轮边界，不能据此区分完整回答和长回复的开头。更新模型后，如需用新的候选重新拟合排序器，接着运行 `python training/rank.py`。
 
 ```powershell
 .\.venv\Scripts\python.exe training/export.py
@@ -193,6 +193,22 @@ cargo xhim check --dev
 ```
 
 命令行和[测试台](WORKBENCH.md)共用 Rust 模型库和解码库。完整导出后执行 `cargo xhim check --strict` 对照固定基线，在测试台底栏刷新模型即可复测本机错例。测试台和命令行工具均为独立开发工具。
+
+### 独立回复与连续组词
+
+[训练脚本](../training/dialogue.py)按整段对话划分训练集和开发集。只从 [HundredCV-Chat](SOURCES.md) 的训练对话中提取回复，跳过首轮发言、改写材料和句中片段。回复的首个分句须为两个汉字，在普通话训练例句中也单独成句，且在词典中只有一组四键读音。目标和用于计数的相邻分句都要通过保护名单过滤。
+
+- 完整的二字回答按上一话轮的末分句去重，每种提问语境计 1。长回复中的二字开头按紧随其后的分句去重，每种接续语境计 0.5。
+- 同段对话对同一个词最多贡献一种语境，优先取完整回答，同类取首次。跨对话将繁体转为简体、统一大小写、去除空白并把连续数字替换为同一标记，再按类别和语境去重。
+- 加权语境数 `n ≥ 24` 时，按四键编码在 `dialogue` 表中保存一次 `min(6, ln(1 + n / 24))`。部署文件只增加词面和分数，不保存问答原文。
+
+这种计数参考了 [SUBTLEX-CH 的语境多样性](https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0010729) 和 [Lee 等人的训练语料去重研究](https://aclanthology.org/2022.acl-long.577/)。权重和门槛由本项目设定。合成对话可能存在仅换措辞的相似模板，因此这些分数只用于同音候选竞争，不能推算真实用户词频。
+
+[短回复排序](../crates/xhim-core/src/ranking/dialogue.rs)只用于没有前文、没有同码英文整词、首选为精确中文的四键输入。成词分至少为 6 的候选，按其独立回复分数高于原首选的部分降低代价。前文为「像做梦」时，`uide` 仍由上下文选择「似的」。继续输入时不把短回复分累加到长句，也不拿长句末尾的四键套用这项分数。
+
+[连续组词](../crates/xhim-core/src/ranking.rs)检查首选中两个单字后紧接词典整词的分界。前两个字成词分低于 6、跨分界的三字搭配没有证据时，才比较同位置成词分至少为 10 的整词。要求其他文字和分段相同，并排除关联分为负的词对。无前文时，后接词的条件代价不能变差。有已上屏前文或同句前缀时，替换词和后接词的总代价须下降超过 1 个单位，防止把「茶也不喜欢」改成「茶叶不喜欢」。例如 `wwxbuurufa` 可以选「微信输入法」，上文为「专门」时可保留「为新输入法」。两项调整都最多领先原首选 1 个代价单位，之后再应用个人调频和自定义词。
+
+[候选窗混排](../crates/xhim-core/src/compose/choices.rs)还会检查首选为「单字＋单字＋整词」的精确中文输入。如果备选由两个整词组成，末词的读音和文字相同，且前、后词的成词分分别达到 10 和 6，则沿用长词的分差折算，让它排在无关首字之前。这一步保留原首选及模型代价。
 
 ## 训练同音词排序
 

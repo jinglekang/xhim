@@ -157,6 +157,36 @@ def check_phrase_index():
     assert original == {"wjuikdtznj": full}
 
 
+def check_reply_scores():
+    from dialogue import reply_scores, reply_support
+
+    # Repeating one document, prompt or numbered template cannot earn a boost.
+    prompts = [["进度如何？", "好的！", "还要多久", "好的，马上办。"],
+               ["换个问题，进度如何?", "好的。"]]
+    templates = [[f"第{i}项呢", f"好的，处理工单{i}。"] for i in range(100)]
+    assert reply_support((prompts + templates) * 3, {"好的"}, set()) == {"好的": 1.5}
+    assert reply_support([["好的", "他说，好的", "好的呀", "回答是好的"]], {"好的"}, set()) == {}
+    assert reply_support([["丢了吗", "好的"], ["丟了嗎", "好的"]], {"好的"}, set()) == {"好的": 1}
+    assert reply_support([["要改吗", "好的，稍等", "完成了吗", "好的"]], {"好的"}, set()) == {"好的": 1}
+
+    assert reply_support([["编号 AB12", "好的"], ["編號ab 34", "好的"]], {"好的"}, set()) == {"好的": 1}
+    assert reply_support([["甲", "好的"], ["乙", "好的，甲"]], {"好的"}, {"甲"}) == {}
+
+    cn = {"hcde": [("好的", 6.)], "uide": [("是的", 4.)]}
+    verified = ["好的", "是的", "是的"]
+    # Equal support from 24 different prompts or 48 different continuations.
+    contexts = [a + b for a in "东西南北" for b in "甲乙丙丁戊己庚辛壬癸子丑"]
+    documents = [[f"请看{key}", "好的"] for key in contexts[:24]]
+    documents += [["确定吗", f"是的，我看过{key}"] for key in contexts]
+    expected = {"hcde": [("好的", .693)], "uide": [("是的", .693)]}
+    assert reply_scores(documents, verified, cn, set()) == expected
+    assert reply_scores(reversed(documents * 3), verified, cn, set()) == expected
+    assert reply_scores(documents[1:-1], verified, cn, set()) == {}
+    assert reply_scores([[key, "OK"] for key in contexts], ["OK"], {"ookk": [("OK", 1.)]}, set()) == {}
+    assert reply_scores(documents, ["好的"], cn, {"好的"}) == {}
+    assert reply_scores(documents, verified, {**cn, "hcdi": [("好的", 4.)]}, {"是的"}) == {}
+
+
 def check_dialogue():
     from io import StringIO
     from collections import Counter
@@ -296,6 +326,7 @@ check_spelling_clues()
 check_associations()
 check_phrase_index()
 check_collocations()
+check_reply_scores()
 check_dialogue()
 check_topics()
 check_daily()

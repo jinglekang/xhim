@@ -3,7 +3,55 @@ from collections import Counter, defaultdict
 import math
 import re
 
+from contexts import unique_readings
 from dictionaries import fields, key
+from prepare import CC, SPLIT
+
+
+def reply_support(documents, known, blocked):
+    # Each dialogue can contribute at most one context per word. Across
+    # dialogues, collapse identical prompts or continuations, including IDs.
+    contexts = defaultdict(set)
+    for turns in documents:
+        selected = {}
+        for previous, reply in zip(turns, turns[1:]):
+            clauses = [s.strip() for s in SPLIT.split(reply) if s.strip()]
+            if not clauses or len(clauses[0]) != 2:
+                continue
+            word = CC.convert(clauses[0])
+            if word not in known:
+                continue
+            complete = len(clauses) == 1
+            if complete:
+                prompt = [s.strip() for s in SPLIT.split(previous) if s.strip()]
+                if not prompt:
+                    continue
+                neighbour = prompt[-1]
+            else:
+                neighbour = clauses[1]
+            # Prefer a complete answer to a lead-in from the same dialogue.
+            if word not in selected or complete and not selected[word][0]:
+                context = "".join(CC.convert(neighbour).casefold().split())
+                if context and context not in blocked:
+                    selected[word] = complete, re.sub(r"\d+", "#", context)
+        for word, context in selected.items():
+            contexts[word].add(context)
+
+    return {word: sum(1 if complete else .5 for complete, _ in distinct)
+            for word, distinct in contexts.items()}
+
+
+def reply_scores(documents, verified, cn, blocked):
+    codes = unique_readings(cn)
+    known = {s for line in verified if (s := line.strip()) in codes
+             and re.fullmatch("[一-鿿]{2}", s) and s not in blocked}
+    support = reply_support(documents, known, blocked)
+    result = {}
+    for word, n in sorted(support.items()):
+        if n >= 24:
+            score = min(6., math.log1p(n / 24))
+            result.setdefault(codes[word], []).append((word, round(score, 3)))
+    return result
 
 
 def clause_endings(lines, particles):

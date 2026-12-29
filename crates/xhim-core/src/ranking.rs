@@ -184,6 +184,7 @@ impl Ranker {
         context: &str,
         rows: &mut Vec<Candidate>,
     ) {
+        joined_prefix(engine, raw, context, rows);
         let Some(first) = rows.iter().min_by(|a, b| a.cost.total_cmp(&b.cost)) else {
             return;
         };
@@ -389,6 +390,104 @@ pub(super) fn retain_prefix(lm: &Model, keys: &str, paths: &mut [Route]) {
     {
         let score = prefix_bonus(lm, keys, &route.row.text);
         route.row.cost = (route.row.cost - score).max(best);
+    }
+}
+
+fn split(s: &str, n: usize) -> (&str, &str) {
+    s.split_at(s.char_indices().nth(n).map_or(s.len(), |(i, _)| i))
+}
+
+// The sentence scorer can prefer two frequent characters over a word
+// that is clear in isolation. Compare just that boundary when both
+// readings lead to the same following dictionary word.
+fn joined_prefix(engine: &super::Engine, raw: &str, context: &str, rows: &mut [Candidate]) {
+    if raw.len() < 8 || !raw.is_ascii() {
+        return;
+    }
+    let (Some(first), Some(lm), Some(language)) = (
+        best_chinese(rows, raw.len()),
+        engine.lm.as_ref(),
+        engine.language.as_ref(),
+    ) else {
+        return;
+    };
+    if first.kind != "exact" {
+        return;
+    }
+    let Some(i) = first
+        .parts
+        .windows(3)
+        .rposition(|w| w[0].len() == 2 && w[1].len() == 2 && w[2].len() >= 4)
+    else {
+        return;
+    };
+    let start = first.parts[..i].iter().map(String::len).sum::<usize>();
+    let Some(code) = raw.get(start..start + 4) else {
+        return;
+    };
+    let (before, rest) = split(&first.text, start / 2);
+    let (current, after) = split(rest, 2);
+    if lm.word_score(code, current).is_some_and(|v| v >= 6.)
+        || language.grammar.observed(split(rest, 3).0) > 0.
+    {
+        return;
+    }
+    let tail_code = &first.parts[i + 2];
+    let tail = split(after, tail_code.len() / 2).0;
+    if !engine.has_direct_word(tail_code, tail) {
+        return;
+    }
+    let mut scorer = xhim_model::Scorer::default();
+    let state = if before.is_empty() {
+        lm.start(context)
+    } else {
+        lm.start(&format!("{context}{before}"))
+    };
+    let mut compare = |word: &str| {
+        let (right, cost) = scorer.advance(lm, state, word);
+        (cost, scorer.advance(lm, right, tail).1)
+    };
+    let mut reference = None;
+    let winner = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(j, row)| {
+            if row.kind != "exact"
+                || !is_full_chinese(row, raw.len())
+                || row.parts.get(i)? != code
+                || row.parts[..i] != first.parts[..i]
+                || row.parts[i + 1..] != first.parts[i + 2..]
+            {
+                return None;
+            }
+            let word = row.text.strip_prefix(before)?.strip_suffix(after)?;
+            let strength = lm.word_score(code, word)?;
+            if strength < 10.
+                || language
+                    .topics
+                    .similarity(word, tail)
+                    .is_some_and(|s| s < 0.)
+            {
+                return None;
+            }
+            let (left, right) = *reference.get_or_insert_with(|| compare(current));
+            let (head, next) = compare(word);
+            // With left context, require a joint improvement larger than
+            // the promotion margin. At a fresh start the following word is
+            // the only contextual evidence; its fit must not get worse.
+            let gain = if context.is_empty() && before.is_empty() {
+                if next > right {
+                    return None;
+                }
+                strength - 6. + left - head
+            } else {
+                (left + right) - (head + next) - 1.
+            };
+            (gain > 0.).then_some((j, gain))
+        })
+        .max_by(|a, b| a.1.total_cmp(&b.1));
+    if let Some((j, gain)) = winner {
+        rows[j].cost = first.cost - gain.min(1.);
     }
 }
 

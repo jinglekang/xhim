@@ -1,6 +1,6 @@
 //! A valid spelling is sufficient for manual composition. Whole alternatives
 //! also need support for the proposed words, readings and sentence boundary.
-use super::{Ranker, compounds, ends_in_single, is_full_chinese};
+use super::{Ranker, compounds, ends_in_single, is_full_chinese, split};
 use crate::{Candidate, Engine};
 use xhim_model::{Language, Model};
 
@@ -10,10 +10,6 @@ struct Evidence<'a> {
     language: &'a Language,
     rank: &'a Ranker,
     spoken: Option<(usize, &'a super::dialogue::Readings)>,
-}
-
-fn split(s: &str, n: usize) -> (&str, &str) {
-    s.split_at(s.char_indices().nth(n).map_or(s.len(), |(i, _)| i))
 }
 
 // Several unrelated Latin fragments with only isolated characters between

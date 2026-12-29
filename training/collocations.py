@@ -6,11 +6,12 @@ import re
 
 import numpy as np
 
+from contexts import CHAT, chat_documents, is_dev
 from dictionaries import BASE, fields
 from fetch import SOURCES, verify
 from language_data import LANGUAGE, protected_text
 from train_grams import ROW
-from paths import RAW
+from paths import PROCESSED, RAW
 
 
 def phrases(lines, blocked):
@@ -134,4 +135,8 @@ def learned_contexts(cn, endings, closers):
         contexts = support(phrases(lines, blocked), cn, endings, talk, wiki)
         lines.seek(0)
         spoken = dialogue.learn(lines, blocked, closers, talk, wiki)
+    verify(RAW / CHAT, CHAT, json.loads(SOURCES.read_bytes())[CHAT], False)
+    training = (turns for turns in chat_documents() if not is_dev(turns))
+    with (PROCESSED / "talk.txt").open(encoding="utf8") as verified:
+        spoken.update(dialogue.reply_scores(training, verified, cn, blocked))
     return contexts, spoken

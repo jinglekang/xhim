@@ -17,13 +17,19 @@ TRAIN = PROCESSED / "context_train.json"
 EVAL = PROCESSED / "context_keys.json"
 HAN = re.compile("[一-鿿]{3,}")
 MIN_SUPPORT = 24
+CHAT = "hundredcv-chat.jsonl"
+
+
+def chat_documents():
+    with (RAW / CHAT).open(encoding="utf8") as lines:
+        for line in lines:
+            turns = json.loads(line)["dialog"]
+            yield [re.sub(r"^user[12][:：]\s*", "", s) for s in turns]
 
 
 def conversation_documents():
-    with (RAW / "hundredcv-chat.jsonl").open(encoding="utf8") as lines:
-        for line in lines:
-            turns = json.loads(line)["dialog"]
-            yield "chat", [re.sub(r"^user[12][:：]\s*", "", s) for s in turns]
+    for turns in chat_documents():
+        yield "chat", turns
     for batch in pq.ParquetFile(RAW / "smol-rewrite-zh.parquet").iter_batches(2048):
         for record in batch.to_pylist():
             yield "rewrite", [m["content"] for m in record["messages"]
@@ -46,8 +52,7 @@ def is_dev(lines):
     return digest[0] < 26
 
 
-def readings():
-    lex = json.loads((PROCESSED / "lexicon.json").read_text(encoding="utf8"))["cn"]
+def unique_readings(lex):
     codes = defaultdict(set)
     for k, entries in lex.items():
         if len(k) == 4:
@@ -55,7 +60,12 @@ def readings():
                 if len(w) == 2:
                     codes[w].add(k)
     # Without phonetic annotation a polyphonic spelling is not a reliable label.
-    unique = {w: next(iter(ks)) for w, ks in codes.items() if len(ks) == 1}
+    return {w: next(iter(ks)) for w, ks in codes.items() if len(ks) == 1}
+
+
+def readings():
+    lex = json.loads((PROCESSED / "lexicon.json").read_text(encoding="utf8"))["cn"]
+    unique = unique_readings(lex)
     counts = Counter(unique.values())
     return {w: k for w, k in unique.items() if counts[k] > 1}
 

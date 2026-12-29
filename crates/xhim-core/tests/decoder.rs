@@ -31,6 +31,64 @@ fn changing_context_reorders_the_same_keys_without_overriding_personal_words() {
 }
 
 #[test]
+fn standalone_replies_and_joined_words_respect_context_and_preferences() {
+    let mut session = Session::default();
+    for (context, keys, expected) in [
+        ("", "uide", "是的"),
+        ("好。", "uide", "是的"),
+        ("这样", "uide", "使得"),
+        ("", "mdke", "迈克"),
+        ("", "lude", "录得"),
+        ("", "wwxberwwma", "微信二维码"),
+        ("", "wwxblntmkl", "微信聊天框"),
+        ("", "wozdyswwxbuurufa", "我在用微信输入法"),
+        ("我在用", "wwxbuurufa", "微信输入法"),
+        ("专门", "wwxbuurufa", "为新输入法"),
+        ("", "wwxbijpb", "为新产品"),
+        ("", "wobuxihriayebuxihrkafw", "我不喜欢茶也不喜欢咖啡"),
+        ("", "faugveuiuimmbulnde", "发生这事是免不了的"),
+        ("", "lydyxisilujiih", "伦敦希斯路机场"),
+        ("", "ufmeuidmbnuifa", "什么是点表示法"),
+    ] {
+        assert_eq!(
+            session.compose(&ENGINE, keys, context, false).text(0),
+            expected,
+            "{context} + {keys}"
+        );
+    }
+    session.remember("uide", "使得");
+    assert_eq!(session.compose(&ENGINE, "uide", "", false).text(0), "使得");
+    session.set_dictionary([("wwxbuurufa".into(), "为新输入法".into())]);
+    assert_eq!(
+        session.compose(&ENGINE, "wwxbuurufa", "", false).text(0),
+        "为新输入法"
+    );
+}
+
+#[test]
+fn full_word_pairs_stay_selectable_alongside_contextual_readings() {
+    use xhim_core::{Choice, Preedit};
+    let mut edit = Preedit::default();
+    let mut session = Session::default();
+    let keys = "wwxbuurufa";
+    edit.sync(keys, keys.len()..keys.len());
+    for context in ["使用", "下载", "安装", "专门"] {
+        let result = session.compose_edit(&ENGINE, &edit, context, false);
+        let choices = ENGINE.choices(&edit, &result);
+        assert!(matches!(choices[0].target, Choice::Whole(0)));
+        assert!(!choices.iter().take(5).any(
+            |choice| matches!(choice.target, Choice::Whole(i) if result.items[i].text == "维新输入法")
+        ));
+        assert!(
+            choices.iter().take(5).any(
+                |choice| matches!(choice.target, Choice::Whole(i) if result.items[i].text == "微信输入法")
+            ),
+            "{context}"
+        );
+    }
+}
+
+#[test]
 fn single_syllable_continuations_follow_the_committed_word() {
     let mut session = Session::default();
     for (before, keys, expected) in [
