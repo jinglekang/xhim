@@ -5,7 +5,7 @@ impl Workbench {
         ui.row().w_fill().h(28).items_center().children(|ui| {
             ui.text("试打示例").text_size(16).font_semibold();
             ui.spacer();
-            ui.text("选择一条开始测试").muted().text_sm();
+            ui.text("点击填入按键").muted().text_sm();
         });
         for (label, keys, expected, correct) in [
             ("中英混打", "aidamoxk", "AI大模型", false),
@@ -18,50 +18,49 @@ impl Workbench {
                 .row()
                 .w_fill()
                 .h_fill()
-                .max_h(94)
+                .max_h(72)
                 .items_center()
-                .px(14)
+                .px(10)
                 .gap(12)
                 .rounded(6)
-                .bg(Color::hex(0xffffff))
-                .border(1, LINE)
-                .hover(|s| s.bg(PALE).border(1, RED))
+                .hover(|s| s.bg(PALE))
                 .children_with_response(|ui| {
                     ui.column().w_fill().gap(4).children(|ui| {
                         ui.text(expected)
-                            .text_size(17)
+                            .text_size(16)
                             .font_medium()
                             .w_fill()
                             .truncate();
-                        ui.text(keys).mono().muted();
+                        ui.text(keys).mono().text_sm().muted().w_fill().truncate();
                     });
                     ui.text(label).text_sm().muted();
                     ui.icon(Icon::ArrowUpRight).size(16).text_color(MUTED);
                 });
             if clickable(ui, &row) {
-                if !self.draft.is_empty() {
-                    self.keys = keys.into();
-                    self.correct = correct;
-                    self.expected = expected.into();
-                    self.focus_code = true;
-                    self.move_to_end = true;
-                    self.refresh(true);
-                } else {
-                    self.load_probe(
-                        Probe {
-                            keys: keys.into(),
-                            correct,
-                            ..Default::default()
-                        },
-                        expected.into(),
-                    );
-                }
+                self.keys = keys.into();
+                self.correct = correct;
+                self.expected = expected.into();
+                self.focus_code = true;
+                self.move_to_end = true;
+                self.refresh(true);
                 ui.request_repaint();
             }
         }
-        ui.text("输入后可查看候选名次、按键切分和解码耗时。")
-            .text_sm()
-            .muted();
+        ui.spacer();
+        ui.row().w_fill().h(1).bg(LINE).children(|_| {});
+        ui.row().w_fill().items_center().gap(12).children(|ui| {
+            let pick = if self.literal_digits {
+                "鼠标"
+            } else {
+                "1–5"
+            };
+            for (key, action) in [("空格", "确认"), (pick, "选词"), ("F5", "重算")] {
+                ui.row().items_center().gap(5).children(|ui| {
+                    ui.text(key).text_sm().font_medium();
+                    ui.text(action).text_sm().muted();
+                });
+            }
+        });
     }
 
     pub(super) fn candidates(&mut self, ui: &mut Ui<'_>) {
@@ -164,6 +163,7 @@ impl Workbench {
             }
             if r.secondary_clicked() {
                 self.expected = self.result.text(n);
+                self.recording = true;
                 ui.request_repaint();
             }
             let action = if self.local_pick() {

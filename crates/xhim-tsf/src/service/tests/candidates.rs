@@ -38,7 +38,12 @@ impl ITfUIElementSink_Impl for Host_Impl {
     }
 }
 
-pub(super) fn exercise(mgr: &ITfThreadMgr, tid: u32, events: &ITfKeyEventSink) -> Result<()> {
+pub(super) fn exercise(
+    mgr: &ITfThreadMgr,
+    tid: u32,
+    events: &ITfKeyEventSink,
+    preferences: &std::path::Path,
+) -> Result<()> {
     let (data, doc, _) = test_document(mgr, tid)?;
     let host = Rc::new(Events::default());
     let sink: ITfUIElementSink = Host(host.clone()).into();
@@ -162,19 +167,63 @@ pub(super) fn exercise(mgr: &ITfThreadMgr, tid: u32, events: &ITfKeyEventSink) -
         assert_eq!(data.text(), format!("你好{chosen}{sixth}"));
 
         host.allow_popup.set(false);
+        // A narrow first page must leave 4 free for literal input.
+        press(VK_U)?;
+        press(VK_I)?;
+        active()?.SetPageIndex(&[0, 3])?;
+        press(VK_4)?;
+        press(VK_RETURN)?;
+        assert_eq!(data.text(), format!("你好{chosen}{sixth}ui4"));
+
+        // The tenth slot on a later host page is 0. The native popup
+        // would have reserved only 1–5 on this same composition.
+        press(VK_U)?;
+        press(VK_I)?;
+        let ten = active()?;
+        assert!(ten.GetCount()? >= 13);
+        ten.SetPageIndex(&[0, 3])?;
+        press(VK_NEXT)?;
+        let tenth = ten.GetString(12)?.to_string();
+        press(VK_0)?;
+        assert_eq!(data.text(), format!("你好{chosen}{sixth}ui4{tenth}"));
+
+        // Change the real desktop page size without reloading TSF. The current
+        // composition keeps its five slots, the next one must accept 6–9 and 0.
+        host.allow_popup.set(true);
+        let prefix = data.text();
+        press(VK_U)?;
+        press(VK_I)?;
+        std::fs::write(
+            preferences.join("settings.json"),
+            r#"{"page_size":10,"correct":true}"#,
+        )
+        .unwrap();
+        press(VK_6)?;
+        press(VK_RETURN)?;
+        assert_eq!(data.text(), format!("{prefix}ui6"));
+        for (offset, key) in [VK_6, VK_7, VK_8, VK_9, VK_0].into_iter().enumerate() {
+            let prefix = data.text();
+            press(VK_U)?;
+            press(VK_I)?;
+            let native = active()?;
+            assert!(native.IsShown()?.as_bool());
+            let expected = native.GetString(5 + offset as u32)?.to_string();
+            press(key)?;
+            assert_eq!(data.text(), format!("{prefix}{expected}"));
+        }
+        host.allow_popup.set(false);
         let before = data.text();
         for vk in b"XHIMVER" {
             press(VIRTUAL_KEY((*vk).into()))?;
         }
         let info = active()?;
-        assert_eq!(info.GetCount()?, 4);
+        assert_eq!(info.GetCount()?, 3);
         assert!(info.GetString(0)?.to_string().starts_with("行鹤 "));
         assert_eq!(
             info.GetString(1)?.to_string(),
             concat!("TSF ", env!("CARGO_PKG_VERSION"))
         );
         assert!(info.GetString(2)?.to_string().starts_with("模型 "));
-        assert_eq!(info.GetString(3)?.to_string(), "前文 TSF");
         press(VK_ESCAPE)?;
         assert_eq!(data.text(), before);
         press(VK_A)?;

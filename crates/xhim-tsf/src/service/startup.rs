@@ -1,4 +1,4 @@
-//! Start only the installed decoder, outside the host's key and COM callbacks.
+//! Start only the installed engine or its settings, outside key and COM callbacks.
 use crate::{install_dir, module_path};
 use std::{
     cell::Cell,
@@ -15,9 +15,9 @@ use windows::{
         System::{Environment::*, LibraryLoader::*, Threading::*},
         UI::WindowsAndMessaging::GetShellWindow,
     },
-    core::{HSTRING, PCWSTR, Result},
+    core::{HSTRING, PCWSTR, PWSTR, Result},
 };
-use xhim_ipc::{Connection, Endpoint};
+use xhim_ipc::{Connection, Endpoint, SettingsPage};
 
 const FIRST_RETRY: Duration = Duration::from_secs(2);
 const MAX_RETRY: Duration = Duration::from_secs(60);
@@ -82,7 +82,7 @@ impl Startup {
             let Some(guard) = endpoint.claim_launch()? else {
                 return Ok(LaunchState::Occupied);
             };
-            queue(endpoint.clone(), guard).map_err(io::Error::other)?;
+            queue(endpoint.clone(), Target::Engine { _guard: guard }).map_err(io::Error::other)?;
             Ok(LaunchState::Queued)
         })
     }
@@ -117,13 +117,46 @@ impl Startup {
     }
 }
 
+pub(super) fn settings(endpoint: &Endpoint, page: SettingsPage) -> Result<()> {
+    if !endpoint.is_installed() {
+        return Err(E_ACCESSDENIED.into());
+    }
+    queue(endpoint.clone(), Target::Settings(page))
+}
+
+enum Target {
+    Engine { _guard: OwnedHandle },
+    Settings(SettingsPage),
+}
+
+impl Target {
+    fn executable(&self) -> &'static str {
+        match self {
+            Self::Engine { .. } => "xhim-engine.exe",
+            Self::Settings(_) => "xhim-settings.exe",
+        }
+    }
+
+    fn command_line(&self) -> Option<Vec<u16>> {
+        let Self::Settings(page) = self else {
+            return None;
+        };
+        let argument = page.argument()?;
+        Some(
+            format!("{} {argument}\0", self.executable())
+                .encode_utf16()
+                .collect(),
+        )
+    }
+}
+
 struct Launch {
     endpoint: Endpoint,
     module: HMODULE,
-    _guard: OwnedHandle,
+    target: Target,
 }
 
-fn queue(endpoint: Endpoint, guard: OwnedHandle) -> Result<()> {
+fn queue(endpoint: Endpoint, target: Target) -> Result<()> {
     unsafe {
         // The host may release the last COM object immediately after activation.
         let mut module = HMODULE::default();
@@ -135,7 +168,7 @@ fn queue(endpoint: Endpoint, guard: OwnedHandle) -> Result<()> {
         let task = Box::into_raw(Box::new(Launch {
             endpoint,
             module,
-            _guard: guard,
+            target,
         }));
         TrySubmitThreadpoolCallback(Some(run), Some(task.cast()), None).inspect_err(|_| {
             drop(Box::from_raw(task));
@@ -149,27 +182,29 @@ unsafe extern "system" fn run(instance: PTP_CALLBACK_INSTANCE, context: *mut c_v
     unsafe {
         FreeLibraryWhenCallbackReturns(instance, task.module);
     }
-    let _ = start(&task.endpoint);
+    let _ = start(&task.endpoint, &task.target);
 }
 
-fn start(endpoint: &Endpoint) -> Result<()> {
+fn start(endpoint: &Endpoint, target: &Target) -> Result<()> {
+    let engine = matches!(target, Target::Engine { .. });
     let root = install_dir()?;
     if !module_path()?
         .as_os_str()
         .eq_ignore_ascii_case(root.join("xhim_tsf.dll").as_os_str())
         || unsafe { GetShellWindow().is_invalid() }
         || endpoint.maintenance().unwrap_or(true)
-        || endpoint.engine_running().unwrap_or(true)
+        || (engine && endpoint.engine_running().unwrap_or(true))
     {
         return Ok(());
     }
     // Never inherit the foreground application's handles, local data directory,
     // working directory, or environment (which can include credentials).
-    let exe = HSTRING::from(root.join("xhim-engine.exe").as_os_str());
+    let exe = HSTRING::from(root.join(target.executable()).as_os_str());
     let cwd = HSTRING::from(root.as_os_str());
     let Some(token) = crate::unelevated_token(TOKEN_DUPLICATE)? else {
         return Ok(());
     };
+    let mut command = target.command_line();
     let mut env = ptr::null_mut();
     let mut process = PROCESS_INFORMATION::default();
     let info = STARTUPINFOW {
@@ -181,7 +216,7 @@ fn start(endpoint: &Endpoint) -> Result<()> {
         CreateEnvironmentBlock(&mut env, Some(*token), false)?;
         let spawned = CreateProcessW(
             &exe,
-            None,
+            command.as_mut().map(|s| PWSTR(s.as_mut_ptr())),
             None,
             None,
             false,
@@ -194,12 +229,14 @@ fn start(endpoint: &Endpoint) -> Result<()> {
         let _ = DestroyEnvironmentBlock(env);
         spawned?;
         let _ = CloseHandle(process.hThread);
-        // Hand off the launch guard once the decoder has claimed its own marker.
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while Instant::now() < deadline
-            && !endpoint.engine_running().unwrap_or(true)
-            && WaitForSingleObject(process.hProcess, 10) == WAIT_TIMEOUT
-        {}
+        if engine {
+            // Hand off the launch guard once the decoder has claimed its own marker.
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline
+                && !endpoint.engine_running().unwrap_or(true)
+                && WaitForSingleObject(process.hProcess, 10) == WAIT_TIMEOUT
+            {}
+        }
         let _ = CloseHandle(process.hProcess);
     }
     Ok(())

@@ -12,8 +12,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     use xhim_engine::Server;
     use xhim_ipc::{Endpoint, Request, Status};
 
-    let exe = env::current_exe()?;
     let arg = env::args_os().nth(1);
+    let exe = env::current_exe()?;
     let endpoint = Endpoint::installed(exe.clone())?;
     if arg.as_deref() == Some("--status".as_ref()) {
         let mut pipe = endpoint.connect()?;
@@ -54,9 +54,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .as_deref()
         .map_err(|&e| e)
         .and_then(words::Personal::open);
-    let server = Server::start(endpoint, model, personal, |_| {}).inspect_err(|_| {
-        log("启动后台", Some("无法启动输入服务"));
-    })?;
+    let server = Server::start(endpoint, model, personal, root.as_deref().ok(), |_| {})
+        .inspect_err(|_| {
+            log("启动后台", Some("无法启动输入服务"));
+        })?;
     log("启动后台", None);
     server
         .run()

@@ -3,6 +3,7 @@ use cpui::{Context, Key, Offscreen, Shortcut};
 use std::sync::LazyLock;
 
 mod editing;
+mod replay;
 mod words;
 
 pub(crate) static ENGINE: LazyLock<Arc<Engine>> = LazyLock::new(|| {
@@ -17,17 +18,101 @@ fn render(ctx: &mut Context, surface: &mut Offscreen, app: &mut Workbench) {
     ctx.frame(surface, app);
     ctx.frame(surface, app);
 }
+fn click(
+    ctx: &mut Context,
+    surface: &mut Offscreen,
+    app: &mut Workbench,
+    label: &str,
+) -> cpui::FrameOutput {
+    let tree = ctx.accessibility();
+    let button = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some(label))
+        .unwrap_or_else(|| {
+            panic!(
+                "未找到 {label}，当前控件 {:?}",
+                tree.nodes
+                    .iter()
+                    .filter_map(|(_, n)| n.label())
+                    .collect::<Vec<_>>()
+            )
+        });
+    let rect = button.1.bounds().unwrap();
+    ctx.input.pointer = Some((
+        ((rect.x0 + rect.x1) / 2.) as f32,
+        ((rect.y0 + rect.y1) / 2.) as f32,
+    ));
+    ctx.input.pressed = true;
+    ctx.frame(surface, app);
+    ctx.input.released = true;
+    let out = ctx.frame(surface, app);
+    ctx.frame(surface, app);
+    out
+}
+
+#[cfg(windows)]
+#[test]
+fn settings_menu_opens_shared_windows_without_changing_analysis() {
+    let (_dir, mut app) = test_app();
+    let mut ctx =
+        Context::new(palette::theme().with_motion_effect(cpui::MotionEffect::Popup, false));
+    let mut surface = Offscreen::new(1042., 684., 1.).unwrap();
+    render(&mut ctx, &mut surface, &mut app);
+    ctx.input.text.push_str("uurufa");
+    render(&mut ctx, &mut surface, &mut app);
+    app.expected = "输入法".into();
+    for (label, title) in [
+        ("设置", "行鹤设置"),
+        ("自定义词", "行鹤自定义词"),
+        ("快捷键", "行鹤快捷键"),
+        ("关于行鹤", "关于行鹤"),
+    ] {
+        let tree = ctx.accessibility();
+        let visible = |name: &str| {
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some(name) || node.value() == Some(name))
+        };
+        for missing in ["自定义词", "快捷键", "添加词条", "最大化"] {
+            assert!(!visible(missing));
+        }
+        assert!(visible("行鹤测试台"));
+        let pressed = click(&mut ctx, &mut surface, &mut app, "设置菜单");
+        assert!(!pressed.drag_window);
+        render(&mut ctx, &mut surface, &mut app);
+        let open = click(&mut ctx, &mut surface, &mut app, label);
+        let window = Window::named(title);
+        assert_eq!(open.open_windows.len(), 1, "{title}");
+        assert_eq!(open.open_windows[0].0, window);
+        if matches!(label, "快捷键" | "关于行鹤") {
+            let mut page = Context::new(palette::theme());
+            page.set_windows(window, &[Window::MAIN, window]);
+            let mut screen = Offscreen::new(478., 578., 1.).unwrap();
+            render(&mut page, &mut screen, &mut app);
+            page.input.push_key(Key::Escape);
+            let closed = page.frame(&mut screen, &mut app);
+            assert!(closed.request_close && !closed.quit);
+            app.settings.retain(&[Window::MAIN]);
+        }
+        assert_eq!(app.tab, Tab::Analysis);
+        assert_eq!(app.keys, "uurufa");
+        assert_eq!(app.expected, "输入法");
+        assert_eq!(app.result.text(0), "输入法");
+        render(&mut ctx, &mut surface, &mut app);
+    }
+}
 #[cfg(windows)]
 #[test]
 fn typing_tab_preserves_analysis_and_uses_the_same_workbench() {
     let (_dir, mut app) = test_app();
-    let mut ctx = Context::new(view::theme());
+    let mut ctx = Context::new(palette::theme());
     let mut surface = Offscreen::new(852., 590., 1.).unwrap();
     render(&mut ctx, &mut surface, &mut app);
     ctx.input.text.push_str("uurufa");
     render(&mut ctx, &mut surface, &mut app);
     app.expected = "输入法".into();
-    words::click(&mut ctx, &mut surface, &mut app, "输入体验");
+    click(&mut ctx, &mut surface, &mut app, "输入体验");
     assert_eq!(app.tab, Tab::Typing);
     let tree = ctx.accessibility();
     assert!(
@@ -36,7 +121,7 @@ fn typing_tab_preserves_analysis_and_uses_the_same_workbench() {
             .iter()
             .any(|(_, node)| node.label() == Some("最小化测试台"))
     );
-    words::click(&mut ctx, &mut surface, &mut app, "候选分析");
+    click(&mut ctx, &mut surface, &mut app, "候选分析");
     assert_eq!(app.tab, Tab::Analysis);
     assert_eq!(app.keys, "uurufa");
     assert_eq!(app.expected, "输入法");
@@ -46,7 +131,7 @@ fn typing_tab_preserves_analysis_and_uses_the_same_workbench() {
 #[test]
 fn type_page_choose_and_keep_original() {
     let (_dir, mut app) = test_app();
-    let mut ctx = Context::new(view::theme());
+    let mut ctx = Context::new(palette::theme());
     let mut surface = Offscreen::new(900., 630., 1.).unwrap();
     render(&mut ctx, &mut surface, &mut app);
     for ch in "nihc,aidamoxk!".chars() {
@@ -92,7 +177,7 @@ fn persist_and_retest_in_isolation() {
     let c = &restored.cases[0];
     assert_eq!(c.run(&ENGINE).rank, Some(1));
     assert_eq!(c.input.context, "生成式");
-    assert_eq!(c.original.first, "AI");
+    assert_eq!(c.best.as_ref().unwrap().first, "AI");
     restored.remove(0).unwrap();
     assert!(Store::load(dir.path().into()).unwrap().cases.is_empty());
 }
@@ -100,22 +185,20 @@ fn persist_and_retest_in_isolation() {
 fn render_scenarios() {
     let (_dir, mut app) = test_app();
     for (w, h, name) in [
-        (1040, 700, "empty"),
-        (1040, 700, "preview"),
+        (1042, 684, "empty"),
+        (1042, 684, "preview"),
+        (1042, 684, "typing"),
+        #[cfg(windows)]
+        (1042, 684, "menu"),
         (852, 590, "small"),
-        (1040, 700, "reselect"),
+        (1042, 684, "reselect"),
         (852, 590, "locked"),
-        (1040, 700, "cases"),
-        (1040, 700, "long"),
-        (852, 590, "words-empty"),
-        (1040, 700, "words"),
-        (852, 590, "words-filter"),
-        (852, 590, "words-none"),
-        (852, 590, "words-edit"),
-        (852, 590, "words-delete"),
+        (1042, 684, "cases"),
+        (852, 590, "smallcases"),
+        (1042, 684, "long"),
     ] {
         let mut ctx =
-            Context::new(view::theme().with_motion_effect(cpui::MotionEffect::Popup, false));
+            Context::new(palette::theme().with_motion_effect(cpui::MotionEffect::Popup, false));
         let mut surface = Offscreen::new(w as f32, h as f32, 1.).unwrap();
         if name == "preview" {
             app.load_probe(
@@ -125,6 +208,10 @@ fn render_scenarios() {
                 },
                 "你好，AI大模型！".into(),
             );
+        }
+        if name == "typing" {
+            app.recording = false;
+            app.expected.clear();
         }
         if matches!(name, "reselect" | "locked") {
             app.load_probe(
@@ -145,21 +232,36 @@ fn render_scenarios() {
             }
         }
         if name == "cases" {
-            for (k, goal) in [("code", "code"), ("aidamoxk", "AI大模型"), ("nihv", "你好")] {
-                app.load_probe(
-                    Probe {
+            for (k, goal, best, rank, first) in [
+                ("qisiwola", "气死我啦", Some(1), Some(1), "气死我啦"),
+                ("dvvhqkdj", "对账清单", Some(1), Some(4), "队长清单"),
+                ("uayisi", "啥意思", Some(1), Some(1), "啥意思"),
+                ("uauihz", "啥时候", Some(2), None, "啥时候了"),
+                ("uadsxi", "啥东西", None, Some(1), "啥东西"),
+                ("uaxngo", "啥效果", Some(3), Some(3), "啥效果呀"),
+                ("uurufa", "输入法", Some(1), Some(1), "输入法"),
+                ("xkhe", "行鹤", None, None, "星河"),
+            ] {
+                let outcome = |rank| Outcome {
+                    model: ENGINE.fingerprint.clone(),
+                    first: first.into(),
+                    rank,
+                };
+                app.store.cases.push(Case {
+                    input: Probe {
                         keys: k.into(),
                         ..Default::default()
                     },
-                    goal.into(),
-                );
-                app.store.cases.push(Case {
-                    input: app.last.clone().unwrap(),
                     expected: goal.into(),
-                    original: Outcome::read(&ENGINE, &app.result, goal),
+                    best: best.map(|n| Outcome {
+                        first: if n == 1 { goal } else { first }.into(),
+                        ..outcome(Some(n))
+                    }),
                 });
+                app.results.push(outcome(rank));
             }
-            app.results = app.store.cases.iter().map(|c| c.run(&ENGINE)).collect();
+            let rows = std::mem::take(&mut app.results);
+            app.finish_cases(rows);
             app.tab = Tab::Cases;
         }
         if name == "long" {
@@ -171,37 +273,11 @@ fn render_scenarios() {
                 "示例".into(),
             );
         }
-        if name.starts_with("words") {
-            app.tab = Tab::Words;
-            if name == "words" {
-                app.store.words.entries = [
-                    ("ai", "AI"),
-                    ("api", "API"),
-                    ("cpui", "CPUI"),
-                    ("gpt4", "GPT-4"),
-                    ("hyu", "会议室"),
-                    ("xh", "行鹤"),
-                    ("xhim", "行鹤输入法"),
-                    ("xhimdev", "行鹤输入测试台"),
-                    ("zh", "中华人民共和国"),
-                ]
-                .into_iter()
-                .map(|(k, v)| (k.into(), v.into()))
-                .collect::<std::collections::BTreeMap<_, _>>()
-                .into();
-            }
-            app.words.query = match name {
-                "words-filter" | "words-edit" | "words-delete" => "行鹤",
-                "words-none" => "不存在",
-                _ => "",
-            }
-            .into();
-        }
         render(&mut ctx, &mut surface, &mut app);
-        if name == "words-edit" {
-            words::click(&mut ctx, &mut surface, &mut app, "编辑");
-        } else if name == "words-delete" {
-            words::click(&mut ctx, &mut surface, &mut app, "删除词条");
+        #[cfg(windows)]
+        if name == "menu" {
+            click(&mut ctx, &mut surface, &mut app, "设置菜单");
+            render(&mut ctx, &mut surface, &mut app);
         }
         let snap = surface.snapshot();
         assert_eq!((snap.width as i32, snap.height as i32), (w, h));
@@ -221,7 +297,7 @@ fn render_scenarios() {
 #[test]
 fn digits_and_right_click_keep_the_input() {
     let (_dir, mut app) = test_app();
-    let mut ctx = Context::new(view::theme());
+    let mut ctx = Context::new(palette::theme());
     let mut surface = Offscreen::new(1040., 700., 1.).unwrap();
     render(&mut ctx, &mut surface, &mut app);
     app.literal_digits = true;
@@ -234,6 +310,7 @@ fn digits_and_right_click_keep_the_input() {
     ctx.input.pointer = Some((706., 272.));
     ctx.input.secondary = true;
     render(&mut ctx, &mut surface, &mut app);
+    assert!(app.recording);
     assert_eq!(app.expected, app.result.text(1));
     assert_eq!(app.result.rank(&app.expected), Some(2));
     assert!(!app.keys.is_empty());
@@ -256,7 +333,7 @@ fn replay_uses_original_context_and_no_preferences() {
     let case = Case {
         input: app.last.clone().unwrap(),
         expected: app.expected.clone(),
-        original: Outcome::read(&ENGINE, &app.result, &app.expected),
+        best: None,
     };
     app.use_personal = true;
     app.refresh(true);
@@ -284,7 +361,7 @@ fn clearing_draft_resets_the_context_before_saving() {
     app.save_case().unwrap();
     let case = &app.store.cases[0];
     assert!(case.input.context.is_empty());
-    assert_eq!(case.original.first, case.run(&ENGINE).first);
+    assert_eq!(case.best_rank(), case.run(&ENGINE).rank);
     assert_eq!(app.keys, "ai");
 }
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::input::DEFAULT_PAGE_SIZE;
 use std::{cell::Cell, ptr};
 
 fn sample(dpi: i32) -> Panel {
@@ -69,7 +70,7 @@ fn edges_and_scaled_rows() {
             };
             assert_eq!(panel.hit(panel.px(start) - 1), None);
             let mut bottom = panel.px(start);
-            for i in 0..PAGE {
+            for i in 0..DEFAULT_PAGE_SIZE {
                 let row = panel.row_rect(i);
                 let gap = if i == 0 { 0 } else { panel.px(ROW_GAP) };
                 assert_eq!(row.top - bottom, gap);
@@ -84,7 +85,10 @@ fn edges_and_scaled_rows() {
             assert_eq!(panel.hit(bottom), None);
             assert_eq!(
                 panel.size().1,
-                panel.px(start + PAGE as i32 * ROW + (PAGE as i32 - 1) * ROW_GAP + PAD)
+                panel.px(start
+                    + DEFAULT_PAGE_SIZE as i32 * ROW
+                    + (DEFAULT_PAGE_SIZE as i32 - 1) * ROW_GAP
+                    + PAD)
             );
         }
     }
@@ -94,7 +98,7 @@ fn edges_and_scaled_rows() {
 fn rounded_window_tracks_page_height_and_dpi() -> Result<()> {
     let popup = Popup::new(|_| {})?;
     for dpi in [96, 120, 144, 192] {
-        for rows in [PAGE, 1, PAGE] {
+        for rows in [DEFAULT_PAGE_SIZE, 1, DEFAULT_PAGE_SIZE] {
             let mut panel = sample(dpi);
             panel.rows.truncate(rows);
             let (w, h) = panel.size();
@@ -144,7 +148,7 @@ fn hover_follows_rows_without_selecting_or_surviving_a_new_panel() -> Result<()>
         let first = panel.row_rect(0).top;
         let gap = panel.row_rect(0).bottom;
         let third = panel.row_rect(2).top;
-        let bottom = panel.row_rect(PAGE - 1).bottom;
+        let bottom = panel.row_rect(DEFAULT_PAGE_SIZE - 1).bottom;
         popup.set_panel(panel)?;
         move_to(first - 1);
         assert_eq!(popup.view.hovered.get(), None);
@@ -283,10 +287,10 @@ fn arrow_highlight_follows_the_ranked_rows_across_pages() {
     for ch in "nihcya".chars() {
         input.apply(Key::Type(ch), &engine);
     }
-    assert!(input.choices.len() > PAGE);
-    for i in 0..=PAGE {
+    assert!(input.choices.len() > DEFAULT_PAGE_SIZE);
+    for i in 0..=DEFAULT_PAGE_SIZE {
         let panel = Panel::from_input(&input);
-        assert_eq!(panel.highlighted, i % PAGE);
+        assert_eq!(panel.highlighted, i % DEFAULT_PAGE_SIZE);
         assert_eq!(
             panel.rows[panel.highlighted].text,
             input.choice_text(i).unwrap()
@@ -402,17 +406,16 @@ fn version_panel_has_read_only_details_without_candidate_actions() -> Result<()>
         panel.dpi = dpi;
         panel.fit_width(popup.hwnd, 1920);
         assert!(!panel.has_header() && panel.rows.is_empty());
-        assert_eq!(panel.info.len(), 4);
+        assert_eq!(panel.info.len(), 3);
         assert_eq!(panel.info[0].1, env!("CARGO_PKG_VERSION"));
         assert_eq!(panel.info[1].1, "1.2.3");
         assert_eq!(panel.info[2].1, engine.fingerprint);
-        assert_eq!(panel.info[3].0, "前文");
         assert!(panel.width < MIN_WIDTH);
         let (w, h) = panel.size();
-        assert_eq!(h, panel.px(2 * PAD + 4 * INFO_ROW));
+        assert_eq!(h, panel.px(2 * PAD + 3 * INFO_ROW));
         let bytes = render(&panel, |dc| panel.paint(dc, Some(0)))?;
         let (pixels, _) = bytes.as_chunks::<4>();
-        for i in 0..4 {
+        for i in 0..3 {
             let y = panel.px(PAD + i * INFO_ROW);
             assert_eq!(panel.hit(y), None);
             for (left, right) in [
@@ -486,6 +489,10 @@ fn render(panel: &Panel, draw: impl FnOnce(HDC)) -> Result<Vec<u8>> {
         raw.write_bytes(0, (w * h * 4) as usize);
         let dc = CreateCompatibleDC(None);
         let prev = SelectObject(dc, bitmap.into());
+        // A memory DC has no window. Apply the same clip as SetWindowRgn.
+        let clip = panel.outline();
+        assert_eq!(SelectClipRgn(dc, Some(clip)), COMPLEXREGION);
+        DeleteObject(clip.into()).ok()?;
         draw(dc);
         GdiFlush().ok()?;
         let bytes = std::slice::from_raw_parts(raw.cast::<u8>(), (w * h * 4) as usize).to_owned();

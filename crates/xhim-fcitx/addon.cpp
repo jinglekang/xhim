@@ -1,3 +1,6 @@
+#include <fcitx-config/configuration.h>
+#include <fcitx-config/iniparser.h>
+#include <fcitx-utils/log.h>
 #include <fcitx-utils/utf8.h>
 #include <fcitx/addonfactory.h>
 #include <fcitx/addonmanager.h>
@@ -15,6 +18,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 
 // Fcitx changed its XDG path API from strings to filesystem paths.
 #if __has_include(<fcitx-utils/standardpaths.h>)
@@ -29,6 +33,13 @@ constexpr auto PackageData = fcitx::StandardPath::Type::PkgData;
 
 namespace {
 using namespace fcitx;
+
+constexpr char ConfigFile[] = "conf/xhim.conf";
+FCITX_CONFIGURATION_CLASS(
+    XhimConfig,
+    Option<int, IntConstrain> pageSize{this, "PageSize", "每页候选数（0 跟随全局）",
+                                       0, IntConstrain(0, 10)};
+    Option<bool> correct{this, "Correct", "邻键纠错", true};);
 
 // Borrowed until the next call on the same state. All text is UTF-8.
 struct Bytes {
@@ -51,7 +62,7 @@ struct History;
 extern "C" {
 Model *xhim_load(const char *model, const char *user);
 void xhim_unload(Model *);
-State *xhim_create();
+State *xhim_create(size_t pageSize, bool correct);
 void xhim_destroy(State *);
 History *xhim_history_create();
 void xhim_history_destroy(History *);
@@ -69,6 +80,7 @@ struct Session final : InputContextProperty {
     std::unique_ptr<History, decltype(&xhim_history_destroy)> history{nullptr, xhim_history_destroy};
     size_t revision = 0;
     bool stale = false;
+    KeySym pendingShift = FcitxKey_None;
 
     void edit(const char *symbol = nullptr) {
         stale = true;
@@ -126,13 +138,31 @@ private:
 
 class Xhim final : public InputMethodEngineV2 {
 public:
-    explicit Xhim(ModelPtr model) : model_(std::move(model)) {}
+    explicit Xhim(ModelPtr model) : model_(std::move(model)) { reloadConfig(); }
+
+    const Configuration *getConfig() const override { return &config_; }
+
+    void reloadConfig() override { readAsIni(config_, ConfigFile); }
+
+    void setConfig(const RawConfig &raw) override {
+        auto next = config_;
+        next.load(raw, true);
+        if (safeSaveAsIni(next, ConfigFile)) {
+            config_ = next;
+        } else {
+            FCITX_WARN() << "XHIM: failed to save input settings";
+        }
+    }
 
     bool attach(Instance &instance) {
         manager_ = &instance.inputContextManager();
         if (!manager_->registerProperty("xhim", &sessions_)) {
             return false;
         }
+        // A global Shift shortcut runs before the engine's normal keyEvent.
+        shift_ = instance.watchEvent(
+            EventType::InputContextKeyEvent, EventWatcherPhase::PreInputMethod,
+            [this](Event &event) { handleShift(static_cast<KeyEvent &>(event)); });
         // Fcitx caches a valid snapshot until the client replaces it. Edits
         // and private fields invalidate only our use of it, not other addons'.
         surrounding_ = instance.watchEvent(
@@ -238,11 +268,16 @@ public:
 
     bool process(InputContext &ic, const std::string &symbol, bool shift, int selected) {
         auto &session = *ic.propertyFor(&sessions_);
+        session.pendingShift = FcitxKey_None;
         const auto revision = ++session.revision;
         auto &state = session.state;
         const bool fresh = !state;
         if (fresh) {
-            state.reset(xhim_create());
+            // A running composition keeps its page boundaries and correction mode.
+            const int size = *config_.pageSize;
+            const int pageSize =
+                size ? size : manager_->instance()->globalConfig().defaultPageSize();
+            state.reset(xhim_create(pageSize, *config_.correct));
             if (!session.history) {
                 session.history.reset(xhim_history_create());
             }
@@ -283,8 +318,45 @@ public:
     }
 
 private:
+    void handleShift(KeyEvent &event) {
+        auto &ic = *event.inputContext();
+        auto &session = *ic.propertyFor(&sessions_);
+        if (!session.state) {
+            return;
+        }
+        const auto key = event.origKey();
+        const auto sym = key.sym();
+        auto &pending = session.pendingShift;
+        if (sym != FcitxKey_Shift_L && sym != FcitxKey_Shift_R) {
+            if (!event.isRelease()) {
+                pending = FcitxKey_None;
+            }
+            return;
+        }
+        if (!ic.hasFocus() || restricted(ic) ||
+            key.states().unset(KeyState::Shift).testAny(KeyState::SimpleMask) ||
+            manager_->instance()->inputMethodEngine(&ic) != this) {
+            pending = FcitxKey_None;
+            return;
+        }
+        // Bypass the global switch but pass both modifier events to the client.
+        // Only a matching release with no intervening key commits the raw input.
+        if (event.isRelease()) {
+            if (std::exchange(pending, FcitxKey_None) == sym) {
+                event.filter();
+                process(ic, Key::keySymToString(sym), false, -1);
+            }
+            return;
+        }
+        event.filter();
+        if (!key.states().test(KeyState::Repeat)) {
+            pending = pending == FcitxKey_None || pending == sym ? sym : FcitxKey_None;
+        }
+    }
+
     void clear(InputContext &ic) {
         auto &session = *ic.propertyFor(&sessions_);
+        session.pendingShift = FcitxKey_None;
         if (restricted(ic)) {
             session.stale = true;
             ++session.revision;
@@ -328,7 +400,7 @@ private:
         if (!view.digits) {
             KeyList numbers;
             for (size_t i = 0; i < view.pageSize; ++i) {
-                numbers.emplace_back(static_cast<KeySym>(FcitxKey_1 + i));
+                numbers.emplace_back(static_cast<KeySym>(FcitxKey_0 + (i + 1) % 10));
             }
             list->setSelectionKey(numbers);
         }
@@ -341,8 +413,10 @@ private:
     }
 
     ModelPtr model_;
+    XhimConfig config_;
     InputContextManager *manager_ = nullptr;
     SimpleInputContextPropertyFactory<Session> sessions_;
+    std::unique_ptr<HandlerTableEntry<EventHandler>> shift_;
     std::unique_ptr<HandlerTableEntry<EventHandler>> surrounding_;
     std::unique_ptr<HandlerTableEntry<EventHandler>> preedit_;
     std::unique_ptr<HandlerTableEntry<EventHandler>> privacy_;

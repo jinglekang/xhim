@@ -1,8 +1,10 @@
 use crate::input::{self, Input, Outcome};
 use crate::popup::{Panel, Popup};
+use crate::settings::Source;
 use std::{
     cell::Cell,
     io::{self, ErrorKind},
+    path::Path,
     rc::Rc,
     sync::{Arc, Mutex},
     thread::{self, JoinHandle},
@@ -26,6 +28,7 @@ use xhim_ipc::{
 
 struct Runtime {
     model: Mutex<Arc<Engine>>,
+    settings: Option<Source>,
     personal: Result<Arc<Personal>, PersonalError>,
     word_update: Box<dyn Fn(bool) + Send + Sync>,
 }
@@ -42,11 +45,13 @@ impl Server {
         endpoint: Endpoint,
         model: Arc<Engine>,
         personal: Result<Arc<Personal>, PersonalError>,
+        settings_root: Option<&Path>,
         word_update: impl Fn(bool) + Send + Sync + 'static,
     ) -> io::Result<Self> {
         let (mut listener, stop) = Listener::bind(endpoint.clone())?;
         let runtime = Arc::new(Runtime {
             model: Mutex::new(model),
+            settings: settings_root.map(Source::new),
             personal,
             word_update: Box::new(word_update),
         });
@@ -92,12 +97,14 @@ impl Server {
     pub fn local(
         model: Arc<Engine>,
         personal: Option<Arc<Personal>>,
+        settings_root: Option<&Path>,
         word_update: impl Fn(bool) + Send + Sync + 'static,
     ) -> io::Result<Self> {
         Self::start(
             Endpoint::local()?,
             model,
             personal.ok_or(PersonalError::DISABLED),
+            settings_root,
             word_update,
         )
     }
@@ -136,6 +143,15 @@ impl Runtime {
                     personal_error: self.personal.as_ref().err().map(ToString::to_string),
                 });
             }
+            Request::Settings(action) if installed => {
+                // Never return a local file path or OS error to a foreground app.
+                let response = self
+                    .settings
+                    .as_ref()
+                    .ok_or(())
+                    .and_then(|source| source.apply(action).map_err(|_| ()));
+                return pipe.send(&response);
+            }
             Request::Shutdown if installed => {
                 stop.signal();
                 return Ok(());
@@ -167,7 +183,12 @@ impl Runtime {
             .as_ref()
             .map(|p| p.session())
             .unwrap_or_default();
-        let mut input = Input::new(session, context);
+        let settings = self
+            .settings
+            .as_ref()
+            .map(Source::snapshot)
+            .unwrap_or_default();
+        let mut input = Input::new(session, context).with_settings(settings);
         if let Some(frontend) = frontend {
             if frontend.tsf.len() > 32
                 || !frontend
@@ -177,13 +198,13 @@ impl Runtime {
             {
                 return Err(ErrorKind::InvalidData.into());
             }
-            input = input.with_source(frontend.source).with_tsf(frontend.tsf);
+            input = input.with_tsf(frontend.tsf);
         }
         let mut window = None;
         let revision = Rc::new(Cell::new(0usize));
         loop {
             if matches!(key, Key::Type(ch) if !ch.is_ascii_graphic())
-                || matches!(key, Key::Pick(n) if n >= input::PAGE)
+                || matches!(key, Key::Pick(n) if n >= input.page_size())
                 || matches!(key, Key::Punctuation(_))
             {
                 return Err(ErrorKind::InvalidInput.into());
@@ -220,6 +241,7 @@ impl Runtime {
                         selection: input.display.selection(span.clone()),
                         reverse: span.start == input.cursor && !span.is_empty(),
                         digits: input.digits,
+                        page_size: input.page_size(),
                         choices: (0..input.choice_count())
                             .map(|i| input.choice_text(i).unwrap().to_owned())
                             .collect(),
@@ -299,7 +321,22 @@ fn candidate_window(target: isize, client: u32, revision: Rc<Cell<usize>>) -> io
 
 #[test]
 fn embedded_editor_rejects_installed_engine_control_requests() {
-    let server = Server::local(crate::shared_model(), None, |_| {}).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let server = Server::local(crate::shared_model(), None, Some(root.path()), |_| {}).unwrap();
+    for action in [
+        xhim_ipc::SettingAction::Read,
+        xhim_ipc::SettingAction::Correct(false),
+    ] {
+        assert!(
+            server
+                .endpoint()
+                .connect()
+                .unwrap()
+                .settings(action)
+                .is_err()
+        );
+    }
+    assert!(!root.path().join("settings.json").exists());
     for request in [Request::Shutdown, Request::Status] {
         let mut control = server.endpoint().connect().unwrap();
         control.send(&request).unwrap();

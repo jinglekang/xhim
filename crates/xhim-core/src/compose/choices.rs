@@ -129,6 +129,13 @@ impl Engine {
                             gap = MATCHING_PREFIX_GAP + (gap - MATCHING_PREFIX_GAP) / support;
                         }
                     }
+                    // Leave room for common initials after a direct match.
+                    // A correction already below that range keeps its score.
+                    ChoiceKind::Correction
+                        if first.kind == "exact" && self.has_direct_word(code, &first.text) =>
+                    {
+                        gap = gap.max(2. * OTHER_PREFIX_GAP);
+                    }
                     ChoiceKind::Phrase => gap += 6.,
                     _ => {}
                 }

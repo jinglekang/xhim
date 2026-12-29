@@ -263,6 +263,79 @@ fn setup_waits_for_a_blocked_final_frequency_write() {
 }
 
 #[test]
+fn saving_options_only_affects_the_next_composition() {
+    let install = install();
+    let _process = launch(&install.exe, &install.endpoint);
+    let file = install.exe.parent().unwrap().join("xhim/settings.json");
+    let finish = |mut pipe: Connection| {
+        pipe.send(&Request::Key(Key::Type('v'))).unwrap();
+        let Reply::Preview(view) = pipe.receive(None).unwrap() else {
+            panic!()
+        };
+        assert_eq!(view.keys, "nihv");
+        (view.page_size, view.choices.iter().any(|s| s == "你好"))
+    };
+
+    let active = type_keys(&install.endpoint, "nih");
+    fs::write(&file, r#"{"page_size":10,"correct":false}"#).unwrap();
+    assert_eq!(finish(active), (5, true));
+    assert_eq!(finish(type_keys(&install.endpoint, "nih")), (10, false));
+
+    fs::write(&file, r#"{"page_size":1,"correct":true}"#).unwrap();
+    assert_eq!(finish(type_keys(&install.endpoint, "nih")), (1, true));
+    let mut page = type_keys(&install.endpoint, "ui");
+    page.send(&Request::Key(Key::Page(true))).unwrap();
+    assert!(
+        matches!(page.receive::<Reply>(None).unwrap(), Reply::Preview(view) if view.highlighted == 1)
+    );
+    page.send(&Request::Key(Key::Pick(1))).unwrap();
+    assert!(page.receive::<Reply>(None).is_err());
+}
+
+#[test]
+fn menu_settings_use_a_separate_connection_and_persist_across_restarts() {
+    use xhim_ipc::{
+        SettingAction::{Correct, PageSize, Read},
+        Settings,
+    };
+    let install = install();
+    let endpoint = &install.endpoint;
+    let file = install.exe.parent().unwrap().join("xhim/settings.json");
+    let menu = |action| endpoint.connect().unwrap().settings(action);
+    let mut process = launch(&install.exe, endpoint);
+    assert_eq!(menu(Read).unwrap(), Settings::default());
+    assert!(!file.exists());
+    let mut active = type_keys(endpoint, "nuh");
+    assert_eq!(menu(Correct(false)).unwrap(), Settings::new(5, false));
+    for n in 1..=10 {
+        assert_eq!(menu(PageSize(n)).unwrap(), Settings::new(n, false));
+    }
+    active.send(&Request::Key(Key::Type('c'))).unwrap();
+    let Reply::Preview(old) = active.receive(None).unwrap() else {
+        panic!()
+    };
+    assert_eq!(old.page_size, 5);
+    assert_eq!(old.choices[0], "你好");
+    assert!(active.settings(Correct(true)).is_err());
+    for bad in [0, 11, usize::MAX] {
+        assert!(menu(PageSize(bad)).is_err());
+    }
+    assert_eq!(menu(Read).unwrap(), Settings::new(10, false));
+    assert_ne!(first(endpoint, "nuhc"), "你好");
+
+    endpoint.stop_installed().unwrap();
+    assert!(process.0.wait().unwrap().success());
+    let _engine = launch(&install.exe, endpoint);
+    assert_eq!(menu(Read).unwrap(), Settings::new(10, false));
+    assert_eq!(menu(Correct(true)).unwrap(), Settings::new(10, true));
+    assert_eq!(first(endpoint, "nuhc"), "你好");
+    fs::write(&file, "{").unwrap();
+    assert!(menu(Read).is_err());
+    assert!(menu(Correct(false)).is_err());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "{");
+}
+
+#[test]
 fn full_length_composition_preserves_the_host_candidate_list() {
     let install = install();
     let endpoint = &install.endpoint;

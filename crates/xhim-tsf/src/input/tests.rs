@@ -20,7 +20,7 @@ fn pass_through_and_number_row() {
                     ctrl: true,
                     ..plain()
                 },
-                Some(false)
+                Some(5)
             ),
             None
         );
@@ -31,7 +31,7 @@ fn pass_through_and_number_row() {
                     other: true,
                     ..plain()
                 },
-                Some(false)
+                Some(5)
             ),
             None
         );
@@ -48,18 +48,44 @@ fn pass_through_and_number_row() {
         None
     );
     assert_eq!(key(VK_A, shift(), None), Some(Key::Type('A')));
-    assert_eq!(key(VK_1, shift(), Some(false)), Some(Key::Type('!')));
+    assert_eq!(key(VK_1, shift(), Some(5)), Some(Key::Type('!')));
     for (vk, next) in [(VK_UP, false), (VK_DOWN, true)] {
-        assert_eq!(key(vk, plain(), Some(false)), Some(Key::Step(next)));
-        assert_eq!(key(vk, plain(), Some(true)), Some(Key::Step(next)));
-        assert_eq!(key(vk, shift(), Some(false)), None);
-        assert_eq!(translate(vk.0 as usize, plain(), false, Some(false)), None);
+        assert_eq!(key(vk, plain(), Some(5)), Some(Key::Step(next)));
+        assert_eq!(key(vk, plain(), Some(0)), Some(Key::Step(next)));
+        assert_eq!(key(vk, shift(), Some(5)), None);
+        assert_eq!(translate(vk.0 as usize, plain(), false, Some(5)), None);
     }
-    assert_eq!(key(VK_SPACE, plain(), Some(false)), Some(Key::Confirm));
-    assert_eq!(key(VK_1, plain(), Some(false)), Some(Key::Pick(0)));
-    assert_eq!(key(VK_5, plain(), Some(false)), Some(Key::Pick(4)));
-    assert_eq!(key(VK_NUMPAD1, plain(), Some(false)), Some(Key::Type('1')));
-    assert_eq!(key(VK_OEM_2, shift(), Some(false)), Some(Key::Type('?')));
+    assert_eq!(key(VK_SPACE, plain(), Some(5)), Some(Key::Confirm));
+    assert_eq!(key(VK_1, plain(), Some(5)), Some(Key::Pick(0)));
+    assert_eq!(key(VK_5, plain(), Some(5)), Some(Key::Pick(4)));
+    assert_eq!(key(VK_NUMPAD1, plain(), Some(5)), Some(Key::Type('1')));
+    assert_eq!(key(VK_OEM_2, shift(), Some(5)), Some(Key::Type('?')));
+}
+
+#[test]
+fn shortcuts_track_page_capacity_without_capturing_unassigned_number_keys() {
+    let key =
+        |vk: VIRTUAL_KEY, slots| translate(vk.0 as usize, Modifiers::default(), true, Some(slots));
+    for (i, digit) in "1234567890".chars().enumerate() {
+        let vk = VIRTUAL_KEY(digit as u16);
+        assert_eq!(key(vk, i), Some(Key::Type(digit)));
+        assert_eq!(key(vk, i + 1), Some(Key::Pick(i)));
+        assert_eq!(key(vk, 0), Some(Key::Type(digit)));
+        let numpad = VIRTUAL_KEY(VK_NUMPAD0.0 + (digit as u16 - b'0' as u16));
+        assert_eq!(key(numpad, 10), Some(Key::Type(digit)));
+    }
+    assert_eq!(
+        translate(
+            VK_0.0 as usize,
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+            true,
+            Some(10)
+        ),
+        Some(Key::Type(')'))
+    );
 }
 
 #[test]
@@ -85,7 +111,7 @@ fn punctuation_is_direct_in_chinese_and_passthrough_in_english() {
             )
         };
         assert_eq!(translate_symbol(true, None), Some(Key::Punctuation(ch)));
-        assert_eq!(translate_symbol(true, Some(false)), Some(Key::Type(ch)));
+        assert_eq!(translate_symbol(true, Some(5)), Some(Key::Type(ch)));
         assert_eq!(translate_symbol(false, None), None);
         assert_eq!(
             translate(

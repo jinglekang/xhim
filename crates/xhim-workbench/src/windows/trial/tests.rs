@@ -3,6 +3,7 @@ use windows::Win32::System::StationsAndDesktops::*;
 use windows::Win32::UI::Controls::EM_SETSEL;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::core::HSTRING;
+use xhim_engine::input::Settings;
 
 fn text(hwnd: HWND) -> String {
     let mut buffer = [0; 256];
@@ -17,7 +18,7 @@ fn spelling_positions(code: &str, first: &str, last: &str) -> (usize, usize) {
     let mut edit = Preedit::default();
     let mut session = Session::default();
     assert!(edit.replace(0..0, code));
-    let result = session.compose_edit(engine, &edit, "", false);
+    let result = session.compose_edit(engine, &edit, "", Settings::default().correct());
     let (i, prefix) = engine
         .choices(&edit, &result)
         .into_iter()
@@ -28,7 +29,7 @@ fn spelling_positions(code: &str, first: &str, last: &str) -> (usize, usize) {
         })
         .expect("missing prefix");
     assert!(edit.lock_prefix(&result, &prefix));
-    let rest = session.compose_edit(engine, &edit, "", false);
+    let rest = session.compose_edit(engine, &edit, "", Settings::default().correct());
     let j = engine
         .choices(&edit, &rest)
         .iter()
@@ -44,6 +45,7 @@ fn exercise(frame: HWND) -> Result<()> {
     let server = Server::local(
         crate::tests::ENGINE.clone(),
         Some(personal.clone()),
+        Some(dir.path()),
         move |saved| {
             tx.send(saved).unwrap();
         },
@@ -185,10 +187,11 @@ fn exercise(frame: HWND) -> Result<()> {
     tap(VK_ESCAPE)?;
     assert_eq!(text(edit), "");
     let page_to = |index: usize| -> Result<VIRTUAL_KEY> {
-        for _ in 0..index / 5 {
+        let size = Settings::default().page_size();
+        for _ in 0..index / size {
             tap(VK_NEXT)?;
         }
-        Ok(VIRTUAL_KEY(VK_1.0 + (index % 5) as u16))
+        Ok(VIRTUAL_KEY(VK_0.0 + ((index % size + 1) % 10) as u16))
     };
     let (first, last) = spelling_positions("xkhe", "行", "鹤");
     type_keys("xkhe")?;

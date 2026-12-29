@@ -1,9 +1,8 @@
 use super::*;
 
 impl Workbench {
-    pub(super) fn editor(&mut self, ui: &mut Ui<'_>, compact: bool) {
-        let open = ui.is_dialog_open("keys") || ui.is_dialog_open("word");
-        if !open && ui.take_key(Key::F5) {
+    pub(super) fn editor(&mut self, ui: &mut Ui<'_>, compact: bool, menu_open: bool) {
+        if !menu_open && ui.take_key(Key::F5) {
             self.refresh(true);
         }
         let mut force = false;
@@ -13,12 +12,22 @@ impl Workbench {
             .items_center()
             .gap(12)
             .children(|ui| {
-                ui.text("按键输入").text_size(16).font_semibold();
-                ui.text(format!("{} / 4096", self.keys.chars().count()))
-                    .text_sm()
-                    .tabular_nums(true)
-                    .muted();
+                ui.text("按键输入")
+                    .text_size(16)
+                    .font_semibold()
+                    .tooltip(format!(
+                        "已输入 {} / 4096 个字符",
+                        self.keys.chars().count()
+                    ));
                 ui.spacer();
+                if ui
+                    .checkbox(&mut self.literal_digits, "数字直输")
+                    .tooltip("按 1–5 直接输入数字，改用鼠标选词")
+                    .changed()
+                {
+                    self.focus_code = true;
+                    ui.request_repaint();
+                }
                 if ui
                     .checkbox(&mut self.correct, "邻键纠错")
                     .tooltip("允许整词出现一次相邻键误触")
@@ -30,19 +39,34 @@ impl Workbench {
                     .checkbox(&mut self.use_personal, "个人偏好")
                     .tooltip("使用本机自定义词和词频。分析中的改选仅本次有效")
                     .changed();
+                if force && self.use_personal {
+                    self.reload_words();
+                }
                 self.focus_code |= force;
+                if icon(
+                    ui,
+                    Icon::RotateCcw,
+                    "重置测试",
+                    !self.keys.is_empty()
+                        || !self.draft.is_empty()
+                        || self.literal_digits
+                        || self.use_personal
+                        || self.correct,
+                ) {
+                    self.literal_digits = false;
+                    self.load_probe(Probe::default(), String::new());
+                    ui.request_repaint();
+                }
             });
         let mut choose = None;
         let mut raw = false;
         let mut page_change = 0;
-        let mut send = false;
-        let shortcuts = self.code_focused && !open && ui.input().preedit.is_empty();
+        let shortcuts = self.code_focused && !menu_open && ui.input().preedit.is_empty();
         let toggle_lock = shortcuts && ui.take_key(Key::F2);
         let unlock = toggle_lock && ui.input().shift;
         let lock = toggle_lock && !unlock;
-        if !open && ui.input().command && ui.take_key(Key::Enter) {
-            send = true;
-        }
+        #[cfg(windows)]
+        let send = !menu_open && ui.input().command && ui.take_key(Key::Enter);
         if shortcuts {
             if !ui.input().shift && ui.take_key(Key::Enter) {
                 raw = true;
@@ -77,7 +101,7 @@ impl Workbench {
         let input = ui
             .textarea(&mut self.keys)
             .w_fill()
-            .h(if compact { 66 } else { 86 })
+            .h(if compact { 64 } else { 84 })
             .mono()
             .large()
             .max_length(4096)
@@ -136,10 +160,36 @@ impl Workbench {
         if let Some(i) = choose {
             self.pick(self.page * PAGE + i);
         }
+        self.preview(ui, compact, lock, unlock);
+        if self.keys.is_empty() {
+            ui.row()
+                .w_fill()
+                .h(24)
+                .items_center()
+                .gap(8)
+                .children(|ui| {
+                    ui.icon(Icon::Bookmark).size(14).text_color(MUTED);
+                    ui.text("右键候选可填入预期结果").text_sm().muted();
+                });
+        } else {
+            self.record_case(ui, compact);
+        }
+        ui.row().w_fill().h(1).bg(LINE).children(|_| {});
+        self.draft_editor(ui);
+        #[cfg(windows)]
+        if send {
+            self.send(ui);
+        }
+    }
+
+    fn preview(&mut self, ui: &mut Ui<'_>, compact: bool, lock: bool, unlock: bool) {
         let preview = self.result.text(self.page * PAGE);
         let locks = self.edit.locked().len();
         ui.row().w_fill().items_center().gap(8).children(|ui| {
             ui.text("整段预览").text_size(16).font_semibold();
+            if self.keys.is_empty() {
+                return;
+            }
             if locks > 0 {
                 let words = self
                     .edit
@@ -184,7 +234,8 @@ impl Workbench {
                 .button("确认到编辑区")
                 .icon(Icon::ReturnKey)
                 .small()
-                .primary()
+                .when(self.recording, |b| b.outline())
+                .when(!self.recording, |b| b.primary())
                 .disabled(preview.is_empty())
                 .tooltip("将整段预览写入编辑区")
                 .clicked()
@@ -195,14 +246,11 @@ impl Workbench {
         });
         ui.column()
             .w_fill()
-            .h(if compact { 67 } else { 90 })
+            .h(if compact { 64 } else { 86 })
             .gap(7)
             .children(|ui| {
                 if preview.is_empty() {
-                    ui.text("候选结果会随输入实时更新").muted().text_size(16);
-                    ui.text("移动光标改分句，选中按键改词，末尾空格确认整段。")
-                        .muted()
-                        .text_sm();
+                    ui.text("输入后在这里查看整段文字和按键切分").muted();
                 } else {
                     ui.scroll()
                         .w_fill()
@@ -221,75 +269,120 @@ impl Workbench {
                     });
                 }
             });
-        ui.row().w_fill().h(1).bg(LINE).children(|_| {});
-        ui.row()
-            .w_fill()
-            .items_center()
-            .h(22)
-            .gap(12)
-            .children(|ui| {
-                ui.text("预期结果").font_semibold();
-                ui.spacer();
-                if !self.expected.is_empty() && self.last.is_some() {
-                    let rank = self.result.rank(&self.expected);
-                    let label = if locks > 0 {
-                        format!("锁定后 · {}", rank_label(rank))
-                    } else if self.local_pick() {
-                        format!("局部 · {}", rank_label(rank))
-                    } else {
-                        rank_label(rank)
-                    };
-                    ui.text(label)
-                        .font_semibold()
-                        .text_color(if rank.is_some_and(|r| r <= 5) {
-                            GREEN
-                        } else {
-                            RED
-                        });
-                } else {
-                    ui.text("区分大小写和标点").text_sm().muted();
-                }
-            });
-        ui.row().w_fill().gap(10).items_center().children(|ui| {
-            if ui
-                .textarea(&mut self.expected)
-                .h(if compact { 48 } else { 56 })
-                .w_fill()
-                .max_length(32767)
-                .aria_label("整段预期结果")
-                .placeholder("填入正确的整段文字，或右键选择候选")
-                .changed()
-            {
+    }
+
+    fn record_case(&mut self, ui: &mut Ui<'_>, compact: bool) {
+        let locks = self.edit.locked().len();
+        let mut focus_expected = false;
+        ui.row().w_fill().items_center().gap(10).children(|ui| {
+            let toggle = if self.recording {
+                ui.text("预期结果").text_size(16).font_semibold();
+                icon(ui, Icon::ChevronUp, "收起预期结果", true)
+            } else {
+                button(ui, Icon::Bookmark, "记录错例")
+            };
+            if toggle {
+                self.recording = !self.recording;
+                focus_expected = self.recording;
+                self.focus_code = !self.recording;
                 ui.request_repaint();
             }
-            let enabled = !self.keys.is_empty()
-                && !self.expected.is_empty()
-                && !self.use_personal
-                && self.batch.is_none();
-            if ui
-                .button("保存错例")
-                .icon(Icon::Bookmark)
-                .outline()
-                .disabled(!enabled)
-                .tooltip(if self.use_personal {
-                    "请先关闭个人偏好"
+            if !self.expected.is_empty() && self.last.is_some() {
+                let rank = self.result.rank(&self.expected);
+                let label = if locks > 0 {
+                    format!("锁定后 · {}", rank_label(rank))
+                } else if self.local_pick() {
+                    format!("局部 · {}", rank_label(rank))
                 } else {
-                    "保存原始按键的独立结果，复测不含局部改选及锁定"
-                })
-                .clicked()
-            {
-                note(ui, self.save_case(), "已保存到错例库");
+                    rank_label(rank)
+                };
+                ui.text(label)
+                    .tooltip(&self.expected)
+                    .font_semibold()
+                    .text_color(if rank.is_some_and(|r| r <= 5) {
+                        GREEN
+                    } else {
+                        RED
+                    });
+            } else if self.use_personal && self.recording {
+                ui.text("关闭个人偏好后可保存").text_sm().muted();
+            }
+            ui.spacer();
+            if self.recording {
+                self.save_action(ui);
             }
         });
-        ui.row().w_fill().items_center().gap(6).children(|ui| {
-            ui.text("编辑区").font_semibold();
+        if !self.recording {
+            return;
+        }
+        let field = ui
+            .textarea(&mut self.expected)
+            .h(if compact { 48 } else { 56 })
+            .w_fill()
+            .max_length(32767)
+            .aria_label("整段预期结果")
+            .placeholder("填入正确的整段文字，或右键选择候选")
+            .response();
+        if focus_expected {
+            ui.focus(&field);
+        }
+        if field.changed() {
+            ui.request_repaint();
+        }
+    }
+
+    fn save_action(&mut self, ui: &mut Ui<'_>) {
+        if self
+            .last
+            .as_ref()
+            .is_some_and(|q| self.store.contains(q, &self.expected))
+        {
+            ui.icon(Icon::Check).size(14).text_color(GREEN);
+            ui.text("已保存").text_sm().muted();
+            return;
+        }
+        if ui
+            .button("保存错例")
+            .small()
+            .icon(Icon::Bookmark)
+            .primary()
+            .disabled(self.expected.is_empty() || self.use_personal || self.batch.is_some())
+            .tooltip(if self.use_personal {
+                "请先关闭个人偏好"
+            } else {
+                "保存原始按键的独立结果，复测不含局部改选及锁定"
+            })
+            .clicked()
+        {
+            note(ui, self.save_case(), "已保存到错例库");
+        }
+    }
+
+    fn draft_editor(&mut self, ui: &mut Ui<'_>) {
+        ui.row().w_fill().items_center().gap(8).children(|ui| {
+            ui.text("编辑区").font_semibold().text_size(16);
             ui.text("光标前的文字作为上文").muted().text_sm();
             ui.spacer();
-            if icon(ui, Icon::Copy, "复制编辑区", !self.draft.is_empty()) {
+            #[cfg(windows)]
+            if self.target.is_some()
+                && ui
+                    .button("回填原窗口")
+                    .icon(Icon::Send)
+                    .small()
+                    .outline()
+                    .tooltip("将编辑区和整段预览回填到原窗口  Ctrl + Enter")
+                    .clicked()
+            {
+                self.send(ui);
+            }
+            if self.draft.is_empty() {
+                return;
+            }
+            if icon(ui, Icon::Copy, "复制编辑区", true) {
                 ui.copy_text(&self.draft);
                 ui.toast("已复制编辑区").success();
             }
-            if icon(ui, Icon::Trash, "清空编辑区", !self.draft.is_empty()) {
+            if icon(ui, Icon::Trash, "清空编辑区", true) {
                 self.clear_draft();
                 self.focus_code = true;
                 ui.request_repaint();
@@ -301,7 +394,7 @@ impl Workbench {
             .h_fill()
             .max_length(32767)
             .aria_label("编辑区")
-            .placeholder("可直接编辑，或在这里输入上文")
+            .placeholder("可在这里输入上文，或按空格写入预览")
             .response();
         if std::mem::take(&mut self.move_draft) {
             ui.select_text(&draft, self.selection.clone());
@@ -317,34 +410,5 @@ impl Workbench {
         if draft.changed() || draft.focused() {
             self.refresh(false);
         }
-        ui.row().w_fill().gap(8).items_center().children(|ui| {
-            if button(ui, Icon::RotateCcw, "重置测试") {
-                self.load_probe(Probe::default(), String::new());
-                ui.request_repaint();
-            }
-            if ui
-                .checkbox(&mut self.literal_digits, "数字直输")
-                .tooltip("按 1–5 直接输入数字，改用鼠标选词")
-                .changed()
-            {
-                self.focus_code = true;
-                ui.request_repaint();
-            }
-            ui.spacer();
-            #[cfg(windows)]
-            {
-                send |= ui
-                    .button("回填原窗口")
-                    .icon(Icon::Send)
-                    .small()
-                    .outline()
-                    .disabled(self.target.is_none())
-                    .tooltip("在目标窗口按 Ctrl + Alt + 空格唤出，Ctrl + Enter 回填")
-                    .clicked();
-                if send {
-                    self.send(ui);
-                }
-            }
-        });
     }
 }

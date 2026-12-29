@@ -1,40 +1,11 @@
 mod candidates;
 mod editor;
 mod library;
-mod words;
 use super::*;
-use cpui::{Bitmap, Color, CursorIcon, IconName as Icon, Key, Sizing, Theme};
-pub(super) use words::WordManager;
-
-const RED: Color = Color::hex(0xab372d);
+use crate::palette::*;
+use cpui::{Color, CursorIcon, IconName as Icon, Key, Sizing};
 const PALE: Color = Color::hex(0xfbece8);
-const SOFT: Color = Color::hex(0xf7f8fa);
-const LINE: Color = Color::hex(0xe1e4e8);
-const MUTED: Color = Color::hex(0x596575);
-const INK: Color = Color::hex(0x1b2636);
-const GREEN: Color = Color::hex(0x137453);
 
-pub fn theme() -> Theme {
-    Theme {
-        foreground: INK,
-        muted_foreground: MUTED,
-        muted: Color::hex(0xeff1f4),
-        border: LINE,
-        border_strong: Color::hex(0xc5cbd4),
-        success: GREEN,
-        ring: RED.alpha(0.27),
-        ..Theme::light().with_accent(RED).with_radius(6)
-    }
-}
-fn brand(ui: &mut Ui<'_>) {
-    static CRANE: std::sync::LazyLock<Bitmap> = std::sync::LazyLock::new(|| {
-        Bitmap::from_png(include_bytes!(concat!(env!("OUT_DIR"), "/xhim.png")))
-            .expect("decode XHIM icon")
-    });
-    ui.image(&CRANE).size(32, 32);
-    ui.text("行鹤").text_size(21).font_bold();
-    ui.text("测试台").text_size(14).font_semibold().muted();
-}
 fn button(ui: &mut Ui<'_>, icon: Icon, label: &str) -> bool {
     ui.button(label).icon(icon).ghost().small().clicked()
 }
@@ -101,51 +72,47 @@ impl Workbench {
                 self.notice = "已上屏，未能保存新词。请检查本机词库".into();
             }
         }
-        let compact = ui.window_size().1 < 658.;
-        let narrow = ui.window_size().0 < 940.;
+        let (width, height) = ui.window_size();
+        if let Some(screen) = ui.window_monitor() {
+            let area = screen.work_area;
+            if width > area.w + 0.5 || height > area.h + 0.5 {
+                ui.set_window_size(width.min(area.w), height.min(area.h));
+            }
+        }
+        let compact = height < 658.;
         if !self.notice.is_empty() {
             ui.toast(std::mem::take(&mut self.notice)).warning();
         }
-        ui.column().fill().children(|ui| {
-            ui.row()
-                .w_fill()
-                .h(if compact { 54 } else { 66 })
-                .px(22)
-                .items_center()
-                .gap(9)
-                .children(|ui| {
-                    brand(ui);
-                    if !narrow {
-                        ui.column().w(20).children(|_| {});
-                    }
-                    if ui.segmented(&mut self.tab).children(|tabs| {
-                        tabs.item(Tab::Analysis, "候选分析").icon(Icon::Search);
-                        #[cfg(windows)]
-                        tabs.item(Tab::Typing, "输入体验").icon(Icon::Keyboard);
-                        tabs.item(Tab::Words, "自定义词")
-                            .icon(Icon::KeyValue)
-                            .badge(self.store.words.entries.len());
-                        tabs.item(Tab::Cases, "错例库")
-                            .icon(Icon::Bookmark)
-                            .badge(self.store.cases.len());
-                    }) {
-                        if matches!(self.tab, Tab::Words | Tab::Analysis) {
-                            self.reload_words();
-                        }
-                        self.focus_code = self.tab == Tab::Analysis;
-                        ui.request_repaint();
-                    }
-                    ui.spacer();
-                    if self.tab == Tab::Analysis && button(ui, Icon::Plus, "添加词条") {
-                        self.quick_add_word(ui);
-                    }
-                    if button(ui, Icon::Keyboard, "快捷键") {
-                        ui.open_dialog("keys");
-                    }
-                });
-            ui.row().w_fill().h(1).bg(LINE).children(|_| {});
+        #[cfg(windows)]
+        let mut menu_open = false;
+        #[cfg(not(windows))]
+        let menu_open = false;
+        window::title_bar(ui, TITLE, |ui| {
+            ui.spacer();
+            if ui.segmented(&mut self.tab).children(|tabs| {
+                tabs.item(Tab::Analysis, "候选分析").icon(Icon::Search);
+                #[cfg(windows)]
+                tabs.item(Tab::Typing, "输入体验").icon(Icon::Keyboard);
+                tabs.item(Tab::Cases, "错例库")
+                    .icon(Icon::Bookmark)
+                    .badge(self.store.cases.len());
+            }) {
+                if self.tab == Tab::Analysis && self.use_personal {
+                    self.reload_words();
+                }
+                self.focus_code = self.tab == Tab::Analysis;
+                ui.request_repaint();
+            }
+            ui.spacer();
             #[cfg(windows)]
-            if self.tab != Tab::Typing || ui.is_dialog_open("keys") {
+            {
+                menu_open = xhim_settings::menu(ui);
+                ui.column().w(1).h(16).bg(LINE).children(|_| {});
+            }
+        });
+        ui.column().fill().children(|ui| {
+            #[cfg(windows)]
+            if self.tab != Tab::Typing || menu_open {
                 self.trial.hide();
             }
             if self.tab == Tab::Analysis {
@@ -156,7 +123,7 @@ impl Workbench {
                         .px(24)
                         .py(if compact { 12 } else { 20 })
                         .gap(if compact { 9 } else { 14 })
-                        .children(|ui| self.editor(ui, compact));
+                        .children(|ui| self.editor(ui, compact, menu_open));
                     ui.column().w(1).h_fill().bg(LINE).children(|_| {});
                     ui.column()
                         .fill()
@@ -173,11 +140,9 @@ impl Workbench {
                 });
             } else if self.tab == Tab::Cases {
                 self.library(ui);
-            } else if self.tab == Tab::Words {
-                self.word_list(ui);
             } else {
                 #[cfg(windows)]
-                self.try_input(ui);
+                self.try_input(ui, menu_open);
             }
             ui.row().w_fill().h(1).bg(LINE).children(|_| {});
             ui.row()
@@ -233,7 +198,7 @@ impl Workbench {
     }
 
     #[cfg(windows)]
-    fn try_input(&mut self, ui: &mut Ui<'_>) {
+    fn try_input(&mut self, ui: &mut Ui<'_>, menu_open: bool) {
         ui.column().fill().p(22).gap(14).bg(SOFT).children(|ui| {
             ui.row().w_fill().items_center().gap(14).children(|ui| {
                 let chinese = self.trial.chinese();
@@ -263,13 +228,12 @@ impl Workbench {
                             if ui.button("重试").clicked() {
                                 self.trial = Default::default();
                             }
-                        } else if !ui.is_dialog_open("keys") {
+                        } else if !menu_open {
                             let rect = ui
                                 .canvas(Sizing::Grow(1.), Sizing::Grow(1.))
                                 .paint(|_| {})
                                 .rect();
-                            self.trial
-                                .place(ui, rect, &self.engine, &self.store.personal);
+                            self.trial.place(ui, rect, &self.engine, &self.store);
                         }
                     });
             });
@@ -277,7 +241,7 @@ impl Workbench {
                 for (key, action) in [
                     ("↑ ↓", "切换候选"),
                     ("空格", "确认"),
-                    ("1–5", "选词"),
+                    ("数字键", "选词"),
                     ("Enter", "原样输入"),
                     ("Esc", "取消组合"),
                     ("F3", "数字直输"),
@@ -292,44 +256,6 @@ impl Workbench {
     }
 
     fn dialogs(&mut self, ui: &mut Ui<'_>) {
-        ui.dialog("keys").title("键盘操作").children(|ui| {
-            ui.column().w(390).gap(14).children(|ui| {
-                let keys = if self.tab == Tab::Typing {
-                    &[
-                        ("Shift / Ctrl + 空格", "切换中英"),
-                        ("↑ / ↓", "逐项切换候选"),
-                        ("空格 / 1–5", "确认高亮项 / 按编号选词"),
-                        ("- / = 或 PageUp / PageDown", "切换候选页"),
-                        ("Enter", "原样输入按键"),
-                        ("Esc", "取消组合"),
-                        ("F3", "切换数字直输"),
-                    ][..]
-                } else {
-                    &[
-                        ("空格 / 1–5", "末尾确认整段，改选时锁定"),
-                        ("F2 / Shift + F2", "锁定当前项 / 全部解锁"),
-                        ("- / = 或 PageUp / PageDown", "切换候选页"),
-                        ("Enter", "按原文写入编辑区"),
-                        ("Shift + 空格 / Enter", "输入空格 / 换行"),
-                        ("Esc", "清码，再按最小化"),
-                        ("F5", "清除分句缓存并重算"),
-                        ("Ctrl + Alt + 空格", "从目标窗口唤出测试台"),
-                        ("Ctrl + Enter", "确认并回填目标窗口"),
-                    ][..]
-                };
-                for &(key, label) in keys {
-                    ui.row().w_fill().items_center().children(|ui| {
-                        ui.text(key).font_medium();
-                        ui.spacer();
-                        ui.text(label).muted();
-                    });
-                }
-                if ui.button("关闭").w_fill().outline().clicked() {
-                    ui.close_dialog("keys");
-                }
-            });
-        });
-        self.word_dialogs(ui);
         if ui
             .alert_dialog("delete", "删除这条错例？")
             .description("仅移除本机错例，不影响词库和模型。")
@@ -339,8 +265,7 @@ impl Workbench {
             .confirmed()
             && let Some(index) = self.pending_case.take()
         {
-            note(ui, self.store.remove(index), "错例已移除");
-            self.results.clear();
+            note(ui, self.remove_case(index), "错例已移除");
         }
         if ui
             .alert_dialog("replace", "载入保存的测试？")

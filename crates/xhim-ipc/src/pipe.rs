@@ -380,6 +380,17 @@ impl Connection {
         })
     }
 
+    /// Send a single menu request on a fresh control connection.
+    pub fn settings(&mut self, action: crate::SettingAction) -> Result<crate::Settings> {
+        self.send(&crate::Request::Settings(action))?;
+        let result: std::result::Result<crate::Settings, ()> = self.receive(None)?;
+        let settings = result.map_err(|_| Error::other("行鹤设置不可用"))?;
+        if !(1..=crate::MAX_PAGE_SIZE).contains(&settings.page_size()) {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        Ok(settings)
+    }
+
     pub fn client_pid(&self) -> Result<u32> {
         let mut pid = 0;
         check(unsafe { GetNamedPipeClientProcessId(self.handle.as_raw_handle(), &mut pid) })?;

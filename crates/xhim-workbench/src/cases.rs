@@ -1,11 +1,16 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
 };
+use xhim_core::words::Personal;
 use xhim_core::{Composition, Engine, Session};
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Probe {
@@ -28,14 +33,30 @@ impl Outcome {
             rank: composition.rank(expected),
         }
     }
+
+    fn outranks(&self, other: Option<usize>) -> bool {
+        self.rank
+            .is_some_and(|rank| other.is_none_or(|previous| rank < previous))
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Case {
     pub input: Probe,
     pub expected: String,
-    pub original: Outcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub best: Option<Outcome>,
 }
 impl Case {
+    pub fn best_rank(&self) -> Option<usize> {
+        self.best.as_ref().and_then(|o| o.rank)
+    }
+
+    pub fn regressed(&self, current: &Outcome) -> bool {
+        self.best
+            .as_ref()
+            .is_some_and(|best| best.outranks(current.rank))
+    }
+
     pub fn run(&self, engine: &Engine) -> Outcome {
         let q = &self.input;
         let result = Session::default().compose(engine, &q.keys, &q.context, q.correct);
@@ -73,8 +94,7 @@ fn write_local(path: &Path, data: &[u8]) -> Result<()> {
 pub struct Store {
     pub root: PathBuf,
     pub cases: Vec<Case>,
-    pub personal: std::sync::Arc<xhim_core::words::Personal>,
-    pub words: xhim_core::words::Dictionary,
+    pub personal: Arc<Personal>,
 }
 impl Store {
     pub fn load(root: PathBuf) -> Result<Self> {
@@ -84,15 +104,17 @@ impl Store {
         } else {
             vec![]
         };
-        let personal =
-            xhim_core::words::Personal::open(&root).context("无法打开个人词库 user.db")?;
-        let words = personal.words();
+        let personal = Personal::open(&root).context("无法打开个人词库 user.db")?;
         Ok(Self {
             root,
             cases,
             personal,
-            words,
         })
+    }
+    pub fn contains(&self, input: &Probe, expected: &str) -> bool {
+        self.cases
+            .iter()
+            .any(|c| &c.input == input && c.expected == expected)
     }
     pub fn save(&mut self, case: Case) -> Result<()> {
         ensure!(
@@ -100,11 +122,8 @@ impl Store {
             "请先输入按键和预期结果"
         );
         ensure!(
-            !self
-                .cases
-                .iter()
-                .any(|c| c.input == case.input && c.expected == case.expected),
-            "这条错例已保存，原始名次已保留"
+            !self.contains(&case.input, &case.expected),
+            "这条错例已保存"
         );
         let mut next = self.cases.clone();
         next.insert(0, case);
@@ -115,6 +134,25 @@ impl Store {
         next.remove(i);
         self.replace(next)
     }
+
+    pub fn record_results(&mut self, results: &[Outcome]) -> Result<()> {
+        ensure!(
+            results.len() == self.cases.len(),
+            "复测结果与错例数量不符，未更新历史最佳"
+        );
+        let mut next = None;
+        for (i, (case, result)) in self.cases.iter().zip(results).enumerate() {
+            if result.outranks(case.best_rank()) {
+                let cases = next.get_or_insert_with(|| self.cases.clone());
+                cases[i].best = Some(result.clone());
+            }
+        }
+        if let Some(cases) = next {
+            self.replace(cases)?;
+        }
+        Ok(())
+    }
+
     fn replace(&mut self, next: Vec<Case>) -> Result<()> {
         write_local(
             &self.root.join("cases.json"),
@@ -122,36 +160,5 @@ impl Store {
         )?;
         self.cases = next;
         Ok(())
-    }
-    pub fn find_words(&self, query: &str) -> Vec<(&str, &str)> {
-        let query = query.trim().to_ascii_lowercase();
-        self.words
-            .entries
-            .iter()
-            .filter(|(key, text)| {
-                query.is_empty()
-                    || key.contains(&query)
-                    || text.to_ascii_lowercase().contains(&query)
-            })
-            .map(|(key, text)| (key.as_str(), text.as_str()))
-            .collect()
-    }
-    pub fn save_word(&mut self, original: Option<&str>, code: &str, text: &str) -> Result<()> {
-        self.personal.save(&self.words, original, code, text)?;
-        self.words = self.personal.words();
-        Ok(())
-    }
-    pub fn remove_word(&mut self, key: &str) -> Result<()> {
-        self.personal.remove(&self.words, key)?;
-        self.words = self.personal.words();
-        Ok(())
-    }
-    pub fn reload_words(&mut self) -> Result<bool> {
-        let words = self.personal.refresh()?;
-        if self.words == words {
-            return Ok(false);
-        }
-        self.words = words;
-        Ok(true)
     }
 }

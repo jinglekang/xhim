@@ -5,6 +5,8 @@ mod popup;
 #[cfg(windows)]
 mod server;
 #[cfg(windows)]
+pub mod settings;
+#[cfg(windows)]
 pub use server::Server;
 
 #[cfg(test)]

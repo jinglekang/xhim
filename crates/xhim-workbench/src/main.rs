@@ -5,10 +5,11 @@ mod tests;
 mod view;
 #[cfg(windows)]
 mod windows;
+use xhim_settings::{palette, window};
 
 use anyhow::{Context as _, Result, ensure};
 use cases::{Case, Outcome, Probe, Store};
-use cpui::{App, AppControl, Locale, Options, Ui, Window};
+use cpui::{App, AppControl, Ui, Window};
 use std::{
     ops::Range,
     path::PathBuf,
@@ -20,6 +21,7 @@ use std::{
 };
 use xhim_core::{Composition, Engine, Preedit, Session};
 
+const TITLE: &str = "行鹤测试台";
 const PAGE: usize = 5;
 
 fn model_dir() -> Result<PathBuf> {
@@ -37,7 +39,6 @@ fn model_dir() -> Result<PathBuf> {
 enum Tab {
     Analysis,
     Typing,
-    Words,
     Cases,
 }
 
@@ -54,6 +55,7 @@ struct Workbench {
     draft: String,
     selection: Range<usize>,
     expected: String,
+    recording: bool,
     last: Option<Probe>,
     result: Composition,
     elapsed: Duration,
@@ -64,10 +66,12 @@ struct Workbench {
     move_draft: bool,
     tab: Tab,
     results: Vec<Outcome>,
+    only_regressions: bool,
     batch: Option<Receiver<Vec<Outcome>>>,
     pending_case: Option<usize>,
-    last_word: (String, String),
-    words: view::WordManager,
+    focused: bool,
+    #[cfg(windows)]
+    settings: xhim_settings::SettingsWindows,
     notice: String,
     #[cfg(windows)]
     hotkey: Option<Receiver<Option<windows::Target>>>,
@@ -94,6 +98,7 @@ impl Workbench {
             draft: String::new(),
             selection: 0..0,
             expected: String::new(),
+            recording: false,
             last: None,
             result: Composition::default(),
             elapsed: Duration::ZERO,
@@ -104,10 +109,12 @@ impl Workbench {
             move_draft: false,
             tab: Tab::Analysis,
             results: vec![],
+            only_regressions: false,
             batch: None,
             pending_case: None,
-            last_word: Default::default(),
-            words: Default::default(),
+            focused: true,
+            #[cfg(windows)]
+            settings: Default::default(),
             notice: String::new(),
             #[cfg(windows)]
             hotkey: None,
@@ -131,6 +138,8 @@ impl Workbench {
             self.update_selection(self.keys.len()..self.keys.len());
         }
         if self.keys.is_empty() {
+            self.expected.clear();
+            self.recording = false;
             self.result = Composition::default();
             self.last = None;
             self.page = 0;
@@ -185,10 +194,6 @@ impl Workbench {
         if !self.edit.lock(&self.result, index) {
             return;
         }
-        self.last_word = (
-            self.result.code.clone(),
-            self.result.items[index].text.clone(),
-        );
         self.resume_typing();
     }
     fn resume_typing(&mut self) {
@@ -200,11 +205,9 @@ impl Workbench {
     }
     fn insert(&mut self, index: Option<usize>) {
         let text = if let Some(i) = index {
-            let Some(item) = self.result.items.get(i) else {
+            if i >= self.result.items.len() {
                 return;
-            };
-            self.last_word.0.clone_from(&self.result.code);
-            self.last_word.1.clone_from(&item.text);
+            }
             self.result.text(i)
         } else {
             self.keys.clone()
@@ -219,15 +222,17 @@ impl Workbench {
             self.notice = "编辑区已满，请先复制并移出部分文字".into();
             return;
         }
-        if self.use_personal && index.is_some_and(|n| n > 0) {
-            self.personal.remember(&self.last_word.0, &self.last_word.1);
+        if self.use_personal
+            && let Some(i) = index.filter(|&n| n > 0)
+        {
+            self.personal
+                .remember(&self.result.code, &self.result.items[i].text);
         }
         let end = self.selection.start + text.len();
         self.draft.replace_range(self.selection.clone(), &text);
         self.selection = end..end;
         self.move_draft = true;
         self.keys.clear();
-        self.expected.clear();
         self.focus_code = true;
         self.refresh(false);
     }
@@ -243,9 +248,9 @@ impl Workbench {
         self.draft = input.context;
         self.selection = self.draft.len()..self.draft.len();
         self.move_draft = true;
+        self.recording = !expected.is_empty();
         self.expected = expected;
         self.correct = input.correct;
-        self.last_word = Default::default();
         self.use_personal = false;
         self.focus_code = true;
         self.move_to_end = true;
@@ -257,7 +262,7 @@ impl Workbench {
         ensure!(self.batch.is_none(), "请等待复测完成");
         let input = self.last.clone().context("请先输入按键")?;
         // Saved cases replay raw input, independently of transient selections and locks.
-        let original = if self.local_pick() || self.edit.locked().len() > 0 {
+        let outcome = if self.local_pick() || self.edit.locked().len() > 0 {
             let plain = Session::default().compose(
                 &self.engine,
                 &input.keys,
@@ -271,9 +276,34 @@ impl Workbench {
         self.store.save(Case {
             input,
             expected: self.expected.clone(),
-            original,
+            best: outcome.rank.is_some().then_some(outcome),
         })?;
         self.results.clear();
+        Ok(())
+    }
+    fn finish_cases(&mut self, rows: Vec<Outcome>) {
+        self.batch = None;
+        if let Err(e) = self.store.record_results(&rows) {
+            self.notice = format!("历史最佳未保存，{e}");
+        }
+        if rows.len() == self.store.cases.len() {
+            self.results = rows;
+        }
+    }
+    fn regressions(&self) -> usize {
+        self.store
+            .cases
+            .iter()
+            .zip(&self.results)
+            .filter(|(case, result)| case.regressed(result))
+            .count()
+    }
+    fn remove_case(&mut self, index: usize) -> Result<()> {
+        ensure!(self.batch.is_none(), "请等待复测完成");
+        self.store.remove(index)?;
+        if !self.results.is_empty() {
+            self.results.remove(index);
+        }
         Ok(())
     }
     fn run_cases(&mut self, ui: &mut Ui<'_>) {
@@ -290,6 +320,18 @@ impl Workbench {
             let _ = tx.send(cases.iter().map(|c| c.run(&engine)).collect());
             wake.wake();
         });
+    }
+    fn reload_words(&mut self) {
+        match self.store.personal.refresh() {
+            Ok(words) => {
+                self.personal.set_pins(words.entries);
+                if self.use_personal {
+                    // Recompute once after the editor has restored its text selection.
+                    self.last = None;
+                }
+            }
+            Err(e) => self.notice = e.to_string(),
+        }
     }
     fn reload(&mut self) -> Result<()> {
         ensure!(self.batch.is_none(), "请等待复测完成");
@@ -344,18 +386,25 @@ impl App for Workbench {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         #[cfg(windows)]
         {
+            if ui.window() != Window::MAIN {
+                self.settings.draw(ui);
+                return;
+            }
             windows::icon::main_window(ui);
             self.finish_send(ui);
         }
         #[cfg(windows)]
         let raw = self.code_focused && self.tab == Tab::Analysis;
-        self.draw(ui);
+        if ui.window_focused() && !self.focused && self.tab == Tab::Analysis && self.use_personal {
+            self.reload_words();
+        }
+        self.focused = ui.window_focused();
+        window::frame(ui, |ui| self.draw(ui));
         #[cfg(windows)]
         {
-            let active =
-                self.code_focused && self.tab == Tab::Analysis && !ui.is_dialog_open("word");
+            let active = self.code_focused && self.tab == Tab::Analysis;
             if active || raw {
-                windows::raw_input(active);
+                windows::raw_input(ui, active);
             }
             if active != raw {
                 ui.request_repaint();
@@ -363,16 +412,13 @@ impl App for Workbench {
         }
     }
     fn update(&mut self, app: &mut AppControl<'_>) {
-        if app.windows().is_empty() {
+        if !app.windows().contains(&Window::MAIN) {
             app.quit();
             return;
         }
         if let Some(rx) = &self.batch {
             match rx.try_recv() {
-                Ok(rows) => {
-                    self.results = rows;
-                    self.batch = None;
-                }
+                Ok(rows) => self.finish_cases(rows),
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.batch = None;
                     self.notice = "复测中断，请重试".into();
@@ -382,6 +428,7 @@ impl App for Workbench {
         }
         #[cfg(windows)]
         {
+            self.settings.retain(app.windows());
             let rx = self
                 .hotkey
                 .get_or_insert_with(|| windows::listen(app.waker()));
@@ -405,12 +452,7 @@ impl App for Workbench {
 }
 
 fn main() -> Result<()> {
-    let options = Options::new("行鹤输入法")
-        .size(1040, 700)
-        .min_size(852, 590)
-        .centered()
-        .locale(Locale::zh_cn())
-        .theme(view::theme());
+    let options = window::options(TITLE, (1040, 634));
     let load = || -> Result<Workbench> {
         Ok(Workbench::new(
             Arc::new(Engine::load(model_dir()?)?),
@@ -425,17 +467,22 @@ fn main() -> Result<()> {
                 fn ui(&mut self, ui: &mut Ui<'_>) {
                     #[cfg(windows)]
                     windows::icon::main_window(ui);
-                    ui.column().fill().p(28).gap(16).children(|ui| {
-                        ui.heading("无法启动测试台");
-                        ui.text(&self.0).w_fill().selectable();
-                        if ui.button("关闭").clicked() {
-                            ui.close_window();
-                        }
+                    window::frame(ui, |ui| {
+                        window::title_bar(ui, TITLE, |ui| {
+                            ui.spacer();
+                        });
+                        ui.column().fill().p(28).gap(16).children(|ui| {
+                            ui.heading("无法启动测试台");
+                            ui.text(&self.0).w_fill().selectable();
+                            if ui.button("关闭").clicked() {
+                                ui.close_window();
+                            }
+                        });
                     });
                 }
             }
             cpui::run(
-                options.min_size(420, 200).size(550, 240),
+                window::options(TITLE, (550, 240)),
                 Failure(format!("{e:#}")),
             )?;
         }

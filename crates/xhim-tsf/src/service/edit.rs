@@ -15,7 +15,7 @@ use windows::{
     },
     core::{IUnknown, Interface, Ref, Result, implement},
 };
-use xhim_ipc::{ContextSource, Preview, Reply};
+use xhim_ipc::{Preview, Reply};
 
 type Work = Box<dyn FnOnce(u32) -> Result<()>>;
 
@@ -209,7 +209,7 @@ fn read_document(ctx: &ITfContext, client: u32) -> Result<Option<String>> {
     output.take().ok_or_else(|| E_FAIL.into())
 }
 
-pub(super) fn context(ctx: &ITfContext, client: u32) -> Result<(Option<String>, ContextSource)> {
+pub(super) fn context(ctx: &ITfContext, client: u32) -> Result<Option<String>> {
     let focus = unsafe { GetFocus() };
     if is_password_field(focus) {
         return Err(E_ACCESSDENIED.into());
@@ -230,19 +230,17 @@ pub(super) fn context(ctx: &ITfContext, client: u32) -> Result<(Option<String>, 
             text = read_document(&parent, client)?.or(text);
         }
     }
-    let mut source = ContextSource::Tsf;
     if text.is_none() && !focus.is_invalid() {
         // Calling the editor under a TSF edit lock can re-enter its text store.
         let view = unsafe { ctx.GetActiveView().and_then(|view| view.GetWnd()) };
         if view.is_ok_and(|owner| owner == focus) {
             text = document_feed::preceding(focus);
-            source = ContextSource::Imm;
         }
     }
     if unsafe { GetFocus() } != focus {
         return Err(E_FAIL.into());
     }
-    Ok((text, source))
+    Ok(text)
 }
 
 pub(super) fn punctuation(ctx: &ITfContext, ec: u32, text: &str) -> Result<()> {
@@ -420,6 +418,9 @@ impl Pending {
                 Reply::Cancel => range.SetText(ec, 0, &self.original)?,
                 Reply::Saved => return Err(E_UNEXPECTED.into()),
                 Reply::Preview(display) => {
+                    if !(1..=xhim_ipc::MAX_PAGE_SIZE).contains(&display.page_size) {
+                        return Err(E_UNEXPECTED.into());
+                    }
                     if self.preview.text != display.text {
                         range.SetText(ec, 0, &display.text.encode_utf16().collect::<Vec<_>>())?;
                     }

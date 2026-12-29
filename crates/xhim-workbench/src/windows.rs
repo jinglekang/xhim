@@ -11,12 +11,19 @@ use windows_sys::Win32::UI::Input::Ime::{IACE_DEFAULT, ImmAssociateContextEx};
 use windows_sys::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
 
 // Only the code box needs raw keys. Other text fields accept the system IME.
-pub fn raw_input(raw: bool) {
-    // SAFETY: GetActiveWindow only refers to the calling UI thread's active window.
-    unsafe {
-        let hwnd = GetActiveWindow();
-        if !hwnd.is_null() {
-            ImmAssociateContextEx(hwnd, null_mut(), if raw { 0 } else { IACE_DEFAULT });
+pub fn raw_input(ui: &cpui::Ui<'_>, raw: bool) {
+    use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    // A settings window can have focus while the workbench repaints.
+    if let Ok(handle) = ui.window_handle()
+        && let RawWindowHandle::Win32(main) = handle.as_raw()
+    {
+        unsafe {
+            ImmAssociateContextEx(
+                main.hwnd.get() as _,
+                null_mut(),
+                if raw { 0 } else { IACE_DEFAULT },
+            );
         }
     }
 }

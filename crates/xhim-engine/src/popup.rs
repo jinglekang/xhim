@@ -1,4 +1,4 @@
-use super::input::{Input, Key, PAGE};
+use super::input::{Input, Key};
 #[cfg(test)]
 mod tests;
 mod tooltip;
@@ -100,7 +100,8 @@ impl Panel {
                 ..Self::default()
             };
         }
-        let start = input.page() * PAGE;
+        let size = input.page_size();
+        let start = input.page() * size;
         let mut preview = String::new();
         if (!input.candidates.prefix.is_empty() || !input.candidates.suffix.is_empty())
             && let Some(index) = input.highlighted_whole()
@@ -112,12 +113,12 @@ impl Panel {
         }
         Self {
             digits: input.digits,
-            highlighted: input.highlighted % PAGE,
+            highlighted: input.highlighted % size,
             preview,
             full_preview: None,
             width: MIN_WIDTH,
             info: Vec::new(),
-            rows: (start..(start + PAGE).min(input.choices.len()))
+            rows: (start..(start + size).min(input.choices.len()))
                 .map(|i| Row {
                     text: input.choice_text(i).unwrap().into(),
                     full_text: None,
@@ -263,6 +264,18 @@ impl Panel {
         })
     }
 
+    fn outline(&self) -> HRGN {
+        let (right, bottom) = self.size();
+        rounded(
+            RECT {
+                right,
+                bottom,
+                ..Default::default()
+            },
+            self.px(RADIUS),
+        )
+    }
+
     fn paint(&self, dc: HDC, hovered: Option<usize>) {
         let px = |v| self.px(v);
         let rect = |x, y, w, h| RECT {
@@ -289,7 +302,13 @@ impl Panel {
             );
         };
         let height = self.height();
-        fill(rect(0, 0, self.width, height), RADIUS, 0xd8dde3);
+        // SetWindowRgn already clips the outer corners. Filling the same rounded
+        // region again can block the first paint past the keyboard IPC deadline.
+        unsafe {
+            let brush = CreateSolidBrush(color(0xd8dde3));
+            FillRect(dc, &rect(0, 0, self.width, height), brush);
+            let _ = DeleteObject(brush.into());
+        }
         fill(rect(1, 1, self.width - 2, height - 2), RADIUS - 1, 0xffffff);
         let small = self.font(SMALL);
         let normal = self.font(NORMAL);
@@ -350,7 +369,7 @@ impl Panel {
                 SelectObject(dc, small.into());
                 if !self.digits {
                     label(
-                        &(i + 1).to_string(),
+                        &((i + 1) % 10).to_string(),
                         rect(8, y, 26, ROW),
                         if selected { RED } else { MUTED },
                         DT_CENTER,
@@ -556,16 +575,8 @@ impl Popup {
 
     fn set_panel(&self, panel: Panel) -> Result<()> {
         self.view.tip.clear();
-        let (right, bottom) = panel.size();
-        if self.view.panel.borrow().size() != (right, bottom) {
-            let region = rounded(
-                RECT {
-                    right,
-                    bottom,
-                    ..Default::default()
-                },
-                panel.px(RADIUS),
-            );
+        if self.view.panel.borrow().size() != panel.size() {
+            let region = panel.outline();
             // Windows owns the region after a successful SetWindowRgn.
             unsafe {
                 if region.is_invalid() {

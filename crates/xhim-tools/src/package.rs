@@ -161,21 +161,28 @@ fn compile(target: &Path, bin: &Path, version: &str) -> Result<()> {
     const FLAGS: &str = "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS";
     let mut flags = env::var_os(FLAGS).unwrap_or_default();
     flags.push(" -C target-feature=+crt-static");
-    let build = |action: &str| {
+    let build = |action: &str, package: &str| {
         let mut cmd = cargo();
         cmd.args([action, "--locked", "--release", "--target", TARGET])
             .arg("--target-dir")
             .arg(target)
-            .args(["-p", "xhim-tsf"])
+            .args(["-p", package])
             .env(FLAGS, &flags);
         cmd
     };
-    execute(build("build").args(["-p", "xhim-engine", "--lib", "--bin", "xhim-engine"]))?;
+    execute(build("build", "xhim-tsf").args([
+        "-p",
+        "xhim-engine",
+        "--lib",
+        "--bin",
+        "xhim-engine",
+    ]))?;
+    execute(build("build", "xhim-settings").args(["--bin", "xhim-settings"]))?;
     version::check_engine(&bin.join("xhim-engine.exe"), version)?;
 
     // The installer owns the live DLL. Only the setup action carries its bytes.
     let dll = bin.join("xhim_tsf.dll");
-    execute(build("rustc").env("XHIM_TSF_DLL", &dll).args([
+    execute(build("rustc", "xhim-tsf").env("XHIM_TSF_DLL", &dll).args([
         "--bin",
         "xhim-setup",
         "--",
@@ -227,7 +234,7 @@ fn msi(root: &Path, target: &Path, version: &str, build: &Path) -> Result<PathBu
             .arg("-wx"),
     )?;
 
-    // Administrative extraction checks the packaged model without registering the IME.
+    // Check both programs without registering the IME or opening personal settings.
     let image = build.join("image");
     execute(
         system("msiexec.exe")?
@@ -236,7 +243,12 @@ fn msi(root: &Path, target: &Path, version: &str, build: &Path) -> Result<PathBu
             .arg("/qn")
             .arg(format!("TARGETDIR={}", image.display())),
     )?;
-    execute(Command::new(image.join("PFiles64/XHIM/xhim-engine.exe")).arg("--check"))
+    let installed = image.join("PFiles64/XHIM");
+    ensure!(
+        fs::read(installed.join("xhim-settings.exe"))? == fs::read(bin.join("xhim-settings.exe"))?,
+        "安装包内的设置程序与构建结果不一致"
+    );
+    execute(Command::new(installed.join("xhim-engine.exe")).arg("--check"))
         .context("安装包内的模型加载失败，请检查 docs/TRAINING.md")?;
 
     Ok(msi)

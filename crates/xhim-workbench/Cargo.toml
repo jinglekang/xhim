@@ -5,8 +5,9 @@ edition = "2024"
 publish = false
 
 [dependencies]
+xhim-settings = { path = "../xhim-settings" }
 xhim-core = { path = "../xhim-core" }
-cpui = "=0.4.3"
+cpui.workspace = true
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

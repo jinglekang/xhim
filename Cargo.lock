@@ -3286,7 +3286,7 @@ checksum = "163b33ed8786455e2fa5d72f554057ce3f3182425434f756cd39c99839d88e23"
 
 [[package]]
 name = "xhim-core"
-version = "0.1.9"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "indexmap",
@@ -3303,10 +3303,11 @@ dependencies = [
 
 [[package]]
 name = "xhim-engine"
-version = "0.1.9"
+version = "0.2.0"
 dependencies = [
  "embed-resource",
  "rusqlite",
+ "serde_json",
  "tempfile",
  "windows",
  "xhim-core",
@@ -3315,7 +3316,7 @@ dependencies = [
 
 [[package]]
 name = "xhim-fcitx"
-version = "0.1.9"
+version = "0.2.0"
 dependencies = [
  "cc",
  "pkg-config",
@@ -3325,7 +3326,7 @@ dependencies = [
 
 [[package]]
 name = "xhim-ipc"
-version = "0.1.9"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3336,7 +3337,7 @@ dependencies = [
 
 [[package]]
 name = "xhim-model"
-version = "0.1.9"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "safetensors",
@@ -3344,8 +3345,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "xhim-settings"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "cpui",
+ "embed-resource",
+ "tempfile",
+ "windows",
+ "xhim-core",
+ "xhim-engine",
+ "xhim-ipc",
+]
+
+[[package]]
 name = "xhim-tools"
-version = "0.1.9"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "indexmap",
@@ -3362,7 +3377,7 @@ dependencies = [
 
 [[package]]
 name = "xhim-tsf"
-version = "0.1.4"
+version = "0.1.6"
 dependencies = [
  "embed-resource",
  "tempfile",
@@ -3375,7 +3390,7 @@ dependencies = [
 
 [[package]]
 name = "xhim-workbench"
-version = "0.1.9"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "cpui",
@@ -3387,6 +3402,7 @@ dependencies = [
  "windows-sys 0.61.2",
  "xhim-core",
  "xhim-engine",
+ "xhim-settings",
  "xhim-tsf",
 ]
 

@@ -1,0 +1,26 @@
+#include <windows.h>
+#pragma code_page(65001)
+
+1 ICON "../../resources/xhim.ico"
+
+1 VERSIONINFO
+FILEVERSION XHIM_FILE_VERSION
+PRODUCTVERSION XHIM_FILE_VERSION
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404B0"
+        BEGIN
+            VALUE "FileDescription", "行鹤设置"
+            VALUE "FileVersion", XHIM_VERSION_STRING
+            VALUE "ProductName", "XHIM"
+            VALUE "ProductVersion", XHIM_PRODUCT_VERSION
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200
+    END
+END

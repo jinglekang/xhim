@@ -1,4 +1,4 @@
-use super::{Key, PAGE};
+use super::{Key, MAX_PAGE_SIZE};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
@@ -7,7 +7,6 @@ use std::ops::Range;
 #[derive(Serialize, Deserialize)]
 pub struct Frontend {
     pub tsf: String,
-    pub source: super::ContextSource,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -16,6 +15,8 @@ pub enum Request {
     Shutdown,
     /// Query the running engine on a separate connection. No text or keys.
     Status,
+    /// Preferences use a separate connection, never a live composition.
+    Settings(SettingAction),
     Begin {
         context: String,
         frontend: Option<Frontend>,
@@ -32,6 +33,13 @@ pub enum Request {
     Learn,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum SettingAction {
+    Read,
+    PageSize(usize),
+    Correct(bool),
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Status {
     pub personal_error: Option<String>,
@@ -45,6 +53,7 @@ pub struct Preview {
     pub selection: Range<usize>,
     pub reverse: bool,
     pub digits: bool,
+    pub page_size: usize,
     /// Same order as the popup, including prefix choices. Selection is absolute.
     pub choices: Vec<String>,
     pub highlighted: usize,
@@ -60,5 +69,6 @@ pub enum Reply {
 
 // Post only row/page actions to the TSF thread. Text travels exclusively over the pipe.
 pub const ACTION: u32 = 0x8000 + 1;
-pub const PREVIOUS: usize = PAGE;
-pub const NEXT: usize = PAGE + 1;
+// Paging actions must never overlap an available candidate row.
+pub const PREVIOUS: usize = MAX_PAGE_SIZE;
+pub const NEXT: usize = MAX_PAGE_SIZE + 1;

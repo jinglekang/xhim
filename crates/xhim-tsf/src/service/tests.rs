@@ -334,7 +334,7 @@ fn exercise_tsf() -> Result<()> {
         )
         .unwrap(),
     );
-    let server = xhim_engine::Server::local(engine.clone(), None, |_| {}).unwrap();
+    let server = xhim_engine::Server::local(engine.clone(), None, None, |_| {}).unwrap();
     ENDPOINT.set(Some(server.endpoint()));
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
@@ -402,6 +402,20 @@ fn exercise_tsf() -> Result<()> {
             assert_eq!(info.clsidService, CLASS);
             assert_eq!(info.guidItem, GUID_LBI_INPUTMODE);
             let button: ITfLangBarItemButton = item.cast()?;
+            assert!(
+                item.GetTooltipString()?
+                    .to_string()
+                    .contains("右键打开菜单")
+            );
+            // The isolated service has no installed target. A right click
+            // must not open installed tools or change input mode.
+            assert_eq!(
+                button
+                    .OnClick(TF_LBI_CLK_RIGHT, POINT::default(), ptr::null())
+                    .unwrap_err()
+                    .code(),
+                E_ACCESSDENIED
+            );
             let check_mode = |label: &str| -> Result<()> {
                 assert_eq!(button.GetText()?.to_string(), label);
                 use windows::Win32::{
@@ -557,10 +571,12 @@ fn exercise_tsf() -> Result<()> {
                     .OnKeyDown(&ctx, WPARAM(VK_B.0.into()), LPARAM(1))?
                     .as_bool()
             );
+            let preferences = tempfile::tempdir().unwrap();
             let _replacement = xhim_engine::Server::start(
                 endpoint,
                 engine,
                 Err(xhim_core::words::PersonalError::DISABLED),
+                Some(preferences.path()),
                 |_| {},
             )
             .unwrap();
@@ -639,10 +655,7 @@ fn exercise_tsf() -> Result<()> {
             type_letters("dgdg")?;
             press(VK_SPACE)?;
             assert_eq!(sentence.text(), "等等");
-            assert_eq!(
-                edit::context(&sentence_ctx, tid)?.0.as_deref(),
-                Some("等等")
-            );
+            assert_eq!(edit::context(&sentence_ctx, tid)?.as_deref(), Some("等等"));
             type_letters("kj")?;
             assert_eq!(sentence.text(), "等等kj");
             press(VK_SPACE)?;
@@ -687,7 +700,7 @@ fn exercise_tsf() -> Result<()> {
             context::exercise(&mgr, tid, press)?;
             context::without_document_text(&mgr, tid, press, accepts)?;
             exercise_hidden_site(&mgr, tid, press)?;
-            candidates::exercise(&mgr, tid, &events)?;
+            candidates::exercise(&mgr, tid, &events, preferences.path())?;
             mgr.SetFocus(None)?;
             doc3.Pop(TF_POPF_ALL)?;
             doc2.Pop(TF_POPF_ALL)?;

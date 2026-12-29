@@ -10,8 +10,8 @@ use std::{
 };
 use xhim_core::{Engine, words::Personal};
 use xhim_engine::input::{
-    Context, ContextEdit, ContextSource, Direction, Input, Key, Learning, Outcome, PAGE,
-    punctuation,
+    Context, ContextEdit, Direction, Input, Key, Learning, Outcome, Settings, punctuation,
+    selection_index,
 };
 
 unsafe extern "C" {
@@ -31,6 +31,7 @@ struct Model {
 
 #[derive(Default)]
 struct State {
+    settings: Settings,
     input: Option<Input>,
     choices: Vec<Bytes>,
     commit: String,
@@ -71,31 +72,33 @@ struct View {
     digits: bool,
 }
 
-// Fcitx supplies printable ASCII or the canonical key name. Shortcuts,
-// releases, secure fields and input method switching are handled by Fcitx.
-fn translate(symbol: &str, shift: bool, digits: Option<bool>) -> Option<Key> {
+// Fcitx supplies printable ASCII or the canonical key name. The addon only
+// forwards Shift for an isolated tap during an active composition.
+fn translate(symbol: &str, shift: bool, input: Option<&Input>) -> Option<Key> {
     use Key::*;
     if let [b] = symbol.as_bytes() {
         let ch = *b as char;
         if ch.is_ascii_alphabetic() {
             return Some(Type(ch));
         }
-        if digits.is_none() {
+        let Some(input) = input else {
             return punctuation("", ch).map(|_| Punctuation(ch));
-        }
+        };
         return Some(match ch {
             ' ' => Confirm,
             '-' => Page(false),
             '=' => Page(true),
-            '1'..='5' if digits == Some(false) => Pick((b - b'1') as usize),
+            '0'..='9' if !input.digits => selection_index(ch, input.page_size())
+                .map(Pick)
+                .unwrap_or(Type(ch)),
             _ if ch.is_ascii_graphic() => Type(ch),
             _ => return None,
         });
     }
-    digits?;
+    input?;
     Some(match symbol {
         "Escape" => Cancel,
-        "Return" | "KP_Enter" => Literal,
+        "Return" | "KP_Enter" | "Shift_L" | "Shift_R" => Literal,
         "Up" | "Down" if !shift => Step(symbol == "Down"),
         "BackSpace" => Erase(true),
         "Delete" => Erase(false),
@@ -136,12 +139,7 @@ impl State {
                 .as_ref()
                 .map(|p| p.session())
                 .unwrap_or_default();
-            let input = Input::new(session, history.resolve(actual));
-            if actual.is_some() {
-                input.with_source(ContextSource::Surrounding)
-            } else {
-                input
-            }
+            Input::new(session, history.resolve(actual)).with_settings(self.settings)
         });
         // Page buttons and mouse selection may move the native list independently.
         if let Ok(index) = usize::try_from(selected) {
@@ -168,7 +166,7 @@ impl State {
                     preedit: input.display.text.as_str().into(),
                     choices: self.choices.as_ptr(),
                     count: self.choices.len(),
-                    page_size: PAGE,
+                    page_size: input.page_size(),
                     highlighted: input.highlighted,
                     start: selection.start,
                     end: selection.end,
@@ -216,8 +214,11 @@ unsafe extern "C" fn xhim_unload(model: *mut Model) {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn xhim_create() -> *mut State {
-    Box::into_raw(Box::<State>::default())
+extern "C" fn xhim_create(page_size: usize, correct: bool) -> *mut State {
+    Box::into_raw(Box::new(State {
+        settings: Settings::new(page_size, correct),
+        ..State::default()
+    }))
 }
 
 #[unsafe(no_mangle)]
@@ -280,7 +281,7 @@ unsafe extern "C" fn xhim_key(
         let symbol = unsafe { CStr::from_ptr(symbol) }
             .to_str()
             .unwrap_or_default();
-        let Some(key) = translate(symbol, shift, state.input.as_ref().map(|i| i.digits)) else {
+        let Some(key) = translate(symbol, shift, state.input.as_ref()) else {
             return false;
         };
         *view = state.step(

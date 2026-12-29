@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn pick_an_earlier_clause_then_continue_typing_and_commit() {
     let (_dir, mut app) = test_app();
-    let mut ctx = Context::new(view::theme());
+    let mut ctx = Context::new(palette::theme());
     let mut surface = Offscreen::new(852., 590., 1.).unwrap();
     render(&mut ctx, &mut surface, &mut app);
     let keys = concat!("nihc,", "code,", "aidamoxk!");
@@ -25,8 +25,9 @@ fn pick_an_earlier_clause_then_continue_typing_and_commit() {
     app.expected = app.result.text(0);
     app.save_case().unwrap();
     let saved = &app.store.cases[0];
-    assert_eq!(saved.original.first, "你好，错的，AI大模型！");
-    assert_eq!(saved.original.first, saved.run(&ENGINE).first);
+    let replay = saved.run(&ENGINE);
+    assert_eq!(replay.first, "你好，错的，AI大模型！");
+    assert_eq!(saved.best_rank(), replay.rank);
     ctx.input.push_key(Key::Backspace);
     render(&mut ctx, &mut surface, &mut app);
     ctx.input.text.push_str(",uijp");
@@ -41,7 +42,7 @@ fn pick_an_earlier_clause_then_continue_typing_and_commit() {
 #[test]
 fn selecting_keys_with_shift_and_clicking_a_candidate_preserves_the_rest() {
     let (_dir, mut app) = test_app();
-    let mut ctx = Context::new(view::theme());
+    let mut ctx = Context::new(palette::theme());
     let mut surface = Offscreen::new(1040., 700., 1.).unwrap();
     render(&mut ctx, &mut surface, &mut app);
     ctx.input.text.push_str("woyscodexpddma");
@@ -67,14 +68,14 @@ fn selecting_keys_with_shift_and_clicking_a_candidate_preserves_the_rest() {
     assert_eq!(app.edit.locked().len(), 1);
     assert_eq!(app.result.text(0), "我用Code写代码");
     assert!(app.draft.is_empty());
-    words::click(&mut ctx, &mut surface, &mut app, "确认到编辑区");
+    click(&mut ctx, &mut surface, &mut app, "确认到编辑区");
     assert_eq!(app.draft, "我用Code写代码");
 }
 
 #[test]
 fn lock_and_release_a_word_without_changing_the_raw_input() {
     let (_dir, mut app) = test_app();
-    let mut ctx = Context::new(view::theme());
+    let mut ctx = Context::new(palette::theme());
     let mut surface = Offscreen::new(852., 590., 1.).unwrap();
     render(&mut ctx, &mut surface, &mut app);
     ctx.input.text.push_str("ai");

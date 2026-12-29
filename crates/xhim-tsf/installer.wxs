@@ -28,6 +28,7 @@
         <Directory Id="ModelFolder" Name="model" />
       </Directory>
     </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
     <Property Id="EXISTINGSERVER" Secure="yes">
       <RegistrySearch Id="FindServer" Root="HKLM" Key="$(var.ServerKey)" Type="raw" Bitness="always64" />
     </Property>
@@ -47,9 +48,14 @@
         <File Id="Engine" Source="$(var.Bin)\xhim-engine.exe" KeyPath="yes" />
         <RemoveFile Id="RemoveScript" Name="setup.ps1" On="install" />
       </Component>
+      <Component Id="SettingsApp" Directory="XhimFolder" Guid="*">
+        <File Id="SettingsExe" Source="$(var.Bin)\xhim-settings.exe" KeyPath="yes" />
+      </Component>
       <Component Id="Logon" Directory="XhimFolder" Guid="*">
         <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run"
                        Name="XHIM" Type="string" Value="&quot;[XhimFolder]xhim-engine.exe&quot;" KeyPath="yes" />
+        <Shortcut Id="XhimSettings" Directory="ProgramMenuFolder" Name="行鹤设置"
+                  Target="[XhimFolder]xhim-settings.exe" WorkingDirectory="XhimFolder" />
       </Component>
       <?foreach Name in lm.int8.safetensors;lexicon.json;rank.json;jieba-LICENSE.txt;pypinyin-LICENSE.txt;wanxiang-LICENSE.txt ?>
       <Component Directory="ModelFolder" Guid="*">

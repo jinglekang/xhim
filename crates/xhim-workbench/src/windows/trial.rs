@@ -94,17 +94,22 @@ impl Trial {
         &mut self,
         parent: HWND,
         model: Arc<Engine>,
-        personal: &Arc<xhim_core::words::Personal>,
+        store: &crate::cases::Store,
         wake: Waker,
     ) {
         let (tx, rx) = mpsc::channel();
         let (words, updates) = mpsc::channel();
         self.word_updates = Some(updates);
         let redraw = wake.clone();
-        let server = match Server::local(model, Some(personal.clone()), move |ok| {
-            let _ = words.send(ok);
-            redraw.wake();
-        }) {
+        let server = match Server::local(
+            model,
+            Some(store.personal.clone()),
+            Some(&store.root),
+            move |ok| {
+                let _ = words.send(ok);
+                redraw.wake();
+            },
+        ) {
             Ok(server) => server,
             Err(error) => {
                 self.error = Some(format!("无法启动本地输入引擎，{error}"));
@@ -148,7 +153,7 @@ impl Trial {
         ui: &mut Ui<'_>,
         area: cpui::Rect,
         model: &Arc<Engine>,
-        personal: &Arc<xhim_core::words::Personal>,
+        store: &crate::cases::Store,
     ) {
         let Ok(handle) = ui.window_handle() else {
             return;
@@ -162,7 +167,7 @@ impl Trial {
                 let style = GetWindowLongPtrW(parent, GWL_STYLE);
                 SetWindowLongPtrW(parent, GWL_STYLE, style | WS_CLIPCHILDREN.0 as isize);
             }
-            self.start(parent, model.clone(), personal, ui.waker());
+            self.start(parent, model.clone(), store, ui.waker());
         }
         if let Some(rx) = &self.events {
             for event in rx.try_iter() {
@@ -202,7 +207,9 @@ impl Trial {
                 r.bottom - r.top,
                 SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOZORDER,
             );
-            if self.bounds.is_none() {
+            // Restoring the editor after the menu closes must not steal a
+            // newly opened settings window's focus.
+            if self.bounds.is_none() && ui.window_focused() {
                 let _ = PostMessageW(Some(edit), FOCUS, WPARAM(0), LPARAM(0));
             }
         }

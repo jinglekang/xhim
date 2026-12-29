@@ -8,7 +8,10 @@ mod display_tests;
 #[cfg(test)]
 mod tests;
 
-pub use xhim_ipc::{Context, ContextEdit, ContextSource, Direction, Key, PAGE};
+pub use xhim_ipc::{
+    Context, ContextEdit, DEFAULT_PAGE_SIZE, Direction, Key, MAX_PAGE_SIZE, Settings,
+    selection_index,
+};
 const MAX_KEYS: usize = 256;
 
 pub enum Outcome {
@@ -91,6 +94,7 @@ impl Display {
 #[derive(Default)]
 pub struct Input {
     session: Session,
+    settings: Settings,
     pub edit: Preedit,
     pub candidates: Composition,
     pub choices: Vec<RankedChoice>,
@@ -101,7 +105,6 @@ pub struct Input {
     pub cursor: usize,
     pub digits: bool,
     pub context: String,
-    source: ContextSource,
     tsf: Option<String>,
     info: Vec<String>,
 }
@@ -163,21 +166,15 @@ impl Input {
     }
 
     pub fn new(session: Session, context: String) -> Self {
-        let source = if context.is_empty() {
-            ContextSource::None
-        } else {
-            ContextSource::History
-        };
         Self {
             session,
             context,
-            source,
             ..Self::default()
         }
     }
 
-    pub fn with_source(mut self, source: ContextSource) -> Self {
-        self.source = source;
+    pub fn with_settings(mut self, settings: Settings) -> Self {
+        self.settings = settings;
         self
     }
 
@@ -188,25 +185,12 @@ impl Input {
     }
 
     fn show_version(&mut self, engine: &Engine) {
-        let source = match self.source {
-            ContextSource::None => "无",
-            ContextSource::Tsf => "TSF",
-            ContextSource::Imm => "IMM32",
-            ContextSource::Surrounding => "Fcitx",
-            ContextSource::History => "上屏记录",
-        };
-        let empty = if self.context.is_empty() && self.source != ContextSource::None {
-            "（空）"
-        } else {
-            ""
-        };
         self.info
             .push(format!("行鹤 {}", env!("CARGO_PKG_VERSION")));
         if let Some(version) = &self.tsf {
             self.info.push(format!("TSF {version}"));
         }
         self.info.push(format!("模型 {}", engine.fingerprint));
-        self.info.push(format!("前文 {source}{empty}"));
     }
 
     pub fn is_info(&self) -> bool {
@@ -231,8 +215,13 @@ impl Input {
         })
     }
 
+    pub fn page_size(&self) -> usize {
+        // The version panel is read-only and always fits on one page.
+        self.settings.page_size().max(self.info.len())
+    }
+
     pub fn page(&self) -> usize {
-        self.highlighted / PAGE
+        self.highlighted / self.page_size()
     }
 
     pub fn highlighted_whole(&self) -> Option<usize> {
@@ -283,11 +272,14 @@ impl Input {
                 let next = if matches!(key, Step(_)) {
                     self.highlighted.saturating_add_signed(delta).min(last)
                 } else {
-                    let page = self.page().saturating_add_signed(delta).min(last / PAGE);
+                    let page = self
+                        .page()
+                        .saturating_add_signed(delta)
+                        .min(last / self.page_size());
                     if page == self.page() {
                         return Outcome::Preview;
                     }
-                    page * PAGE
+                    page * self.page_size()
                 };
                 self.highlight(next);
                 return Outcome::Preview;
@@ -301,7 +293,8 @@ impl Input {
             }
             Pick(_) | Candidate { confirm: true, .. } | Confirm | Lock(false) => {
                 let index = match key {
-                    Pick(row) => self.page() * PAGE + row,
+                    Pick(row) if row >= self.page_size() => return Outcome::Preview,
+                    Pick(row) => self.page() * self.page_size() + row,
                     Candidate { index, .. } => index,
                     _ => self.highlighted,
                 };
@@ -384,9 +377,12 @@ impl Input {
             self.choices.clear();
             self.show_version(engine);
         } else {
-            self.candidates = self
-                .session
-                .compose_edit(engine, &self.edit, &self.context, false);
+            self.candidates = self.session.compose_edit(
+                engine,
+                &self.edit,
+                &self.context,
+                self.settings.correct(),
+            );
             self.choices = engine.choices(&self.edit, &self.candidates);
         }
         self.update_display();

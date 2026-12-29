@@ -2,17 +2,6 @@
 //! Only confirmed output is retained. Never store text borrowed from an app.
 pub const CONTEXT_UNITS: usize = 128; // UTF-16 units accepted by the native engine.
 
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(windows, derive(serde::Serialize, serde::Deserialize))]
-pub enum ContextSource {
-    #[default]
-    None,
-    Tsf,
-    Imm,
-    Surrounding,
-    History,
-}
-
 #[derive(Default)]
 pub struct Context {
     before: String,

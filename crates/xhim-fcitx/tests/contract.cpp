@@ -26,7 +26,7 @@ constexpr auto sample = "行𠮷🙂éhe";
 extern "C" {
 Model *xhim_load(const char *, const char *) { return new Model; }
 void xhim_unload(Model *p) { delete p; }
-State *xhim_create() { ++liveStates; return new State; }
+State *xhim_create(size_t, bool) { ++liveStates; return new State; }
 void xhim_destroy(State *p) { --liveStates; delete p; }
 History *xhim_history_create() { ++liveHistory; return new History; }
 void xhim_history_destroy(History *p) { --liveHistory; delete p; }

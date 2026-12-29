@@ -26,7 +26,7 @@ use windows::{
     Win32::{Foundation::*, UI::TextServices::*},
     core::{BOOL, GUID, Interface, Ref, Result, implement},
 };
-use xhim_ipc::{Connection, ContextSource, Endpoint, Frontend, Reply, Request};
+use xhim_ipc::{Connection, Endpoint, Frontend, Reply, Request};
 
 struct State {
     client: u32,
@@ -127,27 +127,22 @@ impl State {
         if self.busy.get() {
             return None;
         }
-        let key = {
-            let pending = self.pending.borrow();
-            let active = pending
-                .as_ref()
-                .filter(|p| p.ctx == *ctx)
-                .map(|p| p.preview.digits);
-            let key = input::translate(wp.0, Modifiers::current(), self.chinese(), active)?;
-            if active == Some(false)
-                && (0x36..=0x39).contains(&wp.0)
-                && matches!(key, Key::Type('6'..='9'))
-                && self
-                    .list
+        let active = self
+            .pending
+            .borrow()
+            .as_ref()
+            .filter(|p| p.ctx == *ctx)
+            .map(|p| {
+                if p.preview.digits {
+                    return 0;
+                }
+                let size = p.preview.page_size;
+                self.list
                     .borrow()
                     .as_ref()
-                    .is_some_and(|list| list.has_shortcut(wp.0 - 0x31))
-            {
-                Key::Pick(wp.0 - 0x31)
-            } else {
-                key
-            }
-        };
+                    .map_or(size, |list| list.number_keys(size))
+            });
+        let key = input::translate(wp.0, Modifiers::current(), self.chinese(), active)?;
         if edit::disabled(ctx) {
             self.history.borrow_mut().remove(ctx);
             return None;
@@ -166,15 +161,8 @@ impl State {
     }
 
     fn begin(self: &Rc<Self>, ctx: &ITfContext, key: Key) -> Result<Connection> {
-        let (actual, source) = edit::context(ctx, self.client)?;
+        let actual = edit::context(ctx, self.client)?;
         let context = self.history.borrow_mut().resolve(ctx, actual.as_deref());
-        let source = if actual.is_some() {
-            source
-        } else if context.is_empty() {
-            ContextSource::None
-        } else {
-            ContextSource::History
-        };
         if self.actions.get().is_none() {
             let _ = self.actions.set(actions::Actions::new(self)?);
         }
@@ -184,7 +172,6 @@ impl State {
             context,
             frontend: Some(Frontend {
                 tsf: env!("CARGO_PKG_VERSION").into(),
-                source,
             }),
             key,
             target,

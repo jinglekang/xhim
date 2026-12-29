@@ -2,6 +2,30 @@ use super::*;
 use xhim_ipc::Listener;
 
 #[test]
+fn a_local_input_service_cannot_launch_installed_settings() {
+    let editor = Endpoint::local().unwrap();
+    use SettingsPage::*;
+    for page in [General, Words, Shortcuts, About] {
+        let target = Target::Settings(page);
+        assert_eq!(target.executable(), "xhim-settings.exe");
+        assert_eq!(settings(&editor, page).unwrap_err().code(), E_ACCESSDENIED);
+        let command = target.command_line().map(|line| {
+            assert_eq!(line.last(), Some(&0));
+            let command = String::from_utf16(&line[..line.len() - 1]).unwrap();
+            command
+                .strip_prefix("xhim-settings.exe ")
+                .unwrap()
+                .to_owned()
+        });
+        assert_eq!(
+            SettingsPage::from_argument(command.as_deref().map(std::ffi::OsStr::new)),
+            Some(page)
+        );
+    }
+    assert!(SettingsPage::from_argument(Some(std::ffi::OsStr::new("--unknown"))).is_none());
+}
+
+#[test]
 fn denied_launch_checks_are_throttled_without_waiting() {
     let startup = Startup::default();
     let now = Instant::now();

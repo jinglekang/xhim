@@ -26,8 +26,9 @@ pub fn shift(vk: usize) -> bool {
     matches!(VIRTUAL_KEY(vk as u16), VK_SHIFT | VK_LSHIFT | VK_RSHIFT)
 }
 
-// Testing a key must never mutate the composition.
-pub fn translate(vk: usize, m: Modifiers, enabled: bool, active: Option<bool>) -> Option<Key> {
+// Testing a key must never mutate the composition. An active composition
+// reserves one number key per slot, or none while F3 is enabled.
+pub fn translate(vk: usize, m: Modifiers, enabled: bool, active: Option<usize>) -> Option<Key> {
     use Key::*;
     if m.other || vk > 255 {
         return None;
@@ -72,7 +73,7 @@ pub fn translate(vk: usize, m: Modifiers, enabled: bool, active: Option<bool>) -
             .then_some(Punctuation(ch))
         };
     }
-    let digits = active?;
+    let slots = active?;
     Some(match key {
         VK_ESCAPE => Cancel,
         VK_RETURN => Literal,
@@ -89,8 +90,10 @@ pub fn translate(vk: usize, m: Modifiers, enabled: bool, active: Option<bool>) -
         VK_PRIOR | VK_OEM_MINUS if !m.shift => Page(false),
         VK_NEXT | VK_OEM_PLUS if !m.shift => Page(true),
         VK_DECIMAL => Type('.'),
-        _ if (0x31..=0x35).contains(&vk) && !digits => Pick(vk - 0x31),
-        _ if (0x30..=0x39).contains(&vk) && !m.shift => Type(vk as u8 as char),
+        _ if (0x30..=0x39).contains(&vk) => {
+            let digit = vk as u8 as char;
+            xhim_ipc::selection_index(digit, slots).map_or(Type(digit), Pick)
+        }
         _ if (0x60..=0x69).contains(&vk) => Type((b'0' + (vk - 0x60) as u8) as char),
         _ => return None,
     })

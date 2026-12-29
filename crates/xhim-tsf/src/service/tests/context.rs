@@ -83,14 +83,13 @@ pub(super) fn exercise(
         for prefix in ["好", "能配置shift上屏", "验证", "前🙂文"] {
             let n = prefix.encode_utf16().count();
             set_editor(&format!("{prefix}后文"), n, n)?;
-            assert_eq!(edit::context(&ctx, tid)?.0.as_deref(), Some(prefix));
+            assert_eq!(edit::context(&ctx, tid)?.as_deref(), Some(prefix));
         }
         set_editor("验证数字", 2, 4)?;
-        let (actual, source) = edit::context(&ctx, tid)?;
+        let actual = edit::context(&ctx, tid)?;
         assert_eq!(actual.as_deref(), Some("验证"));
-        assert_eq!(source, ContextSource::Imm);
         set_editor("验证", 2, 2)?;
-        assert_eq!(edit::context(&parent_ctx, tid)?.0.as_deref(), Some(""));
+        assert_eq!(edit::context(&parent_ctx, tid)?.as_deref(), Some(""));
         let style = GetWindowLongW(edit, GWL_STYLE);
         SetWindowLongW(edit, GWL_STYLE, style | ES_PASSWORD);
         assert!(edit::disabled(&ctx));
@@ -101,7 +100,7 @@ pub(super) fn exercise(
         );
         SetWindowLongW(edit, GWL_STYLE, style);
         temporary.hwnd.set(HWND::default());
-        assert_eq!(edit::context(&ctx, tid)?.0, None);
+        assert_eq!(edit::context(&ctx, tid)?, None);
         temporary.hwnd.set(edit);
         // These keys go to the real sink and engine. The TSF store owns the
         // composition only; the prefix is available exclusively via RichEdit.
@@ -110,12 +109,12 @@ pub(super) fn exercise(
         }
         assert_eq!(temporary.text(), "码");
         set_text(&temporary, "当前");
-        assert_eq!(edit::context(&ctx, tid)?.0.as_deref(), Some("当前"));
+        assert_eq!(edit::context(&ctx, tid)?.as_deref(), Some("当前"));
         let compartments: ITfCompartmentMgr = doc.cast()?;
         let link = compartments.GetCompartment(&GUID_COMPARTMENT_TRANSITORYEXTENSION_PARENT)?;
         let value = VARIANT::from(parent_doc.cast::<IUnknown>()?);
         link.SetValue(tid, &value)?;
-        assert_eq!(edit::context(&ctx, tid)?.0.as_deref(), Some(""));
+        assert_eq!(edit::context(&ctx, tid)?.as_deref(), Some(""));
         // The empty parent overrides both the previous commit and the IMM text.
         for key in [VK_M, VK_A, VK_SPACE] {
             press(key)?;
@@ -123,7 +122,7 @@ pub(super) fn exercise(
         assert_eq!(temporary.text(), "当前马");
         assert_eq!(parent.text(), "");
         set_text(&parent, "完整前文");
-        assert_eq!(edit::context(&ctx, tid)?.0.as_deref(), Some("完整前文"));
+        assert_eq!(edit::context(&ctx, tid)?.as_deref(), Some("完整前文"));
         assert_eq!(temporary.text(), "当前马");
         parent.readonly.set(true);
         parent
@@ -177,11 +176,11 @@ pub(super) fn without_document_text(
             press(VK_SPACE)?;
             assert_eq!(data.text(), expected, "{keys}");
             set_text(&data, "");
-            assert_eq!(edit::context(&ctx, tid)?.0, None);
+            assert_eq!(edit::context(&ctx, tid)?, None);
             Ok(())
         };
 
-        assert_eq!(edit::context(&ctx, tid)?.0, None);
+        assert_eq!(edit::context(&ctx, tid)?, None);
         commit("tauiwodetsui", "他是我的同事")?;
         press(VK_OEM_PERIOD)?;
         assert_eq!(data.text(), "。");
@@ -205,7 +204,14 @@ pub(super) fn without_document_text(
         // Returning to the same live document retains its own context.
         mgr.SetFocus(&doc)?;
         type_keys("xhimver")?;
-        assert_eq!(list()?.GetString(3)?.to_string(), "前文 上屏记录");
+        let info = list()?;
+        assert_eq!(info.GetCount()?, 3);
+        assert!(info.GetString(0)?.to_string().starts_with("行鹤 "));
+        assert_eq!(
+            info.GetString(1)?.to_string(),
+            concat!("TSF ", env!("CARGO_PKG_VERSION"))
+        );
+        assert!(info.GetString(2)?.to_string().starts_with("模型 "));
         press(VK_ESCAPE)?;
         assert_eq!(data.text(), "");
         for key in [VK_Y, VK_J, VK_V, VK_G, VK_ESCAPE] {
@@ -244,10 +250,10 @@ pub(super) fn without_document_text(
 
         // This editor can intermittently supply the real text again.
         set_text(&data, "好");
-        assert_eq!(edit::context(&ctx, tid)?.0.as_deref(), Some("好"));
+        assert_eq!(edit::context(&ctx, tid)?.as_deref(), Some("好"));
         commit("ma", "好吗")?;
         set_text(&data, "验证");
-        assert_eq!(edit::context(&ctx, tid)?.0.as_deref(), Some("验证"));
+        assert_eq!(edit::context(&ctx, tid)?.as_deref(), Some("验证"));
         commit("ma", "验证码")?;
         mgr.SetFocus(None)?;
         next.Pop(TF_POPF_ALL)?;

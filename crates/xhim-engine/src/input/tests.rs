@@ -16,10 +16,10 @@ fn pick(input: &mut Input, engine: &Engine, text: &str) -> Outcome {
     let index = (0..input.choices.len())
         .find(|&i| input.choice_text(i) == Some(text))
         .unwrap_or_else(|| panic!("missing {text} for {}", input.candidates.code));
-    while input.page() != index / PAGE {
-        input.apply(Key::Page(input.page() < index / PAGE), engine);
+    while input.page() != index / DEFAULT_PAGE_SIZE {
+        input.apply(Key::Page(input.page() < index / DEFAULT_PAGE_SIZE), engine);
     }
-    input.apply(Key::Pick(index % PAGE), engine)
+    input.apply(Key::Pick(index % DEFAULT_PAGE_SIZE), engine)
 }
 
 #[test]
@@ -251,6 +251,18 @@ fn particles_and_long_words_preserve_real_homophones() {
 }
 
 #[test]
+fn neighbor_correction_can_win_but_never_overrides_the_off_switch() {
+    let engine = shared_model();
+    let default = type_keys(&engine, "nuhc");
+    assert_eq!(default.choice_text(0), Some("你好"));
+    let mut exact = Input::default().with_settings(Settings::new(5, false));
+    for ch in "nuhc".chars() {
+        exact.apply(Key::Type(ch), &engine);
+    }
+    assert!(!(0..exact.choice_count()).any(|i| exact.choice_text(i) == Some("你好")));
+}
+
+#[test]
 fn short_words_and_prefixes_are_ranked_before_paging() {
     let engine = shared_model();
     let mut input = type_keys(&engine, "ciku");
@@ -264,7 +276,7 @@ fn short_words_and_prefixes_are_ranked_before_paging() {
             .all(|pair| pair[0].score >= pair[1].score)
     );
     assert!(
-        input.choices[1..PAGE]
+        input.choices[1..DEFAULT_PAGE_SIZE]
             .iter()
             .all(|r| matches!(r.target, Choice::Prefix(_)))
     );
@@ -303,7 +315,7 @@ fn frequent_homophones_are_on_the_first_page_and_pick_the_displayed_word() {
         ("whke", "网课"),
     ] {
         let mut input = type_keys(&engine, keys);
-        let index = (0..PAGE)
+        let index = (0..DEFAULT_PAGE_SIZE)
             .find(|&i| input.choice_text(i) == Some(goal))
             .unwrap_or_else(|| panic!("{keys} missing {goal} on first page"));
         assert!(
@@ -345,7 +357,7 @@ fn personal_word_is_both_a_continuous_conversion_and_an_editable_prefix() {
     assert_eq!(input.choice_text(0), Some("行鹤"));
     for ch in "uurufa".chars() {
         input.apply(Key::Type(ch), &engine);
-        assert!((0..PAGE).any(|i| input.choice_text(i) == Some("行鹤")));
+        assert!((0..DEFAULT_PAGE_SIZE).any(|i| input.choice_text(i) == Some("行鹤")));
     }
     assert_eq!(input.choice_text(0), Some("行鹤输入法"));
     assert_eq!(input.display.text, "xk'he'uu'ru'fa");
@@ -420,7 +432,7 @@ fn prefix_choices_follow_pages_and_do_not_replace_complete_candidates() {
         .iter()
         .rposition(|row| matches!(row.target, Choice::Prefix(_)))
         .unwrap();
-    assert!(last_prefix >= PAGE);
+    assert!(last_prefix >= DEFAULT_PAGE_SIZE);
     let last = input.choice_text(last_prefix).unwrap().to_owned();
     assert!(matches!(pick(&mut input, &engine, &last), Outcome::Preview));
     assert_eq!(input.page(), 0);
@@ -508,13 +520,54 @@ fn locking_an_english_choice_removes_only_its_internal_separator() {
 }
 
 #[test]
+fn digit_labels_page_boundaries_and_navigation_share_the_configured_size() {
+    let engine = shared_model();
+    assert_eq!(Settings::new(0, true), Settings::default());
+    assert_eq!(
+        Settings::new(MAX_PAGE_SIZE + 1, false).page_size(),
+        DEFAULT_PAGE_SIZE
+    );
+    assert_eq!(selection_index('x', 10), None);
+    let input = type_keys(&engine, "ui");
+    let expected = (0..input.choice_count())
+        .map(|i| input.choice_text(i).unwrap().to_owned())
+        .collect::<Vec<_>>();
+    assert!(expected.len() > MAX_PAGE_SIZE);
+    for size in 1..=MAX_PAGE_SIZE {
+        let mut page = Input::default().with_settings(Settings::new(size, true));
+        for ch in "ui".chars() {
+            page.apply(Key::Type(ch), &engine);
+        }
+        assert_eq!(page.page_size(), size);
+        for (i, key) in "1234567890".chars().enumerate() {
+            assert_eq!(selection_index(key, size), (i < size).then_some(i));
+        }
+        assert!(matches!(
+            page.apply(Key::Pick(size), &engine),
+            Outcome::Preview
+        ));
+        assert_eq!(page.highlighted, 0);
+        page.apply(Key::Page(true), &engine);
+        assert_eq!(page.highlighted, size);
+        assert_eq!(page.page(), 1);
+        page.apply(Key::Step(false), &engine);
+        assert_eq!(page.highlighted, size - 1);
+        assert_eq!(page.page(), 0);
+        let Outcome::Commit(selected) = page.apply(Key::Pick(size - 1), &engine) else {
+            panic!("failed to select the last visible row")
+        };
+        assert_eq!(selected, expected[size - 1]);
+    }
+}
+
+#[test]
 fn arrows_cross_pages_without_changing_rank_or_editing_keys() {
     let engine = shared_model();
     let mut input = type_keys(&engine, "ai");
     let ranked: Vec<_> = (0..input.choices.len())
         .map(|i| input.choice_text(i).unwrap().to_owned())
         .collect();
-    assert!(ranked.len() > PAGE);
+    assert!(ranked.len() > DEFAULT_PAGE_SIZE);
     let last = ranked.len() - 1;
     for (next, expected) in (0..=last)
         .map(|i| (true, (i + 1).min(last)))
@@ -525,22 +578,22 @@ fn arrows_cross_pages_without_changing_rank_or_editing_keys() {
             Outcome::Preview
         ));
         assert_eq!(input.highlighted, expected);
-        assert_eq!(input.page(), expected / PAGE);
+        assert_eq!(input.page(), expected / DEFAULT_PAGE_SIZE);
         assert_eq!(input.cursor, 2);
         assert_eq!(input.edit.keys(), "ai");
         assert!(
             matches!(input.apply(Key::Confirm, &engine), Outcome::Commit(s) if s == ranked[expected])
         );
         assert!(
-            matches!(input.apply(Key::Pick(0), &engine), Outcome::Commit(s) if s == ranked[expected/PAGE*PAGE])
+            matches!(input.apply(Key::Pick(0), &engine), Outcome::Commit(s) if s == ranked[expected/DEFAULT_PAGE_SIZE*DEFAULT_PAGE_SIZE])
         );
     }
     input.apply(Key::Step(true), &engine);
     input.apply(Key::Page(true), &engine);
-    assert_eq!(input.highlighted, PAGE);
+    assert_eq!(input.highlighted, DEFAULT_PAGE_SIZE);
     input.apply(Key::Step(false), &engine);
     input.apply(Key::Lock(false), &engine);
-    assert_eq!(input.candidates.text(0), ranked[PAGE - 1]);
+    assert_eq!(input.candidates.text(0), ranked[DEFAULT_PAGE_SIZE - 1]);
     assert_eq!(input.highlighted, 0);
 }
 
@@ -571,7 +624,7 @@ fn page_navigation_lock_and_commit() {
     for ch in "ai".chars() {
         input.apply(Key::Type(ch), &engine);
     }
-    let sixth = input.candidates.text(PAGE);
+    let sixth = input.candidates.text(DEFAULT_PAGE_SIZE);
     assert!(!sixth.is_empty());
     input.apply(Key::Page(false), &engine);
     assert_eq!(input.page(), 0);
@@ -587,7 +640,10 @@ fn page_navigation_lock_and_commit() {
     for _ in 0..input.candidates.items.len() {
         input.apply(Key::Page(true), &engine);
     }
-    assert_eq!(input.page(), (input.candidates.items.len() - 1) / PAGE);
+    assert_eq!(
+        input.page(),
+        (input.candidates.items.len() - 1) / DEFAULT_PAGE_SIZE
+    );
 }
 
 #[test]
@@ -659,7 +715,7 @@ fn version_is_an_exact_local_query_and_never_a_learned_candidate() {
     assert!(input.is_info());
     assert!(input.choices.is_empty());
     assert_eq!(input.display.text, "xhimver");
-    assert_eq!(input.choice_count(), 3);
+    assert_eq!(input.choice_count(), 2);
     assert_eq!(
         input.choice_text(0),
         Some(concat!("行鹤 ", env!("CARGO_PKG_VERSION")))
@@ -668,7 +724,9 @@ fn version_is_an_exact_local_query_and_never_a_learned_candidate() {
         input.choice_text(1).unwrap(),
         format!("模型 {}", engine.fingerprint)
     );
-    assert_eq!(input.choice_text(2), Some("前文 上屏记录"));
+    assert_eq!(input.choice_text(2), None);
+    let empty = type_keys(&engine, "xhimver");
+    assert_eq!(empty.info, input.info);
     assert!(input.learning(Key::Confirm, &engine, "xhimver").is_none());
     assert!(matches!(
         input.apply(Key::Confirm, &engine),

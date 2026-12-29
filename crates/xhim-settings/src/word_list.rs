@@ -1,8 +1,51 @@
-use super::*;
+//! Local dictionary search, editing and conflict detection.
+use crate::list::{self, Action};
+use crate::palette::{LINE, MUTED, RED, SOFT};
+use anyhow::Result;
+use cpui::{IconName as Icon, Sizing, Ui};
+use std::{path::Path, sync::Arc};
+use xhim_core::words::{Dictionary, Personal, PersonalError};
+
+pub(crate) struct WordBook {
+    pub personal: Arc<Personal>,
+    pub words: Dictionary,
+}
+
+impl WordBook {
+    pub fn open(root: &Path) -> Result<Self, PersonalError> {
+        let personal = Personal::open(root)?;
+        let words = personal.words();
+        Ok(Self { personal, words })
+    }
+
+    pub fn find_words(&self, query: &str) -> Vec<(&str, &str)> {
+        let query = query.trim().to_ascii_lowercase();
+        self.words
+            .entries
+            .iter()
+            .filter(|(key, text)| {
+                query.is_empty()
+                    || key.contains(&query)
+                    || text.to_ascii_lowercase().contains(&query)
+            })
+            .map(|(key, text)| (key.as_str(), text.as_str()))
+            .collect()
+    }
+    pub fn save_word(&mut self, original: Option<&str>, code: &str, text: &str) -> Result<()> {
+        self.personal.save(&self.words, original, code, text)?;
+        self.words = self.personal.words();
+        Ok(())
+    }
+    pub fn remove_word(&mut self, key: &str) -> Result<()> {
+        self.personal.remove(&self.words, key)?;
+        self.words = self.personal.words();
+        Ok(())
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct WordManager {
-    pub(crate) query: String,
+    query: String,
     form: WordForm,
     deleting: Option<String>,
     reveal: Option<String>,
@@ -17,7 +60,6 @@ struct WordForm {
 }
 
 const CODE_WIDTH: Sizing = Sizing::Percent(0.30);
-const ACTION_WIDTH: i32 = 110;
 const ROW_HEIGHT: i32 = 49;
 
 impl WordManager {
@@ -41,82 +83,52 @@ impl WordManager {
                         .w(54)
                         .text_sm()
                         .muted();
-                    ui.row()
-                        .w(ACTION_WIDTH)
-                        .gap(8)
-                        .items_center()
-                        .children(|ui| {
-                            if ui.button("编辑").outline().small().clicked() {
-                                self.form = WordForm {
-                                    original: Some(key.into()),
-                                    key: key.into(),
-                                    text: text.into(),
-                                    error: String::new(),
-                                };
-                                ui.open_dialog("word");
-                            }
-                            if icon(ui, Icon::Trash, "删除词条", true) {
-                                self.deleting = Some(key.into());
-                                ui.open_dialog("delete-word");
-                            }
-                        });
+                    match list::actions(ui, "编辑", "编辑按键和首选词", "删除词条", true)
+                    {
+                        Some(Action::Open) => {
+                            self.form = WordForm {
+                                original: Some(key.into()),
+                                key: key.into(),
+                                text: text.into(),
+                                error: String::new(),
+                            };
+                            ui.open_dialog("word");
+                        }
+                        Some(Action::Delete) => {
+                            self.deleting = Some(key.into());
+                            ui.open_dialog("delete-word");
+                        }
+                        None => {}
+                    }
                 });
             ui.row().w_fill().h(1).bg(LINE).children(|_| {});
         });
     }
-}
 
-impl Workbench {
-    pub(super) fn quick_add_word(&mut self, ui: &mut Ui<'_>) {
-        let (key, mut text) = if self.result.code.is_empty() {
-            self.last_word.clone()
-        } else {
-            (
-                self.result.code.clone(),
-                self.result.items[self.page * PAGE].text.clone(),
-            )
-        };
-        if !self.selection.is_empty() {
-            text = self.draft[self.selection.clone()].into();
-        }
-        self.words.form = WordForm {
-            key,
-            text,
-            ..Default::default()
-        };
-        ui.open_dialog("word");
-    }
-
-    pub(super) fn word_list(&mut self, ui: &mut Ui<'_>) {
+    pub fn list(&mut self, ui: &mut Ui<'_>, book: &WordBook) {
         ui.column().fill().p(24).gap(14).children(|ui| {
             let mut changed = false;
             ui.row().w_fill().items_center().gap(12).children(|ui| {
-                ui.text("自定义词").text_size(18).font_semibold();
-                ui.spacer();
                 changed = ui
-                    .text_input(&mut self.words.query)
-                    .w(260)
+                    .text_input(&mut self.query)
+                    .w_fill()
                     .icon(Icon::Search)
                     .clearable()
                     .aria_label("搜索按键或首选词")
                     .placeholder("搜索按键或首选词")
                     .changed();
                 if ui.button("新增词条").icon(Icon::Plus).primary().clicked() {
-                    self.words.form = WordForm::default();
+                    self.form = WordForm::default();
                     ui.open_dialog("word");
                 }
             });
-            let rows = self.store.find_words(&self.words.query);
-            let total = self.store.words.entries.len();
+            let rows = book.find_words(&self.query);
+            let total = book.words.entries.len();
             ui.row().w_fill().items_center().gap(12).children(|ui| {
-                ui.text(if self.use_personal {
-                    "个人偏好已开启。整码命中时置顶，双拼词也可连打。"
-                } else {
-                    "在候选分析中开启“个人偏好”后，首选词会置顶。"
-                })
-                .muted();
+                ui.text("手动词条优先，分步选出的新词自动保存在本机。")
+                    .muted();
                 ui.spacer();
-                ui.text(if self.words.query.trim().is_empty() {
+                ui.text(if self.query.trim().is_empty() {
                     format!("共 {total} 条")
                 } else {
                     format!("找到 {} 条，共 {total} 条", rows.len())
@@ -129,13 +141,13 @@ impl Workbench {
                     if total == 0 {
                         ui.icon(Icon::KeyValue).size(32).text_color(MUTED);
                         ui.text("还没有自定义词").font_semibold().text_size(17);
-                        ui.text("点击“新增词条”，或在候选分析中选词后点击“添加词条”。")
+                        ui.text("点击“新增词条”，或在输入时分步选字组成新词。")
                             .muted();
                     } else {
                         ui.icon(Icon::Search).size(32).text_color(MUTED);
                         ui.text("没有匹配的词条").font_semibold().text_size(17);
                         if ui.button("清空搜索").outline().clicked() {
-                            self.words.query.clear();
+                            self.query.clear();
                             ui.request_repaint();
                         }
                     }
@@ -154,7 +166,7 @@ impl Workbench {
                         ui.text("按键").w(CODE_WIDTH).text_sm().muted();
                         ui.text("首选词").w_fill().text_sm().muted();
                         ui.text("来源").w(54).text_sm().muted();
-                        ui.text("操作").w(ACTION_WIDTH).text_sm().muted();
+                        list::heading(ui);
                     });
                 let list = ui
                     .list(rows.len())
@@ -163,12 +175,11 @@ impl Workbench {
                     .row_key(|i| rows[i].0)
                     .show(|ui, i| {
                         let (key, text) = rows[i];
-                        self.words
-                            .row(ui, key, text, self.store.words.is_learned(key));
+                        self.row(ui, key, text, book.words.is_learned(key));
                     });
                 if changed {
                     ui.scroll_to_row(&list, 0);
-                } else if let Some(key) = self.words.reveal.take()
+                } else if let Some(key) = self.reveal.take()
                     && let Some(i) = rows.iter().position(|row| row.0 == key)
                 {
                     ui.scroll_to_row(&list, i);
@@ -177,44 +188,19 @@ impl Workbench {
         });
     }
 
-    pub(super) fn reload_words(&mut self) {
-        match self.store.reload_words() {
-            Ok(true) => self.sync_words(),
-            Ok(false) => {}
-            Err(e) => self.notice = e.to_string(),
-        }
-    }
-
-    fn sync_words(&mut self) {
-        self.personal.set_pins(self.store.words.entries.clone());
-        if self.use_personal {
-            self.refresh(true);
-        }
-    }
-
-    fn save_word(&mut self) -> Result<()> {
-        let form = &self.words.form;
-        self.store
-            .save_word(form.original.as_deref(), &form.key, &form.text)?;
+    fn save_word(&mut self, book: &mut WordBook) -> Result<()> {
+        let form = &self.form;
+        book.save_word(form.original.as_deref(), &form.key, &form.text)?;
         let key = form.key.to_ascii_lowercase();
-        if !self.words.query.is_empty()
-            && !self
-                .store
-                .find_words(&self.words.query)
-                .iter()
-                .any(|r| r.0 == key)
-        {
-            self.words.query.clear();
+        if !self.query.is_empty() && !book.find_words(&self.query).iter().any(|r| r.0 == key) {
+            self.query.clear();
         }
-        self.words.reveal = Some(key);
-        self.use_personal = true;
-        self.sync_words();
-        self.focus_code = self.tab == Tab::Analysis;
+        self.reveal = Some(key);
         Ok(())
     }
 
-    pub(super) fn word_dialogs(&mut self, ui: &mut Ui<'_>) {
-        let editing = self.words.form.original.is_some();
+    pub fn dialogs(&mut self, ui: &mut Ui<'_>, book: &mut WordBook) {
+        let editing = self.form.original.is_some();
         ui.dialog("word")
             .title(if editing {
                 "编辑词条"
@@ -223,7 +209,7 @@ impl Workbench {
             })
             .children(|ui| {
                 ui.column().w_fill().gap(12).children(|ui| {
-                    let form = &mut self.words.form;
+                    let form = &mut self.form;
                     ui.text("按键").font_medium();
                     let code = ui
                         .text_input(&mut form.key)
@@ -262,22 +248,26 @@ impl Workbench {
                             ui.close_dialog("word");
                         }
                         if ui.button("保存").primary().clicked() || word.submitted() {
-                            match self.save_word() {
+                            match self.save_word(book) {
                                 Ok(()) => {
                                     ui.close_dialog("word");
-                                    ui.toast("词条已保存，个人偏好已开启").success();
+                                    ui.toast("词条已保存").success();
                                 }
-                                Err(e) => self.words.form.error = e.to_string(),
+                                Err(e) => self.form.error = e.to_string(),
                             }
                             ui.request_repaint();
                         }
                     });
                 });
             });
-        if let Some(key) = self.words.deleting.as_deref()
-            && let Some(text) = self.store.words.entries.get(key)
+        if let Some(key) = self.deleting.as_deref()
+            && let Some(text) = book.words.entries.get(key)
         {
-            let description = format!("按键 {key} 对应的首选词“{text}”将从本机词库移除。");
+            let description = format!(
+                "按键 {} 对应的首选词“{}”将从本机词库移除。",
+                preview(key),
+                preview(text)
+            );
             if ui
                 .alert_dialog("delete-word", "删除这条自定义词？")
                 .description(description)
@@ -286,20 +276,28 @@ impl Workbench {
                 .danger()
                 .confirmed()
             {
-                match self.store.remove_word(key) {
+                match book.remove_word(key) {
                     Ok(()) => {
-                        self.sync_words();
                         ui.toast("已删除自定义词").success();
                     }
                     Err(e) => {
                         ui.toast(e).danger();
                     }
                 }
-                self.words.deleting = None;
+                self.deleting = None;
                 ui.request_repaint();
             } else if ui.dialog_dismissed("delete-word") {
-                self.words.deleting = None;
+                self.deleting = None;
             }
         }
     }
+}
+
+fn preview(text: &str) -> String {
+    let mut chars = text.chars();
+    let mut s: String = chars.by_ref().take(28).collect();
+    if chars.next().is_some() {
+        s.push('…');
+    }
+    s
 }

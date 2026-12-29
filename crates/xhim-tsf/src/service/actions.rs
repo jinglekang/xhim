@@ -82,12 +82,16 @@ unsafe extern "system" fn action(
             .as_ref()
             .is_some_and(|list| list.visible.get())
     {
-        let ctx = state.pending.borrow().as_ref().map(|p| p.ctx.clone());
-        if let Some(ctx) = ctx {
+        let pending = state
+            .pending
+            .borrow()
+            .as_ref()
+            .map(|p| (p.ctx.clone(), p.preview.page_size));
+        if let Some((ctx, page_size)) = pending {
             let key = match lp.0 as usize {
                 NEXT => Key::Page(true),
                 PREVIOUS => Key::Page(false),
-                n if n < PREVIOUS => Key::Pick(n),
+                n if n < page_size => Key::Pick(n),
                 _ => return LRESULT(0),
             };
             let _ = state.dispatch(&ctx, key);

@@ -1,4 +1,5 @@
 //! Windows hosts the GUID_LBI_INPUTMODE button beside the profile's own icon.
+mod menu;
 use super::State;
 use crate::{CLASS, module};
 use std::{cell::RefCell, rc::Rc};
@@ -120,6 +121,21 @@ impl Drop for Registration {
     }
 }
 
+impl State {
+    fn switch_mode(self: &Rc<Self>, chinese: bool) -> Result<()> {
+        if self.chinese() == chinese {
+            return Ok(());
+        }
+        let ctx = self.pending.borrow().as_ref().map(|p| p.ctx.clone());
+        if let Some(ctx) = ctx {
+            self.dispatch(&ctx, super::Key::Toggle)?;
+        } else {
+            self.toggle();
+        }
+        Ok(())
+    }
+}
+
 #[implement(ITfLangBarItemButton, ITfLangBarItem, ITfSource)]
 struct Button {
     state: Rc<State>,
@@ -153,26 +169,25 @@ impl ITfLangBarItem_Impl for Button_Impl {
     }
     fn GetTooltipString(&self) -> Result<BSTR> {
         Ok(if self.state.chinese() {
-            "行鹤 · 中文混输，点击切换到英文（Shift）"
+            "行鹤 · 中文混输，单击切换到英文（Shift），右键打开菜单"
         } else {
-            "行鹤 · 英文直通，点击切换到中文（Shift）"
+            "行鹤 · 英文直通，单击切换到中文（Shift），右键打开菜单"
         }
         .into())
     }
 }
 
 impl ITfLangBarItemButton_Impl for Button_Impl {
-    fn OnClick(&self, click: TfLBIClick, _: &POINT, _: *const RECT) -> Result<()> {
+    fn OnClick(&self, click: TfLBIClick, point: &POINT, area: *const RECT) -> Result<()> {
+        if click == TF_LBI_CLK_RIGHT {
+            return menu::show(&self.state, point, unsafe { area.as_ref() });
+        }
         if click == TF_LBI_CLK_LEFT {
-            let ctx = self.state.pending.borrow().as_ref().map(|p| p.ctx.clone());
-            if let Some(ctx) = ctx {
-                self.state.dispatch(&ctx, super::Key::Toggle)?;
-            } else {
-                self.state.toggle();
-            }
+            return self.state.switch_mode(!self.state.chinese());
         }
         Ok(())
     }
+    // BTN_BUTTON delivers both clicks. BTN_MENU would take over the left click.
     fn InitMenu(&self, _: Ref<ITfMenu>) -> Result<()> {
         Err(E_NOTIMPL.into())
     }

@@ -1,10 +1,14 @@
 // Loaded only in an isolated fcitx5 process during Linux packaging.
+#include <fcitx-config/configuration.h>
+#include <fcitx-config/iniparser.h>
 #include <fcitx-utils/event.h>
 #include <fcitx-utils/utf8.h>
 #include <fcitx/addonfactory.h>
 #include <fcitx/addonmanager.h>
 #include <fcitx/candidatelist.h>
 #include <fcitx/inputcontext.h>
+#include <fcitx/inputmethodengine.h>
+#include <fcitx/inputmethodentry.h>
 #include <fcitx/inputmethodmanager.h>
 #include <fcitx/inputpanel.h>
 #include <fcitx/instance.h>
@@ -84,6 +88,14 @@ public:
     }
 };
 
+void checkVersion(Editor &ic) {
+    ic.type("xhimver");
+    const auto list = ic.list();
+    assert(list && list->size() == 2 && list->toBulk()->totalSize() == 2);
+    assert(list->candidate(0).text().toString().starts_with("行鹤 "));
+    assert(list->candidate(1).text().toString().starts_with("模型 "));
+}
+
 void fallback(Instance &instance) {
     Editor ic(instance);
     auto first = [&](const std::string &word,
@@ -98,16 +110,8 @@ void fallback(Instance &instance) {
         assert(ic.send(FcitxKey_Escape));
         ic.expect("");
     };
-    auto version = [&](const std::string &source) {
-        ic.type("xhimver");
-        const auto list = ic.list();
-        assert(list && list->size() == 3);
-        assert(list->candidate(0).text().toString().starts_with("行鹤 "));
-        assert(list->candidate(1).text().toString().starts_with("模型 "));
-        assert(list->candidate(2).text().toString() == "前文 " + source);
-    };
     first("马");
-    version("无");
+    checkVersion(ic);
     assert(ic.send(FcitxKey_Return));
     ic.expect("xhimver");
     assert(!ic.send(FcitxKey_Return));
@@ -118,10 +122,10 @@ void fallback(Instance &instance) {
     first("马");
     assert(!ic.send(FcitxKey_BackSpace));
     first("吗");
-    version("上屏记录");
+    checkVersion(ic);
     assert(ic.send(FcitxKey_Escape));
     ic.expect("");
-    version("上屏记录");
+    checkVersion(ic);
     ic.type(" ");
     ic.expect("");
     first("吗"); // Cancelling a composition keeps the committed context.
@@ -166,13 +170,13 @@ void fallback(Instance &instance) {
     ic.setCapabilityFlags(CapabilityFlag::SurroundingText);
     ic.surroundingText().setText("验证好", 2, 3);
     ic.updateSurroundingText();
-    version("Fcitx");
+    checkVersion(ic);
     assert(ic.send(FcitxKey_Escape));
     ic.expect("");
     first("码");
     ic.surroundingText().setText("", 0, 0);
     ic.updateSurroundingText();
-    version("Fcitx（空）");
+    checkVersion(ic);
     assert(ic.send(FcitxKey_Escape));
     ic.expect("");
     first("马");
@@ -222,6 +226,173 @@ void fallback(Instance &instance) {
     ic.expect("好");
     ic.reset();
     first("马");
+}
+
+void shiftInput(Instance &instance) {
+    Editor ic(instance);
+    ic.setCapabilityFlags(CapabilityFlag::Preedit);
+    auto tap = [&](KeySym shift) {
+        assert(!ic.send(shift));
+        assert(!ic.send(shift, KeyState::Shift, true));
+    };
+
+    // With no composition, the configured Fcitx switch must work in both directions.
+    tap(FcitxKey_Shift_L);
+    assert(instance.inputMethod(&ic) != "xhim");
+    tap(FcitxKey_Shift_L);
+    assert(instance.inputMethod(&ic) == "xhim");
+
+    assert(!ic.send(FcitxKey_Shift_L));
+    assert(ic.send(FcitxKey_c, KeyState::Shift));
+    assert(!ic.send(FcitxKey_Shift_L, KeyState::Shift, true));
+    ic.type("ode,");
+    assert(!ic.send(FcitxKey_Shift_L));
+    assert(ic.send(FcitxKey_g, KeyState::Shift));
+    assert(!ic.send(FcitxKey_Shift_L, KeyState::Shift, true));
+    ic.type("itHub");
+    assert(!ic.send(FcitxKey_Shift_R));
+    assert(ic.send(FcitxKey_exclam, KeyState::Shift));
+    assert(!ic.send(FcitxKey_Shift_R, KeyState::Shift, true));
+    assert(ic.committed.empty() && !ic.preedit().empty());
+    tap(FcitxKey_Shift_L);
+    ic.expect("Code,GitHub!");
+    assert(instance.inputMethod(&ic) == "xhim");
+
+    ic.type("nihc");
+    assert(ic.preedit() == "ni'hc");
+    tap(FcitxKey_Shift_R);
+    ic.expect("nihc");
+    ic.type("nihc ");
+    ic.expect("你好");
+
+    // The tap must also work without a global Shift binding.
+    RawConfig shortcuts;
+    shortcuts["Hotkey/AltTriggerKeys"] = "";
+    instance.globalConfig().load(shortcuts, true);
+    assert(instance.globalConfig().altTriggerKeys().empty());
+    tap(FcitxKey_Shift_L);
+    assert(instance.inputMethod(&ic) == "xhim");
+
+    ic.type("ciku");
+    ic.click("词");
+    tap(FcitxKey_Shift_L);
+    ic.expect("ciku");
+
+    ic.type("test.user@x");
+    assert(ic.send(FcitxKey_F3));
+    ic.type("123.org");
+    assert(!ic.send(FcitxKey_Shift_L));
+    assert(ic.committed.empty());
+    assert(!ic.send(FcitxKey_g, KeyState::Shift, true));
+    assert(!ic.send(FcitxKey_Shift_L, KeyStates(), true));
+    ic.expect("test.user@x123.org");
+
+    ic.type("nihc");
+    assert(!ic.send(FcitxKey_Shift_R));
+    assert(ic.send(FcitxKey_Left, KeyState::Shift));
+    assert(!ic.send(FcitxKey_Shift_R, KeyState::Shift, true));
+    ic.type("v");
+    tap(FcitxKey_Shift_R);
+    ic.expect("nihv");
+
+    ic.type("ai");
+    assert(!ic.send(FcitxKey_Shift_L));
+    assert(!ic.send(FcitxKey_Control_L, KeyState::Shift));
+    assert(!ic.send(FcitxKey_Control_L, KeyState::Ctrl_Shift, true));
+    assert(!ic.send(FcitxKey_Shift_L, KeyState::Shift, true));
+    assert(!ic.send(FcitxKey_Shift_R, KeyState::Ctrl));
+    assert(!ic.send(FcitxKey_Shift_R, KeyState::Ctrl_Shift, true));
+    assert(!ic.send(FcitxKey_Shift_L));
+    assert(!ic.send(FcitxKey_Shift_R, KeyState::Shift));
+    assert(!ic.send(FcitxKey_Shift_L, KeyState::Shift, true));
+    assert(!ic.send(FcitxKey_Shift_R, KeyState::Shift, true));
+    assert(ic.committed.empty() && ic.preedit() == "ai");
+    assert(!ic.send(FcitxKey_Shift_L));
+    ic.reset();
+    ic.type("ni");
+    assert(!ic.send(FcitxKey_Shift_L, KeyState::Shift, true));
+    assert(ic.committed.empty() && ic.preedit() == "ni");
+
+    assert(!ic.send(FcitxKey_Shift_R));
+    ic.setCapabilityFlags(CapabilityFlag::Sensitive);
+    assert(!ic.send(FcitxKey_Shift_R, KeyState::Shift, true));
+    ic.expect("");
+}
+
+void settings(Instance &instance) {
+    auto &engine = *instance.inputMethodEngine("xhim");
+    const auto &entry = *instance.inputMethodManager().entry("xhim");
+    assert(entry.isConfigurable() && engine.getConfigForInputMethod(entry));
+    Editor ic(instance);
+    auto hasCorrection = [&] {
+        auto *all = ic.list()->toBulk();
+        for (int i = 0; i < all->totalSize(); ++i) {
+            if (all->candidateFromAll(i).text().toString() == "你好") {
+                return true;
+            }
+        }
+        return false;
+    };
+    RawConfig global;
+    global["Behavior/DefaultPageSize"] = "3";
+    instance.globalConfig().load(global, true);
+    ic.type("ui");
+    assert(ic.list()->size() == 3);
+    ic.type("4");
+    assert(ic.send(FcitxKey_Return));
+    ic.expect("ui4");
+    ic.type("nih");
+    RawConfig config;
+    config["PageSize"] = "10";
+    config["Correct"] = "False";
+    engine.setConfigForInputMethod(entry, config);
+    ic.type("v");
+    assert(ic.list()->size() == 3 && hasCorrection());
+    assert(ic.send(FcitxKey_Escape));
+    ic.type("nihv");
+    assert(!hasCorrection());
+    assert(ic.send(FcitxKey_Escape));
+
+    ic.type("ui");
+    assert(ic.list()->size() == 10 && ic.list()->label(9).toString().starts_with("0"));
+    const auto tenth = ic.list()->candidate(9).text().toString();
+    ic.type("0");
+    ic.expect(tenth);
+    ic.type("ui");
+    assert(ic.send(FcitxKey_Page_Down));
+    assert(ic.list()->toPageable()->currentPage() == 1);
+    const auto eleventh = ic.list()->toBulk()->candidateFromAll(10).text().toString();
+    ic.type("1");
+    ic.expect(eleventh);
+    ic.type("ui");
+    assert(ic.send(FcitxKey_KP_1) && ic.send(FcitxKey_F3));
+    ic.type("0");
+    assert(ic.send(FcitxKey_Return));
+    ic.expect("ui10");
+
+    RawConfig saved;
+    readAsIni(saved, "conf/xhim.conf");
+    assert(saved["Correct"].value() == "False" && saved["PageSize"].value() == "10");
+    saved["PageSize"] = "1";
+    assert(safeSaveAsIni(saved, "conf/xhim.conf"));
+    engine.reloadConfig();
+    ic.type("ui");
+    assert(ic.list()->size() == 1);
+    assert(ic.send(FcitxKey_Escape));
+    checkVersion(ic);
+    assert(ic.send(FcitxKey_Escape));
+
+    RawConfig follow;
+    follow["PageSize"] = "0";
+    engine.setConfigForInputMethod(entry, follow);
+    ic.type("nihv");
+    assert(ic.list()->size() == 3 && !hasCorrection());
+    assert(ic.send(FcitxKey_Escape));
+    global["Behavior/DefaultPageSize"] = "7";
+    instance.globalConfig().load(global, true);
+    ic.type("ui");
+    assert(ic.list()->size() == 7);
+    assert(ic.send(FcitxKey_Escape));
 }
 
 void test(Instance &instance) {
@@ -339,6 +510,8 @@ void test(Instance &instance) {
     other.type("xkheuurufa ");
     other.expect("行鹤输入法");
     fallback(instance);
+    settings(instance);
+    shiftInput(instance);
 }
 
 class Checks final : public AddonInstance {

@@ -9,7 +9,7 @@ use windows::{
     Win32::{Foundation::*, UI::TextServices::*},
     core::{BOOL, BSTR, ComObject, GUID, Result, implement},
 };
-use xhim_ipc::{PAGE, Request};
+use xhim_ipc::Request;
 
 const ALL: u32 = TF_CLUIE_DOCUMENTMGR
     | TF_CLUIE_COUNT
@@ -28,6 +28,7 @@ pub(super) struct List {
     rows: RefCell<Vec<String>>,
     selected: Cell<u32>,
     pages: RefCell<Vec<u32>>,
+    host_layout: Cell<bool>,
     _lifetime: Lifetime,
 }
 
@@ -39,7 +40,7 @@ impl List {
             .saturating_sub(1)
     }
 
-    fn update(&self, rows: Vec<String>, selected: u32) {
+    fn update(&self, rows: Vec<String>, selected: u32, page_size: usize) {
         let mut flags = 0;
         let old_page = self.page();
         if self.selected.replace(selected) != selected {
@@ -51,7 +52,8 @@ impl List {
                 flags |= TF_CLUIE_COUNT;
             }
             self.pages
-                .replace((0..rows.len() as u32).step_by(PAGE).collect());
+                .replace((0..rows.len() as u32).step_by(page_size).collect());
+            self.host_layout.set(false);
             self.rows.replace(rows);
         }
         if self.page() != old_page {
@@ -89,22 +91,25 @@ impl List {
         owner.dispatch(&ctx, key)
     }
 
-    fn page_row(&self, row: usize) -> Option<usize> {
+    fn page_range(&self) -> std::ops::Range<usize> {
         let page = self.page();
         let pages = self.pages.borrow();
-        let index = (pages[page] as usize).checked_add(row)?;
         let end = pages
             .get(page + 1)
             .map_or(self.rows.borrow().len(), |&n| n as usize);
-        (index < end).then_some(index)
+        pages[page] as usize..end
     }
 
-    // Hosts can use more than five slots. Keep the numeric keypad and F3 literal.
-    pub(super) fn has_shortcut(&self, row: usize) -> bool {
-        !self.native.get() && self.page_row(row).is_some()
+    // Only an application that owns the list and supplied its own page
+    // boundaries can override the configured number of shortcuts.
+    pub(super) fn number_keys(&self, configured: usize) -> usize {
+        if self.host_layout.get() && !self.native.get() {
+            self.page_range().len()
+        } else {
+            configured
+        }
     }
 
-    // A host can lay out pages differently from the native five-row popup.
     pub(super) fn route(&self, key: Key) -> Key {
         if self.native.get() {
             return key;
@@ -129,7 +134,7 @@ impl List {
                 }
             }
             Key::Pick(row) => {
-                if let Some(index) = self.page_row(row) {
+                if let Some(index) = self.page_range().nth(row) {
                     Key::Candidate {
                         index,
                         confirm: true,
@@ -165,12 +170,13 @@ impl State {
     // Begin and Update call application code synchronously. Finish the text
     // edit and release RefCell borrows before invoking either callback.
     pub(super) fn publish(self: &Rc<Self>) {
-        let (rows, selected) = {
+        let (rows, selected, page_size) = {
             let mut pending = self.pending.borrow_mut();
             let Some(p) = pending.as_mut() else { return };
             (
                 std::mem::take(&mut p.preview.choices),
                 p.preview.highlighted as u32,
+                p.preview.page_size,
             )
         };
         if rows.is_empty() {
@@ -179,7 +185,7 @@ impl State {
         }
         let current = self.list.borrow().clone();
         let list = if let Some(list) = current {
-            list.update(rows, selected);
+            list.update(rows, selected, page_size);
             list
         } else {
             let list = ComObject::new(List {
@@ -188,7 +194,8 @@ impl State {
                 native: Cell::new(false),
                 visible: Cell::new(false),
                 flags: Cell::new(ALL),
-                pages: RefCell::new((0..rows.len() as u32).step_by(PAGE).collect()),
+                pages: RefCell::new((0..rows.len() as u32).step_by(page_size).collect()),
+                host_layout: Cell::new(false),
                 rows: RefCell::new(rows),
                 selected: Cell::new(selected),
                 _lifetime: Lifetime::new(),
@@ -327,6 +334,7 @@ impl ITfCandidateListUIElement_Impl for List_Impl {
             return Err(E_INVALIDARG.into());
         }
         self.pages.replace(pages.to_vec());
+        self.host_layout.set(true);
         Ok(())
     }
 
