@@ -177,14 +177,17 @@ fn compile(target: &Path, bin: &Path, version: &str) -> Result<()> {
     };
     execute(build("build", "xhim-tsf", X86).arg("--lib"))
         .context("编译 32 位 TSF 失败，请确认已运行 rustup target add i686-pc-windows-msvc")?;
-    execute(build("build", "xhim-tsf", TARGET).args([
+    // Keep the DLL and its bundler on the same Windows API features. Build the
+    // engine and settings together so they share one set of UI dependencies.
+    execute(build("build", "xhim-tsf", TARGET).arg("--lib"))?;
+    execute(build("build", "xhim-engine", TARGET).args([
         "-p",
-        "xhim-engine",
-        "--lib",
+        "xhim-settings",
         "--bin",
         "xhim-engine",
+        "--bin",
+        "xhim-settings",
     ]))?;
-    execute(build("build", "xhim-settings", TARGET).args(["--bin", "xhim-settings"]))?;
     version::check_engine(&bin.join("xhim-engine.exe"), version)?;
 
     // MSI file costing must not try to close applications hosting either DLL.

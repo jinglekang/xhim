@@ -60,7 +60,11 @@ git tag -a "v$version" -m "XHIM v$version" HEAD
 git push --atomic origin main "refs/tags/v$version"
 ```
 
-[Release](https://github.com/jinglekang/xhim/actions/workflows/release.yml) 只响应 `v*` 标签。工作流名称、任务、步骤和 GitHub 发布说明使用英文。三个平台各自验证模型、运行测试和逐键回放，再用 `cargo xhim package` 打包。Windows 任务通过 `rustup target add i686-pc-windows-msvc` 增加 x86 目标。一个 x64 MSI 同时包含两种架构的 TSF DLL。打包后验证双目录安装与回滚。32 位 TSF 在两个独立的测试进程中验证。前者用测试线程的当前输入语言临时注册服务并检查前台激活，后者直连随包的 64 位后台，验证组合输入、上屏和数字选词。两项均不要求运行器预装中文输入法。
+[Release](https://github.com/jinglekang/xhim/actions/workflows/release.yml) 只响应 `v*` 标签。工作流名称、任务、步骤和 GitHub 发布说明使用英文。三个平台各自验证模型、运行测试和逐键回放，再构建安装包。
+
+同一任务中的工具、测试和打包统一使用 Cargo 的 `release` 配置和同一个目标目录，复用目标架构、编译选项及依赖特性相同的构建结果。[GitHub 缓存按分支和标签隔离](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache)，不同版本标签各自从干净环境构建。
+
+Windows 任务通过 `rustup target add i686-pc-windows-msvc` 增加 x86 目标，两个架构都静态链接 CRT。后台和设置程序一起编译，分别生成两个可执行文件。两份 TSF DLL 都构建完成后，再嵌入安装程序并校验内容。一个 x64 MSI 同时包含两种架构的 TSF DLL。打包后验证双目录安装与回滚。32 位 TSF 在两个独立的测试进程中验证。前者用测试线程的当前输入语言临时注册服务并检查前台激活，后者直连随包的 64 位后台，验证组合输入、上屏和数字选词。两项均不要求运行器预装中文输入法。
 
 Ubuntu 24.04 构建的包供 24.04 和 26.04 使用。Arch Linux 在 Arch 容器中构建。两个 Linux 任务还会安装、检查并卸载原生包。
 

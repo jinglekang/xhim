@@ -51,9 +51,14 @@ jobs:
             exit 1
           fi
 
-      - name: Install 32-bit Windows target
+      - name: Configure Windows targets
         if: matrix.platform == 'windows'
-        run: rustup target add i686-pc-windows-msvc
+        run: |
+          rustup target add i686-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Match the packager's target and static CRT so Cargo can reuse dependencies.
+          "CARGO_BUILD_TARGET=x86_64-pc-windows-msvc" >> $env:GITHUB_ENV
+          "RUSTFLAGS=-C target-feature=+crt-static" >> $env:GITHUB_ENV
 
       - name: Install Ubuntu dependencies
         if: matrix.platform == 'ubuntu'
@@ -62,36 +67,36 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential dpkg-dev pkg-config fcitx5 libfcitx5core-dev
 
       - name: Download and verify model
-        run: cargo xhim fetch-model
+        run: cargo run --locked --release -p xhim-tools -- fetch-model
 
       - name: Test engine and packaging tools
-        run: cargo test --locked --profile workbench -p xhim-core -p xhim-model -p xhim-tools -p xhim-fcitx
+        run: cargo test --locked --release -p xhim-core -p xhim-model -p xhim-tools -p xhim-fcitx
 
       - name: Replay keystrokes
-        run: cargo xhim replay
+        run: cargo run --locked --release -p xhim-tools -- replay
 
       - name: Build and verify package
         if: matrix.platform != 'arch'
-        run: cargo xhim package
+        run: cargo run --locked --release -p xhim-tools -- package
 
       - name: Test 32-bit TSF with the 64-bit engine
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
           $env:XHIM_TEST_ENGINE_X64 = (Resolve-Path "$env:CARGO_TARGET_DIR/x86_64-pc-windows-msvc/release/xhim-engine.exe").Path
-          cargo test --locked --profile workbench -p xhim-tsf --bin xhim-setup
+          cargo test --locked --release -p xhim-tsf --bin xhim-setup
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # Run COM profile activation and the direct WOW64 client in separate processes.
-          cargo test --locked --profile workbench --target i686-pc-windows-msvc -p xhim-tsf --lib
+          cargo test --locked --release --target i686-pc-windows-msvc -p xhim-tsf --lib
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo test --locked --profile workbench --target i686-pc-windows-msvc -p xhim-tsf --lib -- --ignored
+          cargo test --locked --release --target i686-pc-windows-msvc -p xhim-tsf --lib -- --ignored
 
       - name: Build and verify package as an unprivileged user
         if: matrix.platform == 'arch'
         run: |
           mkdir -p release
           chown -R builder:builder "$CARGO_HOME" "$CARGO_TARGET_DIR" model release
-          runuser -u builder -- cargo xhim package
+          runuser -u builder -- cargo run --locked --release -p xhim-tools -- package
 
       - name: Test native installation and removal
         if: runner.os == 'Linux'
