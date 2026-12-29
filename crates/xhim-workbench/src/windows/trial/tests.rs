@@ -2,7 +2,8 @@ use super::*;
 use windows::Win32::System::StationsAndDesktops::*;
 use windows::Win32::UI::Controls::EM_SETSEL;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::core::HSTRING;
+use windows::Win32::UI::TextServices::{ITfCandidateListUIElement, ITfUIElementMgr};
+use windows::core::{HSTRING, Interface};
 use xhim_engine::input::Settings;
 
 fn text(hwnd: HWND) -> String {
@@ -118,7 +119,7 @@ fn exercise(frame: HWND) -> Result<()> {
         }
     }
     assert_eq!(unsafe { GetFocus() }, edit);
-    let click_candidate = |keys: &str, preedit: &str, row: i32, expected: &str| -> Result<()> {
+    let candidate_popup = |keys: &str, preedit: &str| -> Result<(HWND, RECT)> {
         type_keys(keys)?;
         // An earlier keystroke may already have shown the panel. Wait for it to
         // reach the final caret before clicking, or the revision guard rejects it.
@@ -149,13 +150,21 @@ fn exercise(frame: HWND) -> Result<()> {
             let mut pid = 0;
             GetWindowThreadProcessId(popup, Some(&mut pid));
             assert_eq!(pid, std::process::id());
-            PostMessageW(
-                Some(popup),
-                WM_LBUTTONUP,
-                WPARAM(0),
-                LPARAM((((bounds.bottom - bounds.top) * (row * 2 + 1) / 10) as isize) << 16 | 40),
-            )?;
         }
+        Ok((popup, bounds))
+    };
+    let click = |popup: HWND, x: i32, y: i32, down: u32, up: u32| -> Result<()> {
+        let point = LPARAM(((y as isize) << 16) | x as isize);
+        unsafe {
+            PostMessageW(Some(popup), down, WPARAM(0), point)?;
+            PostMessageW(Some(popup), up, WPARAM(0), point)
+        }
+    };
+    let click_candidate = |keys: &str, preedit: &str, row: i32, expected: &str| -> Result<()> {
+        let (popup, bounds) = candidate_popup(keys, preedit)?;
+        let y = (bounds.bottom - bounds.top) * (row * 2 + 1) / 10;
+        click(popup, 40, y, WM_LBUTTONDOWN, WM_LBUTTONUP)?;
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
         while text(edit) != expected && std::time::Instant::now() < until {
             drain()?;
             thread::sleep(std::time::Duration::from_millis(1));
@@ -167,6 +176,43 @@ fn exercise(frame: HWND) -> Result<()> {
         }
         Ok(())
     };
+    // Removing a pin refreshes both the TSF list and the current composition.
+    // Only a subsequent explicit selection should reach the document.
+    personal
+        .save(&personal.words(), None, "ciku", "词酷")
+        .unwrap();
+    let (popup, bounds) = candidate_popup("ciku", "ci'ku")?;
+    let ui: ITfUIElementMgr = pump.cast()?;
+    let first_candidate = || -> Result<String> {
+        unsafe {
+            let mut active = [None];
+            let mut count = 0;
+            ui.EnumUIElements()?.Next(&mut active, &mut count)?;
+            let list: ITfCandidateListUIElement = active[0].as_ref().ok_or(E_FAIL)?.cast()?;
+            Ok(list.GetString(0)?.to_string())
+        }
+    };
+    assert_eq!(first_candidate()?, "词酷");
+    let y = (bounds.bottom - bounds.top) / 10;
+    let width = bounds.right - bounds.left;
+    click(popup, 40, y, WM_RBUTTONDOWN, WM_RBUTTONUP)?;
+    click(popup, width * 4 / 5, y, WM_LBUTTONDOWN, WM_LBUTTONUP)?;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while first_candidate()? != "词库" {
+        assert!(std::time::Instant::now() < until, "stale TSF candidates");
+        drain()?;
+        thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(changes.try_recv(), Ok(true));
+    assert!(!personal.words().entries.contains_key("ciku"));
+    assert!(unsafe { IsWindowVisible(popup) }.as_bool());
+    assert_eq!(unsafe { GetFocus() }, edit);
+    assert_eq!(text(edit), "ci'ku");
+    tap(VK_SPACE)?;
+    assert_eq!(text(edit), "词库");
+    unsafe {
+        SetWindowTextW(edit, w!(""))?;
+    }
     click_candidate("ciku", "ci'ku", 0, "词库")?;
     click_candidate("jijm", "ji'jm", 3, "纪检")?;
     for key in [VK_2, VK_2, VK_SPACE] {

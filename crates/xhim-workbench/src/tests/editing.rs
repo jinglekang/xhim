@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn literal_digits_keep_all_ten_keys_and_space_still_picks() {
+    let (_dir, mut app) = test_app();
+    let mut ctx = Context::new(palette::theme());
+    let mut surface = Offscreen::new(1040., 700., 1.).unwrap();
+    render(&mut ctx, &mut surface, &mut app);
+    click(&mut ctx, &mut surface, &mut app, "数字直输");
+    assert!(app.literal_digits);
+    for key in "nihc0123456789".chars() {
+        ctx.input.text.push(key);
+        render(&mut ctx, &mut surface, &mut app);
+    }
+    assert_eq!(app.keys, "nihc0123456789");
+    assert!(app.draft.is_empty());
+    let first = app.result.text(0);
+    ctx.input.text.push(' ');
+    render(&mut ctx, &mut surface, &mut app);
+    assert!(app.keys.is_empty());
+    assert_eq!(app.draft, first);
+}
+
+#[test]
 fn pick_an_earlier_clause_then_continue_typing_and_commit() {
     let (_dir, mut app) = test_app();
     let mut ctx = Context::new(palette::theme());

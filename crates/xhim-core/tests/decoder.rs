@@ -123,6 +123,11 @@ fn short_questions_compete_with_continuations_and_preserve_complete_words() {
         ("在", "ma", "吗"),
         ("在", "me", "么"),
         ("", "zdma", "在吗"),
+        ("", "hcba", "好吧"),
+        ("", "hcya", "好呀"),
+        ("", "lwma", "累吗"),
+        ("", "hdba", "海拔"),
+        ("", "gcya", "高压"),
         ("是", "ma", "吗"),
         ("行", "ma", "吗"),
         ("对", "ma", "吗"),
@@ -1086,6 +1091,33 @@ fn training_path_precedes_case_restoration_and_reranking() {
         dictionary.query("nihc", "", Default::default())[0].text,
         "你好"
     );
+}
+
+#[test]
+fn exact_readings_are_reviewed_before_competing_with_corrections() {
+    let mut session = Session::default();
+    for (keys, word, neighbor) in [
+        ("hcba", "好吧", "海拔"),
+        ("hcya", "好呀", "高压"),
+        ("aiwwhv", "爱卫会", "奥委会"),
+        ("hsanxm", "红安县", "海岸线"),
+        ("djbdui", "蛋白石", "但还是"),
+        ("diyixi", "第一席", "第一次"),
+    ] {
+        let result = session.compose(&ENGINE, keys, "", true);
+        assert_eq!(result.text(0), word, "{keys}");
+        assert_eq!(result.items[0].kind, "exact");
+        assert!(
+            result
+                .items
+                .iter()
+                .any(|r| r.text == neighbor && r.kind == "correct"),
+            "{keys} lost {neighbor}"
+        );
+        let exact = session.compose(&ENGINE, keys, "", false);
+        assert_eq!(exact.text(0), word, "{keys}");
+        assert!(exact.items.iter().all(|r| r.kind != "correct"));
+    }
 }
 
 #[test]

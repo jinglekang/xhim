@@ -1,4 +1,4 @@
-use super::input::{Input, Key};
+use super::input::{CustomWord, Input, Key};
 #[cfg(test)]
 mod tests;
 mod tooltip;
@@ -33,6 +33,7 @@ const ROW_GAP: i32 = 4;
 const PAD: i32 = 5;
 const RADIUS: i32 = 10;
 const META_WIDTH: i32 = 48;
+const REMOVE_WIDTH: i32 = 96;
 const TYPE_WIDTH: i32 = 20;
 const RIGHT_INSET: i32 = 14;
 const TEXT_GAP: i32 = 10;
@@ -68,6 +69,18 @@ struct Row {
     full_text: Option<HSTRING>,
     kind: xhim_core::ChoiceKind,
     score: u8,
+    removable: Option<CustomWord>,
+}
+
+impl Row {
+    // Reserve the action area before opening it so a button never covers the word.
+    fn trailing_width(&self) -> i32 {
+        if self.removable.is_some() {
+            REMOVE_WIDTH
+        } else {
+            META_WIDTH
+        }
+    }
 }
 
 #[derive(Default)]
@@ -124,6 +137,7 @@ impl Panel {
                     full_text: None,
                     kind: input.choices[i].kind,
                     score: input.choices[i].score,
+                    removable: input.custom_word_snapshot(i),
                 })
                 .collect(),
             dpi: 96,
@@ -144,6 +158,16 @@ impl Panel {
 
     fn meta_left(&self) -> i32 {
         self.width - RIGHT_INSET - META_WIDTH
+    }
+
+    fn remove_rect(&self, row: usize) -> RECT {
+        let top = self.row_top(row);
+        RECT {
+            left: self.px(self.width - RIGHT_INSET - REMOVE_WIDTH),
+            top: self.px(top + 3),
+            right: self.px(self.width - RIGHT_INSET),
+            bottom: self.px(top + ROW - 3),
+        }
     }
 
     fn font(&self, size: i32) -> HFONT {
@@ -177,7 +201,7 @@ impl Panel {
             INFO_WIDTH
         };
         let mut width = min_width.min(limit);
-        let row_insets = self.text_left() + TEXT_GAP + META_WIDTH + RIGHT_INSET;
+        let row_insets = self.text_left() + TEXT_GAP + RIGHT_INSET;
         let preview_insets = self.preview_left() + RIGHT_INSET;
         let dpi = self.dpi;
         unsafe {
@@ -207,7 +231,7 @@ impl Panel {
                 measure(value, INFO_VALUE_LEFT + RIGHT_INSET);
             }
             for row in &mut self.rows {
-                row.full_text = measure(&row.text, row_insets);
+                row.full_text = measure(&row.text, row_insets + row.trailing_width());
             }
             SelectObject(dc, old);
             let _ = DeleteObject(normal.into());
@@ -276,7 +300,7 @@ impl Panel {
         )
     }
 
-    fn paint(&self, dc: HDC, hovered: Option<usize>) {
+    fn paint(&self, dc: HDC, hovered: Option<usize>, remove: Option<RemoveButton>) {
         let px = |v| self.px(v);
         let rect = |x, y, w, h| RECT {
             left: px(x),
@@ -377,14 +401,26 @@ impl Panel {
                 }
                 SelectObject(dc, normal.into());
                 let x = self.text_left();
-                let meta = self.meta_left();
+                let right = self.width - RIGHT_INSET - row.trailing_width();
                 label(
                     &row.text,
-                    rect(x, y, meta - x - TEXT_GAP, ROW),
+                    rect(x, y, right - x - TEXT_GAP, ROW),
                     if selected { RED } else { INK },
                     DT_LEFT,
                 );
                 SelectObject(dc, small.into());
+                if let Some(button) = remove.filter(|button| button.row == i) {
+                    let area = self.remove_rect(i);
+                    let (ink, bg) = if button.hovered {
+                        (0xffffff, RED)
+                    } else {
+                        (RED, 0xffffff)
+                    };
+                    fill(area, RADIUS - PAD, bg);
+                    label("删除自定义词", area, ink, DT_CENTER);
+                    continue;
+                }
+                let meta = self.meta_left();
                 let tint = if selected { RED } else { MUTED };
                 label(
                     tooltip::legend(row.kind).0,
@@ -407,17 +443,77 @@ impl Panel {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RemoveButton {
+    row: usize,
+    hovered: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Click {
+    Pick(usize),
+    Remove(usize),
+}
+
 struct View {
     panel: RefCell<Panel>,
     hovered: Cell<Option<usize>>,
+    button: Cell<Option<RemoveButton>>,
+    pressed: Cell<Option<Click>>,
     tip: tooltip::Hover,
     notify: Rc<dyn Fn(Key)>,
+    remove: Rc<dyn Fn(CustomWord)>,
 }
 
 impl View {
     fn hit(&self, lp: LPARAM) -> Option<usize> {
         let y = (lp.0 >> 16) as i16 as i32;
         self.panel.try_borrow().ok()?.hit(y)
+    }
+
+    fn remove_at(&self, lp: LPARAM) -> Option<RemoveButton> {
+        let row = self.hit(lp)?;
+        let panel = self.panel.try_borrow().ok()?;
+        panel.rows[row].removable.as_ref()?;
+        let rect = panel.remove_rect(row);
+        let hovered = (rect.left..rect.right).contains(&(lp.0 as i16 as i32))
+            && (rect.top..rect.bottom).contains(&((lp.0 >> 16) as i16 as i32));
+        Some(RemoveButton { row, hovered })
+    }
+
+    fn click(&self, lp: LPARAM) -> Option<Click> {
+        if let Some(button) = self.button.get() {
+            let target = self.remove_at(lp)?;
+            return (target.row == button.row && target.hovered)
+                .then_some(Click::Remove(target.row));
+        }
+        self.hit(lp).map(Click::Pick)
+    }
+
+    fn set_button(&self, hwnd: HWND, button: Option<RemoveButton>) {
+        let old = self.button.replace(button);
+        if old != button {
+            if !button.is_some_and(|b| b.hovered) {
+                self.pressed.set(None);
+            }
+            self.redraw(hwnd, old.map(|b| b.row), button.map(|b| b.row));
+        }
+    }
+
+    fn redraw(&self, hwnd: HWND, old: Option<usize>, new: Option<usize>) {
+        if let Ok(panel) = self.panel.try_borrow() {
+            for i in old.into_iter().chain(new.filter(|&i| Some(i) != old)) {
+                unsafe {
+                    let _ = InvalidateRect(Some(hwnd), Some(&panel.row_rect(i)), false);
+                }
+            }
+        }
+    }
+
+    fn cancel(&self, hwnd: HWND) {
+        self.tip.clear();
+        self.pressed.set(None);
+        self.set_button(hwnd, None);
     }
 
     fn hover(&self, hwnd: HWND, row: Option<usize>) {
@@ -434,12 +530,8 @@ impl View {
                     ..Default::default()
                 });
             }
-            if let Ok(panel) = self.panel.try_borrow() {
-                for i in old.into_iter().chain(row) {
-                    let _ = InvalidateRect(Some(hwnd), Some(&panel.row_rect(i)), false);
-                }
-            }
         }
+        self.redraw(hwnd, old, row);
     }
 }
 
@@ -453,14 +545,19 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     let mut ps = PAINTSTRUCT::default();
                     let dc = BeginPaint(hwnd, &mut ps);
                     if let Ok(panel) = view.panel.try_borrow() {
-                        panel.paint(dc, view.hovered.get());
+                        panel.paint(dc, view.hovered.get(), view.button.get());
                     }
                     let _ = EndPaint(hwnd, &ps);
                     return LRESULT(0);
                 }
                 WM_MOUSEMOVE => {
                     view.hover(hwnd, view.hit(lp));
-                    if let Ok(panel) = view.panel.try_borrow() {
+                    if let Some(button) = view.button.get() {
+                        view.set_button(hwnd, view.remove_at(lp).filter(|b| b.row == button.row));
+                    }
+                    if view.button.get().is_none()
+                        && let Ok(panel) = view.panel.try_borrow()
+                    {
                         view.tip.track(hwnd, &panel, lp);
                     }
                     return LRESULT(0);
@@ -471,28 +568,50 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     }
                     return LRESULT(0);
                 }
-                WM_MOUSELEAVE => {
-                    view.tip.clear();
+                WM_MOUSELEAVE | WM_CANCELMODE | WM_CLOSE => {
+                    view.cancel(hwnd);
                     view.hover(hwnd, None);
                     return LRESULT(0);
                 }
-                WM_LBUTTONUP | WM_MOUSEWHEEL => {
+                WM_RBUTTONUP => {
+                    // Keep keyboard IPC pumping. A modal popup would block the engine thread.
                     view.tip.clear();
-                    let action = if msg == WM_MOUSEWHEEL {
-                        view.panel
-                            .try_borrow()
-                            .is_ok_and(|panel| !panel.rows.is_empty())
-                            .then_some(Key::Page(((wp.0 >> 16) as i16) < 0))
-                    } else {
-                        view.hit(lp).map(Key::Pick)
-                    };
-                    if let Some(key) = action {
-                        let send = view.notify.clone();
-                        send(key);
+                    view.pressed.set(None);
+                    view.hover(hwnd, view.hit(lp));
+                    view.set_button(hwnd, view.remove_at(lp));
+                    return LRESULT(0);
+                }
+                WM_LBUTTONDOWN => {
+                    view.tip.clear();
+                    view.pressed.set(view.click(lp));
+                    return LRESULT(0);
+                }
+                WM_LBUTTONUP => {
+                    let click = view.pressed.take().filter(|&c| view.click(lp) == Some(c));
+                    view.cancel(hwnd);
+                    match click {
+                        Some(Click::Pick(row)) => view.notify.clone()(Key::Pick(row)),
+                        Some(Click::Remove(row)) => {
+                            let word = view
+                                .panel
+                                .try_borrow()
+                                .ok()
+                                .and_then(|p| p.rows.get(row)?.removable.clone());
+                            if let Some(word) = word {
+                                view.remove.clone()(word);
+                            }
+                        }
+                        None => {}
                     }
                     return LRESULT(0);
                 }
-                WM_CLOSE => return LRESULT(0),
+                WM_MOUSEWHEEL => {
+                    view.cancel(hwnd);
+                    if view.panel.try_borrow().is_ok_and(|p| !p.rows.is_empty()) {
+                        view.notify.clone()(Key::Page(((wp.0 >> 16) as i16) < 0));
+                    }
+                    return LRESULT(0);
+                }
                 _ => {}
             }
         }
@@ -520,7 +639,10 @@ pub struct Popup {
 }
 
 impl Popup {
-    pub fn new(notify: impl Fn(Key) + 'static) -> Result<Self> {
+    pub fn new(
+        notify: impl Fn(Key) + 'static,
+        remove: impl Fn(CustomWord) + 'static,
+    ) -> Result<Self> {
         static NEXT: AtomicUsize = AtomicUsize::new(1);
         let class = HSTRING::from(format!(
             "XHIM.Candidates.{}",
@@ -531,8 +653,11 @@ impl Popup {
         let view = Box::new(View {
             panel: RefCell::default(),
             hovered: Cell::default(),
+            button: Cell::default(),
+            pressed: Cell::default(),
             tip: tooltip::Hover::default(),
             notify: Rc::new(notify),
+            remove: Rc::new(remove),
         });
         unsafe {
             let wc = WNDCLASSW {
@@ -574,7 +699,7 @@ impl Popup {
     }
 
     fn set_panel(&self, panel: Panel) -> Result<()> {
-        self.view.tip.clear();
+        self.view.cancel(self.hwnd);
         if self.view.panel.borrow().size() != panel.size() {
             let region = panel.outline();
             // Windows owns the region after a successful SetWindowRgn.
@@ -631,7 +756,7 @@ impl Popup {
     }
 
     pub fn hide(&self) {
-        self.view.tip.clear();
+        self.view.cancel(self.hwnd);
         self.view.hovered.set(None);
         unsafe {
             if ShowWindow(self.hwnd, SW_HIDE).as_bool() {

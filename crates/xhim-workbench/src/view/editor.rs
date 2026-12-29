@@ -22,7 +22,7 @@ impl Workbench {
                 ui.spacer();
                 if ui
                     .checkbox(&mut self.literal_digits, "数字直输")
-                    .tooltip("按 1–5 直接输入数字，改用鼠标选词")
+                    .tooltip("勾选后可直接输入 0–9，仍可用空格或鼠标选词")
                     .changed()
                 {
                     self.focus_code = true;

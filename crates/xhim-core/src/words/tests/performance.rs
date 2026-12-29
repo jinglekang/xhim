@@ -50,7 +50,12 @@ fn seed(root: &Path, size: usize) -> Result<Vec<Candidate>> {
     {
         let mut insert = tx.prepare("INSERT INTO frequency VALUES(?,?,?,?,?,?)")?;
         for i in 0..size {
-            let count = (i % 4 + 1) as i64;
+            // Include one repeatedly selected full match in each pool.
+            let count = if i % rows.len() == 3 {
+                10
+            } else {
+                (i % 4 + 1) as i64
+            };
             insert.execute(rusqlite::params![
                 code(i / 64),
                 rows[i % 64].text,
@@ -85,6 +90,7 @@ fn frequency_budget() -> Result<()> {
         "frequency entry grew to {entry_bytes} bytes"
     );
     let full = std::env::var_os("XHIM_FREQUENCY_BENCH").is_some();
+    let engine = model();
     for size in [1_000, 10_000, 100_000, 1_000_000] {
         let dir = tempdir()?;
         let rows = seed(dir.path(), size)?;
@@ -110,7 +116,7 @@ fn frequency_budget() -> Result<()> {
                 personal
                     .index
                     .scores
-                    .adjust(black_box(&raw), &mut candidates);
+                    .adjust(&engine, black_box(&raw), "", &mut candidates);
                 candidates.sort_by(|a, b| a.cost.total_cmp(&b.cost));
                 times.push(t.elapsed());
                 assert_eq!(candidates[0].text, rows[3].text);
@@ -130,7 +136,7 @@ fn frequency_budget() -> Result<()> {
             personal
                 .index
                 .scores
-                .adjust(black_box(&raw), &mut candidates);
+                .adjust(&engine, black_box(&raw), "", &mut candidates);
             candidates.sort_by(|a, b| a.cost.total_cmp(&b.cost));
             joined.push(t.elapsed());
             assert_eq!(candidates[0].text, format!("他今天{}了吗", rows[3].text));

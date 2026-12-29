@@ -22,15 +22,15 @@ use xhim_core::{
     words::{Personal, PersonalError},
 };
 use xhim_ipc::{
-    ACTION, Connection, Endpoint, Key, Listener, NEXT, PREVIOUS, Preview, Reply, Request, Status,
-    Stop,
+    ACTION, Connection, Endpoint, Key, Listener, NEXT, PREVIOUS, Preview, REFRESH_WORDS, Reply,
+    Request, Status, Stop,
 };
 
 struct Runtime {
     model: Mutex<Arc<Engine>>,
     settings: Option<Source>,
     personal: Result<Arc<Personal>, PersonalError>,
-    word_update: Box<dyn Fn(bool) + Send + Sync>,
+    word_update: Arc<dyn Fn(bool) + Send + Sync>,
 }
 
 pub struct Server {
@@ -53,7 +53,7 @@ impl Server {
             model: Mutex::new(model),
             settings: settings_root.map(Source::new),
             personal,
-            word_update: Box::new(word_update),
+            word_update: Arc::new(word_update),
         });
         // A trial editor can live on an isolated desktop. Keep its popups there too.
         let desktop = unsafe { GetThreadDesktop(GetCurrentThreadId()) }
@@ -209,6 +209,11 @@ impl Runtime {
             {
                 return Err(ErrorKind::InvalidInput.into());
             }
+            if key == Key::RefreshWords
+                && let Ok(personal) = &self.personal
+            {
+                input.reload_words(personal);
+            }
             match input.apply(key, &model) {
                 Outcome::Cancel => return pipe.send(&Reply::Cancel),
                 Outcome::Commit(text) => {
@@ -263,6 +268,7 @@ impl Runtime {
                     } => {
                         if window.is_none() {
                             window = Some(candidate_window(
+                                self,
                                 target,
                                 pipe.client_pid()?,
                                 revision.clone(),
@@ -291,31 +297,58 @@ impl Runtime {
     }
 }
 
-fn candidate_window(target: isize, client: u32, revision: Rc<Cell<usize>>) -> io::Result<Popup> {
-    let target = HWND(target as _);
+fn candidate_window(
+    runtime: &Runtime,
+    target: isize,
+    client: u32,
+    revision: Rc<Cell<usize>>,
+) -> io::Result<Popup> {
     let mut pid = 0;
     unsafe {
-        GetWindowThreadProcessId(target, Some(&mut pid));
+        GetWindowThreadProcessId(HWND(target as _), Some(&mut pid));
     }
     if pid != client {
         return Err(ErrorKind::PermissionDenied.into());
     }
-    Popup::new(move |key| {
-        let action = match key {
-            Key::Pick(n) => n,
-            Key::Page(true) => NEXT,
-            Key::Page(false) => PREVIOUS,
-            _ => return,
-        };
-        unsafe {
-            let _ = PostMessageW(
-                Some(target),
-                ACTION,
-                WPARAM(revision.get()),
-                LPARAM(action as isize),
-            );
-        }
-    })
+    let post = move |revision: usize, action: usize| unsafe {
+        let _ = PostMessageW(
+            Some(HWND(target as _)),
+            ACTION,
+            WPARAM(revision),
+            LPARAM(action as isize),
+        );
+    };
+    let current = revision.clone();
+    let personal = runtime.personal.clone().ok();
+    let update = runtime.word_update.clone();
+    Popup::new(
+        move |key| {
+            let action = match key {
+                Key::Pick(n) => n,
+                Key::Page(true) => NEXT,
+                Key::Page(false) => PREVIOUS,
+                _ => return,
+            };
+            post(current.get(), action);
+        },
+        move |word| {
+            let Some(personal) = &personal else { return };
+            let rev = revision.get();
+            let updated = update.clone();
+            // Only the local popup can enqueue a deletion. The editor receives
+            // a read-only refresh, discarded when a different revision is visible.
+            let _ = personal.remove_async(&word.snapshot, &word.code, move |saved| {
+                updated(saved);
+                let mut pid = 0;
+                unsafe {
+                    GetWindowThreadProcessId(HWND(target as _), Some(&mut pid));
+                }
+                if pid == client {
+                    post(rev, REFRESH_WORDS);
+                }
+            });
+        },
+    )
     .map_err(io::Error::other)
 }
 

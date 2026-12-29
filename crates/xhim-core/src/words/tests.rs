@@ -320,6 +320,32 @@ fn typing_never_waits_for_the_sqlite_writer() -> Result<()> {
 }
 
 #[cfg(windows)]
+#[test]
+fn candidate_deletion_waits_off_the_typing_thread_and_preserves_frequency() -> Result<()> {
+    let dir = tempdir()?;
+    let personal = Personal::open(dir.path())?;
+    personal.learn("xkhe", "行鹤")?;
+    personal.record("xkhe", "行鹤");
+    wait_for_writes(&personal);
+    let snapshot = personal.words();
+    let db = Connection::open(dir.path().join("user.db"))?;
+    db.execute_batch("BEGIN IMMEDIATE")?;
+    let (tx, rx) = mpsc::channel();
+    personal.remove_async(&snapshot, "xkhe", move |ok| {
+        let _ = tx.send(ok);
+    })?;
+    assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    assert_eq!(personal.session().dictionary(), &snapshot);
+    db.execute_batch("ROLLBACK")?;
+    assert!(rx.recv_timeout(Duration::from_secs(5))?);
+    assert!(personal.words().entries.is_empty());
+    assert_eq!(counts(dir.path()), [("行鹤".into(), 1)]);
+    drop(personal);
+    assert!(Personal::open(dir.path())?.words().entries.is_empty());
+    Ok(())
+}
+
+#[cfg(windows)]
 mod performance;
 mod preferences;
 

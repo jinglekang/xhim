@@ -303,6 +303,29 @@ fn particles_and_long_words_preserve_real_homophones() {
 }
 
 #[test]
+fn exact_and_corrected_leaders_survive_incremental_input_and_commit() {
+    let engine = shared_model();
+    for (keys, word) in [
+        ("hcba", "好吧"),
+        ("aiwwhv", "爱卫会"),
+        ("djbdui", "蛋白石"),
+        ("iijm", "时间"),
+        ("wwuubudp", "为数不多"),
+        ("byuihcrfxb", "不识好人心"),
+        ("moyixptefu", "莫伊谢耶夫"),
+        ("aidamoxk", "AI大模型"),
+        ("ysgittijn", "用Git提交"),
+        ("yehoicbujb", "野火烧不尽"),
+        ("uzigtidcujdm", "瘦成一道闪电"),
+        ("csquyhdjsrjnnh", "熊去氧胆酸胶囊"),
+    ] {
+        let mut input = type_keys(&engine, keys);
+        assert_eq!(input.choice_text(0), Some(word), "{keys}");
+        assert!(matches!(input.apply(Key::Confirm, &engine), Outcome::Commit(s) if s == word));
+    }
+}
+
+#[test]
 fn neighbor_correction_can_win_but_never_overrides_the_off_switch() {
     let engine = shared_model();
     let default = type_keys(&engine, "nuhc");
@@ -426,6 +449,90 @@ fn personal_word_is_both_a_continuous_conversion_and_an_editable_prefix() {
 }
 
 #[test]
+fn only_the_dictionary_prefix_is_removable_in_a_longer_conversion() {
+    let model = shared_model();
+    let mut session = Session::default();
+    session.set_dictionary([("xkhe".into(), "行鹤".into())]);
+    let mut input = Input::new(session, String::new());
+    for ch in "xkheuurufa".chars() {
+        input.apply(Key::Type(ch), &model);
+    }
+    assert_eq!(input.choice_text(0), Some("行鹤输入法"));
+    assert_eq!(input.custom_word(0), None);
+    assert_eq!(
+        (0..input.choice_count())
+            .filter_map(|i| input.custom_word(i))
+            .collect::<Vec<_>>(),
+        [("xkhe", "行鹤")]
+    );
+    assert!(input.custom_word(usize::MAX).is_none());
+    for keys in ["ciku", "xhimver"] {
+        let other = type_keys(&model, keys);
+        assert!((0..other.choice_count()).all(|i| other.custom_word(i).is_none()));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn removal_matches_the_displayed_entry_and_keeps_an_identical_model_candidate() {
+    let model = shared_model();
+    let dir = tempfile::tempdir().unwrap();
+    let personal = Personal::open(dir.path()).unwrap();
+    let editor = Personal::open(dir.path()).unwrap();
+    personal.learn("ciku", "词库").unwrap();
+    let mut input = Input::new(personal.session(), String::new());
+    for ch in "ciku".chars() {
+        input.apply(Key::Type(ch), &model);
+    }
+    assert_eq!(input.custom_word(0), Some(("ciku", "词库")));
+    assert!(!input.remove_custom_word(1, &personal, &model));
+    // Same spelling, but another client upgraded the entry from learned to manual.
+    editor
+        .save(&editor.refresh().unwrap(), Some("ciku"), "ciku", "词库")
+        .unwrap();
+    assert!(!input.remove_custom_word(0, &personal, &model));
+    assert_eq!(input.custom_word(0), Some(("ciku", "词库")));
+    assert!(!personal.words().is_learned("ciku"));
+    assert!(input.remove_custom_word(0, &personal, &model));
+    assert_eq!(input.custom_word(0), None);
+    assert_eq!(input.choice_text(0), Some("词库"));
+    assert_eq!(input.edit.keys(), "ciku");
+    assert_eq!(input.edit.selection(), 4..4);
+    assert!(!editor.refresh().unwrap().entries.contains_key("ciku"));
+    assert!(matches!(input.apply(Key::Confirm, &model), Outcome::Commit(s) if s == "词库"));
+}
+
+#[cfg(windows)]
+#[test]
+fn removing_the_active_word_preserves_context_and_locked_prefixes() {
+    let model = shared_model();
+    let dir = tempfile::tempdir().unwrap();
+    let personal = Personal::open(dir.path()).unwrap();
+    personal.learn("xkhe", "行鹤").unwrap();
+    personal.learn("uurufa", "输入发").unwrap();
+    let mut input = Input::new(personal.session(), "使用".into());
+    for ch in "xkheuurufa".chars() {
+        input.apply(Key::Type(ch), &model);
+    }
+    assert!(matches!(pick(&mut input, &model, "行鹤"), Outcome::Preview));
+    assert_eq!(input.custom_word(0), Some(("uurufa", "输入发")));
+    input.apply(Key::Step(true), &model);
+    assert!(input.remove_custom_word(0, &personal, &model));
+    assert_eq!(input.context, "使用");
+    assert_eq!(input.highlighted, 0);
+    assert_eq!(input.edit.keys(), "xkheuurufa");
+    assert_eq!(input.edit.selection(), 10..10);
+    assert_eq!(input.candidates.prefix, "行鹤");
+    assert_eq!(input.candidates.code, "uurufa");
+    assert_eq!(input.choice_text(0), Some("输入法"));
+    assert_eq!(input.custom_word(0), None);
+    input.apply(Key::Erase(true), &model);
+    assert_eq!(input.candidates.code, "xkheuurufa");
+    assert_eq!(personal.words().entries.len(), 1);
+    assert_eq!(personal.words().entries["xkhe"], "行鹤");
+}
+
+#[test]
 fn choose_partial_word_then_character_and_undo_in_reverse_order() {
     let engine = shared_model();
     let mut input = type_keys(&engine, "uuruxkhe");
@@ -440,6 +547,59 @@ fn choose_partial_word_then_character_and_undo_in_reverse_order() {
     assert_eq!(input.edit.locked().len(), 0);
     input.apply(Key::Erase(true), &engine);
     assert_eq!(input.edit.keys(), "uuruxkh");
+}
+
+#[test]
+fn repeated_explicit_picks_reach_the_first_page_then_become_the_default() {
+    let engine = shared_model();
+    for (code, word) in [("ya", "呀"), ("ua", "啥")] {
+        let dir = tempfile::tempdir().unwrap();
+        let personal = Personal::open(dir.path()).unwrap();
+        let compose = |session| {
+            let mut input = Input::new(session, String::new());
+            for ch in code.chars() {
+                assert!(matches!(
+                    input.apply(Key::Type(ch), &engine),
+                    Outcome::Preview
+                ));
+            }
+            input
+        };
+
+        for picks in 0..50 {
+            let mut input = compose(personal.session());
+            let index = (0..input.choice_count())
+                .find(|&i| input.choice_text(i) == Some(word))
+                .unwrap();
+            if picks == 0 {
+                assert!(index >= DEFAULT_PAGE_SIZE, "{word} should start off-page");
+            }
+            if picks >= 10 {
+                assert!(index < 5, "{word} ranked {} after {picks} picks", index + 1);
+            }
+            if index == 0 {
+                break;
+            }
+            for _ in 0..index / input.page_size() {
+                input.apply(Key::Page(true), &engine);
+            }
+            let key = Key::Pick(index % input.page_size());
+            let Outcome::Commit(text) = input.apply(key, &engine) else {
+                panic!("expected a full commit for {word}");
+            };
+            assert_eq!(text, word);
+            let learning = input.learning(key, &engine, &text).unwrap();
+            assert_eq!(learning.save(&personal), None);
+        }
+
+        drop(personal);
+        let reopened = Personal::open(dir.path()).unwrap();
+        assert!(reopened.words().entries.is_empty());
+        let mut input = compose(reopened.session());
+        assert_eq!(input.choice_text(0), Some(word));
+        assert!(matches!(input.apply(Key::Confirm, &engine), Outcome::Commit(s) if s == word));
+        assert!(input.learning(Key::Confirm, &engine, word).is_none());
+    }
 }
 
 #[test]

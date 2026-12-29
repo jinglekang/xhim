@@ -6,6 +6,7 @@
 
 |程序标签|模型标签|Linux 安装包|
 |---|---|---|
+|[v0.2.2](https://github.com/jinglekang/xhim/releases/tag/v0.2.2)|[model-5739047fd91c](https://github.com/jinglekang/xhim/releases/tag/model-5739047fd91c)|Ubuntu DEB、Arch Linux 原生包|
 |[v0.2.1](https://github.com/jinglekang/xhim/releases/tag/v0.2.1)|[model-5739047fd91c](https://github.com/jinglekang/xhim/releases/tag/model-5739047fd91c)|Ubuntu DEB、Arch Linux 原生包|
 |[v0.2.0](https://github.com/jinglekang/xhim/releases/tag/v0.2.0)|[model-5739047fd91c](https://github.com/jinglekang/xhim/releases/tag/model-5739047fd91c)|Ubuntu DEB、Arch Linux 原生包|
 |[v0.1.9](https://github.com/jinglekang/xhim/releases/tag/v0.1.9)|[model-5739047fd91c](https://github.com/jinglekang/xhim/releases/tag/model-5739047fd91c)|Ubuntu DEB、Arch Linux 原生包|
@@ -26,7 +27,7 @@
 
 1. 核对 `git status -sb`、`git ls-remote --heads --tags origin` 和已有 Release，确认本次要发布的改动、`main` 基点和目标版本。单独提交或推送 `main` 不会触发发布。只有明确要求发版时才推送程序标签。
 2. 更新工作区版本和 `Cargo.lock` 中继承该版本的工作区包，核对锁文件差异。核对模型指纹、三项文件摘要和上表。涉及训练材料或使用方式变化时同步更新[来源与署名](SOURCES.md)及随包许可。
-3. 在仓库根目录使用配套模型运行完整检查。测试使用隔离的个人数据目录。算法和模型变更按[评测说明](BENCHMARKS.md)记录各组结果，保留固定基线。打包或命名改动要在提交前验证最终文件名与工作流一致。
+3. 在仓库根目录使用配套模型运行完整检查。测试使用隔离的个人数据目录。算法和模型变更按[评测说明](BENCHMARKS.md)记录各组结果，保留固定基线。复核本次涉及的专项中仍未首选的样例，区分同音歧义和误纠。用户已确认的预期用自动化断言保护，涉及调频时同时验证重新打开词库后的实际候选顺序。打包或命名改动要在提交前验证最终文件名与工作流一致。
 
 ```powershell
 $env:CARGO_TARGET_DIR = Join-Path $PWD 'target/codex'

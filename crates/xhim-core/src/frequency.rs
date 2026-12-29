@@ -1,5 +1,5 @@
 //! Personal scores only apply to exact, already recalled candidates.
-use crate::Candidate;
+use crate::{Candidate, Engine};
 use std::{
     collections::HashMap,
     sync::{
@@ -41,9 +41,68 @@ impl Weight {
             },
         }
     }
+}
 
-    fn bonus(self, time: i64) -> f64 {
-        (0.75 * self.at(time).ln_1p()).min(1.2)
+// A preference transferred to a different phrase or context is weak evidence.
+// Only repeated choices for the entire input can discount its original gap.
+const TRANSFER_LIMIT: f64 = 1.2;
+const PRIOR_PICKS: f64 = 4.;
+
+fn bonus(mass: f64) -> f64 {
+    0.75 * mass.ln_1p()
+}
+
+fn supported(engine: &Engine, code: &str, row: &Candidate, offsets: &[u8; 65]) -> bool {
+    if code.len() == 2
+        || row.text.contains(|c: char| c.is_ascii_alphabetic())
+        || engine.has_direct_word(code, &row.text)
+        || engine
+            .lm
+            .as_ref()
+            .and_then(|lm| lm.word_score(code, &row.text))
+            .is_some_and(|s| s >= 6.)
+    {
+        return true;
+    }
+    // Known words must cover the entire spelling. Consecutive pairs
+    // can also support a phrase whose best segmentation ends in a single.
+    code.len() > 4
+        && ((!row.parts.is_empty() && row.parts.iter().all(|part| part.len() >= 4))
+            || (0..=code.len() - 4).step_by(2).all(|i| {
+                let pair = &row.text[offsets[i] as usize..offsets[i + 4] as usize];
+                engine.has_direct_word(&code[i..i + 4], pair)
+            }))
+}
+
+fn adjustment(
+    best: f64,
+    full: f64,
+    gap: f64,
+    single: bool,
+    contextual: bool,
+    supported: impl FnOnce() -> bool,
+) -> f64 {
+    let scale = if single { 0.5 } else { 1. };
+    let ordinary = scale * bonus(best).min(TRANSFER_LIMIT);
+    // A standalone character must not overturn a continuation such as
+    // a question ending. Its gain stays strictly below the original gap.
+    if contextual && single && gap > 0. {
+        let gain = scale * bonus(full);
+        return gap * gain / (gap + gain);
+    }
+    if full <= PRIOR_PICKS {
+        return ordinary;
+    }
+
+    // Count the opening picks as the model's prior. Later choices reduce
+    // the original gap as well as contributing a logarithmic preference.
+    let trust = (full - PRIOR_PICKS) / (1. + full);
+    if !contextual && supported() {
+        scale * bonus(full) + trust * gap
+    } else {
+        // Split spellings and preferences carried into a new context can
+        // narrow a large gap without overturning the contextual winner.
+        ordinary + trust * (gap - ordinary).max(0.)
     }
 }
 
@@ -184,7 +243,7 @@ impl Frequencies {
             .is_some_and(|key| self.counts.read().unwrap().entries.contains_key(key))
     }
 
-    pub fn adjust(&self, code: &str, rows: &mut [Candidate]) {
+    pub fn adjust(&self, engine: &Engine, code: &str, window: &str, rows: &mut [Candidate]) {
         if !(2..=64).contains(&code.len()) || !code.bytes().all(|b| b.is_ascii_lowercase()) {
             return;
         }
@@ -209,6 +268,16 @@ impl Frequencies {
         if starts == 0 {
             return;
         }
+        // Candidates are not sorted until after personalization. Compute the
+        // reference before mutating any row, and only for a possible full hit.
+        let first = if code.len() <= MAX_KEYS && spans[0] & (1 << (code.len() - 1)) != 0 {
+            rows.iter()
+                .map(|row| row.cost)
+                .fold(f64::INFINITY, f64::min)
+        } else {
+            // Substring matches use only the bounded transfer bonus.
+            0.
+        };
         let time = now();
         for row in rows.iter_mut().filter(|row| row.kind == "exact") {
             let Some(offsets) = offsets(code, &row.text) else {
@@ -216,6 +285,7 @@ impl Frequencies {
             };
             let mut positions = starts;
             let mut best: f64 = 0.;
+            let mut full = 0.;
             while positions != 0 {
                 let start = positions.trailing_zeros() as usize;
                 positions &= positions - 1;
@@ -234,12 +304,25 @@ impl Frequencies {
                     if let Some(key) = encode(&code[start..end], word, &mut buf)
                         && let Some(weight) = counts.entries.get(key)
                     {
-                        best = best.max(weight.bonus(time));
+                        let mass = weight.at(time);
+                        best = best.max(mass);
+                        if start == 0 && end == code.len() {
+                            full = mass;
+                        }
                     }
                 }
             }
             // Overlaps and repetitions must not multiply a personal preference.
-            row.cost -= if code.len() == 2 { best * 0.5 } else { best };
+            if best > 0. {
+                row.cost -= adjustment(
+                    best,
+                    full,
+                    row.cost - first,
+                    code.len() == 2,
+                    !window.is_empty(),
+                    || supported(engine, code, row, &offsets),
+                );
+            }
         }
     }
 }
@@ -339,16 +422,16 @@ mod tests {
     }
 
     #[test]
-    fn bounded_bonus_fades_and_does_not_reactivate_old_counts() {
+    fn accumulated_bonus_fades_and_does_not_reactivate_old_counts() {
         let mut w = Weight::default();
         for _ in 0..20 {
             w = w.selected(1);
         }
-        assert_eq!(w.bonus(1), 1.2);
+        assert!(bonus(w.at(1)) > bonus(4.));
         assert_eq!(w.at(1 + HALF_LIFE as i64), 10.);
         assert_eq!(w.selected(0).last, 1);
         let later = 1 + 12 * HALF_LIFE as i64;
-        assert!(w.bonus(later) < 0.01);
+        assert!(bonus(w.at(later)) < 0.01);
         assert!(w.selected(later).mass < 1.01);
     }
 }

@@ -87,10 +87,12 @@ struct Selection {
     time: i64,
 }
 
+type EditDone = Box<dyn FnOnce(Result<bool>) + Send>;
+
 enum Command {
     Select(Selection),
     // Both None requests a dictionary refresh, even during a frequency retry.
-    Edit(Option<Word>, Option<Word>, Sender<Result<bool>>),
+    Edit(Option<Word>, Option<Word>, EditDone),
 }
 
 #[derive(Default)]
@@ -136,16 +138,28 @@ impl Personal {
     }
 
     pub fn session(&self) -> Session {
-        Session::with_dictionary(self.words().entries).with_frequencies(self.index.scores.clone())
+        let mut session = Session::default().with_frequencies(self.index.scores.clone());
+        session.set_words(self.words());
+        session
+    }
+
+    fn queue_edit(&self, old: Option<Word>, new: Option<Word>, done: EditDone) -> Result<()> {
+        self.queue
+            .as_ref()
+            .unwrap()
+            .send(Command::Edit(old, new, done))
+            .map_err(|_| anyhow::anyhow!("个人词库不可用"))
     }
 
     fn edit(&self, old: Option<Word>, new: Option<Word>) -> Result<bool> {
         let (tx, rx) = mpsc::channel();
-        self.queue
-            .as_ref()
-            .unwrap()
-            .send(Command::Edit(old, new, tx))
-            .map_err(|_| anyhow::anyhow!("个人词库不可用"))?;
+        self.queue_edit(
+            old,
+            new,
+            Box::new(move |result| {
+                let _ = tx.send(result);
+            }),
+        )?;
         rx.recv().context("个人词库不可用")?
     }
 
@@ -173,6 +187,22 @@ impl Personal {
             }),
         )?;
         Ok(())
+    }
+
+    /// The popup also services the editor's IPC. Only post a notification
+    /// from this callback, which runs on the SQLite worker after the edit.
+    #[cfg(windows)]
+    pub fn remove_async(
+        &self,
+        snapshot: &Dictionary,
+        code: &str,
+        done: impl FnOnce(bool) + Send + 'static,
+    ) -> Result<()> {
+        self.queue_edit(
+            Some(snapshot.original(code)?),
+            None,
+            Box::new(move |result| done(result.is_ok())),
+        )
     }
 
     pub fn remove(&self, snapshot: &Dictionary, code: &str) -> Result<()> {

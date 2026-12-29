@@ -552,6 +552,75 @@ fn best_chinese(rows: &[Candidate], len: usize) -> Option<&Candidate> {
         .filter(|first| is_full_chinese(first, len))
 }
 
+// The word ranker compares readings of a single spelling. Move all
+// corrections by the same amount so that these within-spelling bonuses
+// do not turn a weak collection of characters into a confident word.
+pub(super) fn correction_offset(
+    engine: &super::Engine,
+    raw: &str,
+    rows: &[Candidate],
+    anchor: f64,
+    calibrated: bool,
+    correction_led: bool,
+) -> f64 {
+    let (Some(first), Some(lm), Some(rank)) = (
+        rows.iter()
+            .min_by(|a, b| a.cost.total_cmp(&b.cost))
+            .filter(|r| r.kind == "exact" && !r.syllables.is_empty()),
+        &engine.lm,
+        &engine.rank,
+    ) else {
+        return 0.;
+    };
+    let movement = (first.cost - anchor).min(0.);
+    if !is_full_chinese(first, raw.len()) {
+        // A guessed Latin fragment can improve the segmentation score
+        // without explaining a typo. Keep established terms competitive.
+        return if correction_led && !engine.lex.has_pinned_term(&first.text) {
+            movement
+        } else {
+            0.
+        };
+    }
+    let direct = engine.has_direct_word(raw, &first.text)
+        || rows.iter().any(|r| {
+            r.kind == "exact"
+                && r.parts.len() == 1
+                && r.cost <= first.cost + 0.5
+                && is_full_chinese(r, raw.len())
+        });
+    if direct {
+        // Only break a near tie with a leading correction. Sparse pairs
+        // already have a lexical prior, so count only excess word evidence.
+        if !correction_led {
+            return 0.;
+        }
+        if calibrated {
+            return movement
+                + lm.word_score(raw, &first.text)
+                    .map_or(0., |s| (s - 10.).clamp(0., 1.));
+        }
+        return 1.;
+    }
+    if rank
+        .dialogue
+        .get(raw)
+        .is_some_and(|v| v.iter().any(|(word, _)| word == &first.text))
+        || first.text.ends_with(|ch| rank.endings.contains_key(&ch))
+            && engine
+                .language
+                .as_ref()
+                .is_some_and(|l| l.grammar.observed(&first.text) > 0.)
+    {
+        return 0.;
+    }
+    // Only a known weak word score counts against the typed reading.
+    // The whole-word model need not cover a longer phrase.
+    movement
+        - lm.word_score(raw, &first.text)
+            .map_or(0., |s| 0.5 * (6. - s).clamp(0., 2.))
+}
+
 // Both spans must be plausible. A strong first word cannot lend all of its
 // evidence to an arbitrary ending. Compare this split with the whole word
 // as alternatives, never summing their overlapping evidence.

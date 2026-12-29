@@ -69,6 +69,12 @@ pub(crate) struct Edge {
     pub base: Option<String>,
 }
 impl Lexicon {
+    pub(super) fn has_pinned_term(&self, text: &str) -> bool {
+        super::WORD
+            .find_iter(text)
+            .any(|m| self.pinned.contains(&m.as_str().to_ascii_lowercase()))
+    }
+
     pub fn read(data: &[u8]) -> Result<Self> {
         let mut lex: Self = serde_json::from_slice(data)?;
         lex.technical.validate()?;

@@ -5,6 +5,9 @@
 #include <fcitx-utils/utf8.h>
 #include <fcitx/addonfactory.h>
 #include <fcitx/addonmanager.h>
+#if __has_include(<fcitx/candidateaction.h>)
+#include <fcitx/candidateaction.h>
+#endif
 #include <fcitx/candidatelist.h>
 #include <fcitx/inputcontext.h>
 #include <fcitx/inputmethodengine.h>
@@ -95,6 +98,50 @@ void checkVersion(Editor &ic) {
     assert(list->candidate(0).text().toString().starts_with("行鹤 "));
     assert(list->candidate(1).text().toString().starts_with("模型 "));
 }
+
+#if __has_include(<fcitx/candidateaction.h>)
+void checkRemoval(Editor &ic) {
+    ic.type("xkhe");
+    auto old = ic.list();
+    auto *actions = old->toActionable();
+    const auto &custom = old->candidate(0);
+    assert(custom.text().toString() == "行鹤" && actions && actions->hasAction(custom));
+    auto menu = actions->candidateActions(custom);
+    assert(menu.size() == 1 && menu[0].text() == "删除自定义词");
+    const auto id = menu[0].id();
+    actions->triggerAction(custom, id + 1);
+    assert(ic.list() == old);
+    ic.type("uurufa");
+    auto list = ic.list();
+    const auto before = ic.preedit();
+    actions->triggerAction(custom, id); // An old menu cannot remove a new candidate.
+    assert(ic.list() == list && !actions->hasAction(custom));
+    auto *active = list->toActionable();
+    assert(active && !active->hasAction(list->candidate(0)));
+    assert(active->candidateActions(list->candidate(0)).empty());
+    auto *rows = list->toBulk();
+    for (int i = 0; i < rows->totalSize(); ++i) {
+        const auto &prefix = rows->candidateFromAll(i);
+        if (prefix.text().toString() != "行鹤") {
+            continue;
+        }
+        assert(active->hasAction(prefix));
+        active->triggerAction(prefix, id);
+        assert(ic.list() && ic.list() != list && ic.preedit() == before && ic.committed.empty());
+        assert(ic.send(FcitxKey_Escape));
+        ic.expect("");
+        ic.type("xkhe");
+        auto current = ic.list();
+        assert(!current->toActionable()->hasAction(current->candidate(0)));
+        // Leave the same learned word for the package's persistence check.
+        ic.click("行");
+        ic.click("鹤");
+        ic.expect("行鹤");
+        return;
+    }
+    assert(false && "missing custom prefix");
+}
+#endif
 
 void fallback(Instance &instance) {
     Editor ic(instance);
@@ -509,6 +556,9 @@ void test(Instance &instance) {
     other.expect("行鹤");
     other.type("xkheuurufa ");
     other.expect("行鹤输入法");
+#if __has_include(<fcitx/candidateaction.h>)
+    checkRemoval(other);
+#endif
     fallback(instance);
     settings(instance);
     shiftInput(instance);

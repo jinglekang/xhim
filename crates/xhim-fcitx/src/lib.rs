@@ -155,30 +155,32 @@ impl State {
                     ..View::default()
                 }
             }
-            Outcome::Preview => {
-                self.choices.clear();
-                self.choices.extend(
-                    (0..input.choice_count()).map(|i| Bytes::from(input.choice_text(i).unwrap())),
-                );
-                let raw = input.edit.selection();
-                let selection = input.display.byte_selection(raw.clone());
-                View {
-                    preedit: input.display.text.as_str().into(),
-                    choices: self.choices.as_ptr(),
-                    count: self.choices.len(),
-                    page_size: input.page_size(),
-                    highlighted: input.highlighted,
-                    start: selection.start,
-                    end: selection.end,
-                    cursor: if input.cursor == raw.start {
-                        selection.start
-                    } else {
-                        selection.end
-                    },
-                    digits: input.digits,
-                    ..View::default()
-                }
-            }
+            Outcome::Preview => self.preview(),
+        }
+    }
+
+    fn preview(&mut self) -> View {
+        let input = self.input.as_ref().unwrap();
+        self.choices.clear();
+        self.choices
+            .extend((0..input.choice_count()).map(|i| Bytes::from(input.choice_text(i).unwrap())));
+        let raw = input.edit.selection();
+        let selection = input.display.byte_selection(raw.clone());
+        View {
+            preedit: input.display.text.as_str().into(),
+            choices: self.choices.as_ptr(),
+            count: self.choices.len(),
+            page_size: input.page_size(),
+            highlighted: input.highlighted,
+            start: selection.start,
+            end: selection.end,
+            cursor: if input.cursor == raw.start {
+                selection.start
+            } else {
+                selection.end
+            },
+            digits: input.digits,
+            ..View::default()
         }
     }
 }
@@ -298,6 +300,37 @@ unsafe extern "C" fn xhim_key(
         *view = View::default();
         true
     })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn xhim_custom_word(state: &State, index: usize) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        state
+            .input
+            .as_ref()
+            .is_some_and(|input| input.custom_word(index).is_some())
+    }))
+    .unwrap_or(false)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn xhim_remove_custom_word(
+    model: &Model,
+    state: &mut State,
+    index: usize,
+    view: &mut View,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        let (Some(input), Some(personal)) = (&mut state.input, &model.personal) else {
+            return false;
+        };
+        let removed = input.remove_custom_word(index, personal, &model.engine);
+        // The dictionary can change while a menu is open. Publish the current
+        // choices even when the original entry no longer matches.
+        *view = state.preview();
+        removed
+    }))
+    .unwrap_or(false)
 }
 
 #[unsafe(no_mangle)]

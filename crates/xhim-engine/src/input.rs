@@ -14,6 +14,13 @@ pub use xhim_ipc::{
 };
 const MAX_KEYS: usize = 256;
 
+#[cfg(windows)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CustomWord {
+    pub snapshot: xhim_core::words::Dictionary,
+    pub code: String,
+}
+
 pub enum Outcome {
     Preview,
     Commit(String),
@@ -215,6 +222,48 @@ impl Input {
         })
     }
 
+    /// Use the exact entry behind this absolute choice, including its original
+    /// manual/learned status. The settings window may have edited it since.
+    pub fn custom_word(&self, index: usize) -> Option<(&str, &str)> {
+        let (code, text) = self
+            .candidates
+            .custom_word(&self.choices.get(index)?.target)?;
+        let (key, saved) = self
+            .session
+            .dictionary()
+            .entries
+            .get_key_value(&code.to_ascii_lowercase())?;
+        (saved == text).then_some((key, saved))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn custom_word_snapshot(&self, index: usize) -> Option<CustomWord> {
+        let (code, _) = self.custom_word(index)?;
+        Some(CustomWord {
+            snapshot: self.session.dictionary().clone(),
+            code: code.into(),
+        })
+    }
+
+    pub fn remove_custom_word(
+        &mut self,
+        index: usize,
+        personal: &Personal,
+        engine: &Engine,
+    ) -> bool {
+        let Some((code, _)) = self.custom_word(index) else {
+            return false;
+        };
+        let removed = personal.remove(self.session.dictionary(), code).is_ok();
+        self.reload_words(personal);
+        self.recompute(engine);
+        removed
+    }
+
+    pub(crate) fn reload_words(&mut self, personal: &Personal) {
+        self.session.set_words(personal.words());
+    }
+
     pub fn page_size(&self) -> usize {
         // The version panel is read-only and always fits on one page.
         self.settings.page_size().max(self.info.len())
@@ -262,6 +311,11 @@ impl Input {
         match key {
             Digits => {
                 self.digits = !self.digits;
+                return Outcome::Preview;
+            }
+            #[cfg(windows)]
+            RefreshWords => {
+                self.recompute(engine);
                 return Outcome::Preview;
             }
             Cancel => return Outcome::Cancel,
@@ -370,6 +424,11 @@ impl Input {
         if !matches!(key, Move(..)) {
             self.cursor = self.edit.selection().end;
         }
+        self.recompute(engine);
+        Outcome::Preview
+    }
+
+    fn recompute(&mut self, engine: &Engine) {
         self.highlighted = 0;
         self.info.clear();
         if self.edit.keys() == "xhimver" && self.edit.locked().next().is_none() {
@@ -386,6 +445,5 @@ impl Input {
             self.choices = engine.choices(&self.edit, &self.candidates);
         }
         self.update_display();
-        Outcome::Preview
     }
 }

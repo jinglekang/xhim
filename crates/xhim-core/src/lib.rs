@@ -777,6 +777,7 @@ impl Engine {
         let mut offset = None;
         let (mut before, mut after) = (f64::INFINITY, f64::INFINITY);
         let mut rows = Vec::new();
+        let mut corrections = Vec::new();
         for mut r in pool {
             if analysis.is_some() {
                 r.row.cost = r.search_cost;
@@ -793,11 +794,11 @@ impl Engine {
                 r.row.cost = pred + *offset.get_or_insert(r.row.cost - pred);
                 if r.row.kind == "exact" {
                     r.row.cost -= self.term_bonus(&r, &features);
+                    before = before.min(r.row.cost);
                     if calibrate && let Some(language) = &self.language {
-                        before = before.min(r.row.cost);
                         r.row.cost -= ranker.pair_prior(language, &r);
-                        after = after.min(r.row.cost);
                     }
+                    after = after.min(r.row.cost);
                 }
             }
             // A short-code edge spans the entire query. In a partial edge only
@@ -819,13 +820,12 @@ impl Engine {
                 r.ends &= r.ends - 1;
                 start = end;
             }
-            rows.push(r.row);
-        }
-        // Neighbor corrections use the search cost, not the pair prior.
-        // Keep their margin to the best exact route on the same scale.
-        if options.correct && after < before {
-            for row in rows.iter_mut().filter(|r| r.kind == "correct") {
-                row.cost -= before - after;
+            // Corrections use a different spelling. They cannot supply the
+            // best reading, segmentation or context for the typed keys.
+            if r.row.kind == "correct" {
+                corrections.push(r.row);
+            } else {
+                rows.push(r.row);
             }
         }
         if raw == k {
@@ -846,6 +846,19 @@ impl Engine {
                 ranking::recover(raw, context, &mut rows, &self.lex, lm, &language.topics);
             }
         }
+        if !corrections.is_empty() && after.is_finite() {
+            let adjustment = ranking::correction_offset(
+                self,
+                raw,
+                &rows,
+                after,
+                calibrate,
+                corrections.iter().any(|r| r.cost < before),
+            );
+            for row in &mut corrections {
+                row.cost += (after - before) + adjustment;
+            }
+        }
         if let Some(language) = self.language.as_ref() {
             language::continue_clause(language, raw, window, context, &mut rows);
             if let Some(ranker) = &self.rank {
@@ -856,8 +869,11 @@ impl Engine {
             ranker.dialogue_tail(self, lm, raw, context, &mut rows);
             ranker.continue_input(self, lm, raw, context, &mut rows);
         }
+        // Context may still change the winner. Personal selection counts
+        // must see the actual competition, including neighbor spellings.
+        rows.extend(corrections);
         if let Some(scores) = preferences.and_then(|p| p.frequencies.as_ref()) {
-            scores.adjust(raw, &mut rows);
+            scores.adjust(self, raw, window, &mut rows);
         }
         let preferred = preferences.and_then(|p| p.temporary.get(&k));
         for r in &mut rows {
@@ -896,7 +912,7 @@ impl Engine {
             // ranking pass. Keep them in this tier, ordered by preference.
             if let Some(scores) = preferences.and_then(|p| p.frequencies.as_ref()) {
                 let more = &mut rows[tail..];
-                scores.adjust(raw, more);
+                scores.adjust(self, raw, window, more);
                 more.sort_by(|a, b| a.cost.total_cmp(&b.cost));
             }
             if let Some(i) = rows.iter().position(|r| Some(&r.text) == preferred) {

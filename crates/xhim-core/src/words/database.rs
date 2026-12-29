@@ -466,10 +466,8 @@ impl Database {
                         }
                     }
                 }
-                Ok(Command::Edit(None, None, tx)) => reply = Some(tx),
-                Ok(Command::Edit(old, new, tx)) => {
-                    let _ = tx.send(self.edit(old, new));
-                }
+                Ok(Command::Edit(None, None, done)) => reply = Some(done),
+                Ok(Command::Edit(old, new, done)) => done(self.edit(old, new)),
                 Err(RecvTimeoutError::Timeout) => idle = true,
                 Err(RecvTimeoutError::Disconnected) => {
                     let result = self.flush(&mut pending);
@@ -501,8 +499,8 @@ impl Database {
                 };
             }
             let words = self.sync(idle);
-            if let Some(tx) = reply {
-                let _ = tx.send(
+            if let Some(done) = reply {
+                done(
                     words
                         .map(|_| false)
                         .map_err(|e| PersonalError::classify(&e).into()),

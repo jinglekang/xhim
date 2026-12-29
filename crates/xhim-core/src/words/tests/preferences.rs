@@ -43,6 +43,149 @@ fn single_word_mixed_and_extended_preferences_survive_restart() -> Result<()> {
 }
 
 #[test]
+fn complete_words_keep_learning_beyond_the_first_few_selections() -> Result<()> {
+    let engine = model();
+    let dir = tempdir()?;
+    let personal = Personal::open(dir.path())?;
+    let mut session = personal.session();
+    for (keys, word) in [("uiys", "试用"), ("jmli", "简历"), ("buzdxm", "不再现")] {
+        let mut edit = crate::Preedit::default();
+        assert!(edit.replace(0..0, keys));
+        let mut previous = f64::INFINITY;
+        for picks in 0..=32 {
+            let r = session.compose_edit(&engine, &edit, "", true);
+            let cost = r.items.iter().find(|r| r.text == word).unwrap().cost;
+            assert!(
+                cost < previous,
+                "{word} stopped improving after {picks} picks"
+            );
+            previous = cost;
+            if r.text(0) == word {
+                assert!(picks > 4);
+                break;
+            }
+            assert!(picks < 32, "{word} never reached first place");
+            assert_eq!(edit.alternatives(&engine, &r, word), [(keys, word)]);
+            personal.record(keys, word);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn mixed_preference_compares_against_the_unmodified_best_cost() -> Result<()> {
+    let engine = model();
+    let dir = tempdir()?;
+    let personal = Personal::open(dir.path())?;
+    let row = |text: &str, cost| crate::Candidate {
+        text: text.into(),
+        parts: vec!["uiys".into(), "id".into()],
+        syllables: vec![0..2, 2..4],
+        kind: "exact",
+        cost,
+    };
+    let gap = |context: &str, reverse| {
+        let mut rows = [row("使用ID", 15.), row("使用id", 10.)];
+        if reverse {
+            rows.reverse();
+        }
+        personal
+            .index
+            .scores
+            .adjust(&engine, "uiysid", context, &mut rows);
+        if reverse {
+            rows.reverse();
+        }
+        rows[0].cost - rows[1].cost
+    };
+    for _ in 0..4 {
+        personal.record("uiysid", "使用ID");
+    }
+    let initial = gap("", false);
+    assert!(initial > 0.);
+    for _ in 4..50 {
+        personal.record("uiysid", "使用ID");
+    }
+    let learned = gap("", false);
+    assert!(learned < 0.);
+    assert!((learned - gap("", true)).abs() < 1e-5);
+    for prefix in ["请", "你好，"] {
+        let remaining = gap(prefix, false);
+        assert!(remaining > 0. && remaining < initial);
+    }
+    Ok(())
+}
+
+#[test]
+fn standalone_history_respects_committed_text_and_spelling_evidence() -> Result<()> {
+    let engine = model();
+    let dir = tempdir()?;
+    let personal = Personal::open(dir.path())?;
+    let mut session = personal.session();
+    let weak = [
+        ("ciku", "此库", "词库"),
+        ("xkhe", "行和", "星河"),
+        ("buzdxm", "不再显", "不在线"),
+    ];
+    for _ in 0..100 {
+        personal.record("ma", "马");
+        personal.record("jijm", "纪检");
+        for (keys, text, _) in weak {
+            personal.record(keys, text);
+        }
+    }
+    for (prefix, expected) in [
+        ("好", "吗"),
+        ("在", "吗"),
+        ("验证", "码"),
+        ("二维", "码"),
+        ("干", "嘛"),
+    ] {
+        assert_eq!(
+            session.compose(&engine, "ma", prefix, true).text(0),
+            expected,
+            "{prefix}"
+        );
+    }
+    for (keys, text, expected) in weak {
+        let r = session.compose(&engine, keys, "", true);
+        assert_eq!(r.text(0), expected);
+        assert!(r.rank(text).is_some(), "{text}");
+    }
+    assert_eq!(
+        session.compose(&engine, "jijm", "交通", false).text(0),
+        "基建"
+    );
+    Ok(())
+}
+
+#[test]
+fn saved_short_reply_stays_first_with_neighbor_correction_after_restart() -> Result<()> {
+    let engine = model();
+    let dir = tempdir()?;
+    let personal = Personal::open(dir.path())?;
+    // Replay the preferences saved when the correction used to win.
+    for _ in 0..10 {
+        personal.record("hcba", "好吧");
+    }
+    drop(personal);
+    assert_eq!(counts(dir.path()), [("好吧".into(), 10)]);
+
+    let reopened = Personal::open(dir.path())?;
+    let mut session = reopened.session();
+    let mut edit = crate::Preedit::default();
+    assert!(edit.replace(0..0, "hcba"));
+    let result = session.compose_edit(&engine, &edit, "", true);
+    let choices = engine.choices(&edit, &result);
+    assert!(matches!(choices[0].target, crate::Choice::Whole(0)));
+    assert_eq!(result.text(0), "好吧");
+    let fresh = Session::default().compose(&engine, "hcba", "", true);
+    assert_eq!(fresh.text(0), "好吧");
+    assert!(result.items[0].cost < fresh.items[0].cost);
+    Ok(())
+}
+
+#[test]
 fn learned_word_competes_in_longer_input_without_saving_the_sentence() -> Result<()> {
     let model = model();
     let dir = tempdir()?;
@@ -155,6 +298,7 @@ fn short_preferences_do_not_stack_or_match_inside_an_identifier() -> Result<()> 
     use crate::Candidate;
     let dir = tempdir()?;
     let personal = Personal::open(dir.path())?;
+    let engine = model();
     let score = |code: &str, text: &str| {
         let mut row = Candidate {
             text: text.into(),
@@ -166,7 +310,7 @@ fn short_preferences_do_not_stack_or_match_inside_an_identifier() -> Result<()> 
         personal
             .index
             .scores
-            .adjust(code, std::slice::from_mut(&mut row));
+            .adjust(&engine, code, "前文", std::slice::from_mut(&mut row));
         -row.cost
     };
     for _ in 0..10 {

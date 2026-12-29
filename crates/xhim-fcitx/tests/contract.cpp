@@ -32,6 +32,8 @@ History *xhim_history_create() { ++liveHistory; return new History; }
 void xhim_history_destroy(History *p) { --liveHistory; delete p; }
 void xhim_history_edit(History *, const char *) {}
 void xhim_committed(const Model *, State *, History *) { ++commits; }
+bool xhim_custom_word(const State *, size_t) { return false; }
+bool xhim_remove_custom_word(const Model *, State *, size_t, View *) { return false; }
 bool xhim_key(const Model *, State *state, History *, const char *symbol, bool,
               const char *context, int, View *view) {
     hadContext = context;

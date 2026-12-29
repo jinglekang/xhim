@@ -67,8 +67,9 @@ pub enum Reply {
     Saved,
 }
 
-// Post only row/page actions to the TSF thread. Text travels exclusively over the pipe.
+// Only post selection and refresh actions to the TSF thread. Text travels exclusively over the pipe.
 pub const ACTION: u32 = 0x8000 + 1;
 // Paging actions must never overlap an available candidate row.
 pub const PREVIOUS: usize = MAX_PAGE_SIZE;
 pub const NEXT: usize = MAX_PAGE_SIZE + 1;
+pub const REFRESH_WORDS: usize = MAX_PAGE_SIZE + 2;

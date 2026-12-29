@@ -92,6 +92,9 @@ pub enum Key {
         confirm: bool,
     },
     Confirm,
+    /// Read the latest local dictionary after a candidate menu edit.
+    #[cfg(windows)]
+    RefreshWords,
     Step(bool),
     Page(bool),
     Move(Direction, bool),

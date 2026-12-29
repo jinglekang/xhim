@@ -3,7 +3,7 @@ mod preedit;
 pub use choices::{Choice, ChoiceKind, RankedChoice};
 pub use preedit::{Preedit, WordPrefix};
 
-use super::{Candidate, Engine, QueryOptions, add_raw, is_code};
+use super::{Candidate, Engine, QueryOptions, add_raw, is_code, words::Dictionary};
 use regex::Regex;
 use std::ops::Range;
 use std::{
@@ -240,6 +240,20 @@ impl Engine {
     }
 }
 impl Composition {
+    /// A sentence using a custom word is not itself a dictionary entry.
+    pub fn custom_word(&self, choice: &Choice) -> Option<(&str, &str)> {
+        match choice {
+            Choice::Whole(i) => {
+                let row = self.items.get(*i)?;
+                (row.kind == "custom").then_some((&self.code, &row.text))
+            }
+            Choice::Prefix(prefix) => {
+                let saved = self.personal_prefix.as_ref()?;
+                (prefix == saved).then_some((&saved.code, &saved.text))
+            }
+        }
+    }
+
     fn append(&mut self, row: &Candidate, before: bool, offset: usize) {
         let spans = row
             .syllables
@@ -309,7 +323,7 @@ pub struct Session {
     cache: HashMap<(String, String, bool), Decoded>,
     version: String,
     preferences: crate::frequency::Preferences,
-    pins: Arc<BTreeMap<String, String>>,
+    dictionary: Dictionary,
 }
 
 impl Session {
@@ -318,25 +332,24 @@ impl Session {
         self
     }
 
-    pub fn with_dictionary(pins: Arc<BTreeMap<String, String>>) -> Self {
-        Self {
-            pins,
-            ..Self::default()
-        }
+    pub fn dictionary(&self) -> &Dictionary {
+        &self.dictionary
     }
 
-    pub fn set_pins(&mut self, pins: Arc<BTreeMap<String, String>>) {
-        self.pins = pins;
+    pub fn set_words(&mut self, dictionary: Dictionary) {
+        self.dictionary = dictionary;
         self.cache.clear();
     }
 
     pub fn set_dictionary(&mut self, words: impl IntoIterator<Item = (String, String)>) {
-        self.set_pins(Arc::new(
+        let mut dictionary = Dictionary::default();
+        dictionary.entries = Arc::new(
             words
                 .into_iter()
                 .map(|(k, v)| (k.to_ascii_lowercase(), v))
                 .collect(),
-        ));
+        );
+        self.set_words(dictionary);
     }
     pub fn remember(&mut self, code: &str, text: &str) {
         if !code.is_empty() {
@@ -443,15 +456,16 @@ impl Session {
                 .cloned()
                 .unwrap_or_else(|| {
                     let lower = s.to_ascii_lowercase();
+                    let pins = &self.dictionary.entries;
                     let mut items = engine.decode(
                         s,
                         &key.1,
                         options,
                         Some(&self.preferences),
-                        (!self.pins.is_empty()).then_some(self.pins.as_ref()),
+                        (!pins.is_empty()).then_some(pins.as_ref()),
                     );
                     let mut promoted_pin = false;
-                    if let Some(pin) = self.pins.get(&lower) {
+                    if let Some(pin) = pins.get(&lower) {
                         promoted_pin = items.first().is_some_and(|row| &row.text != pin);
                         items.retain(|r| &r.text != pin);
                         items.insert(
@@ -482,7 +496,7 @@ impl Session {
                 result.active = chunk.range;
                 result.code = s.into();
                 result.personal_prefix = engine
-                    .personal_words(s, &self.pins)
+                    .personal_words(s, &self.dictionary.entries)
                     .rfind(|(end, _)| *end < s.len())
                     .map(|(end, text)| WordPrefix {
                         code: s[..end].into(),

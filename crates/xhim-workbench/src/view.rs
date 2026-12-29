@@ -69,7 +69,7 @@ impl Workbench {
         if let Some(saved) = self.trial.word_update() {
             self.reload_words();
             if !saved {
-                self.notice = "已上屏，未能保存新词。请检查本机词库".into();
+                self.notice = "自定义词未能更新，请检查本机词库".into();
             }
         }
         let (width, height) = ui.window_size();

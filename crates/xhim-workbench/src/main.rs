@@ -324,7 +324,7 @@ impl Workbench {
     fn reload_words(&mut self) {
         match self.store.personal.refresh() {
             Ok(words) => {
-                self.personal.set_pins(words.entries);
+                self.personal.set_words(words);
                 if self.use_personal {
                     // Recompute once after the editor has restored its text selection.
                     self.last = None;

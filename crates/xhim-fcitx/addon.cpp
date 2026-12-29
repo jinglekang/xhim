@@ -4,6 +4,9 @@
 #include <fcitx-utils/utf8.h>
 #include <fcitx/addonfactory.h>
 #include <fcitx/addonmanager.h>
+#if __has_include(<fcitx/candidateaction.h>)
+#include <fcitx/candidateaction.h>
+#endif
 #include <fcitx/candidatelist.h>
 #include <fcitx/inputcontext.h>
 #include <fcitx/inputcontextmanager.h>
@@ -19,6 +22,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 // Fcitx changed its XDG path API from strings to filesystem paths.
 #if __has_include(<fcitx-utils/standardpaths.h>)
@@ -70,6 +74,8 @@ void xhim_history_edit(History *, const char *symbol);
 bool xhim_key(const Model *, State *, History *, const char *symbol, bool shift, const char *context,
               int selected, View *);
 void xhim_committed(const Model *, State *, History *);
+bool xhim_custom_word(const State *, size_t index);
+bool xhim_remove_custom_word(const Model *, State *, size_t index, View *);
 }
 
 using ModelPtr = std::unique_ptr<Model, decltype(&xhim_unload)>;
@@ -131,10 +137,37 @@ public:
     void select(InputContext *ic) const override;
 
 private:
+    friend class WordActions;
     Xhim &engine_;
     CandidateList &list_;
     int index_;
 };
+
+// The action API arrived in 5.1.10. Rendering a menu is up to the panel.
+#if __has_include(<fcitx/candidateaction.h>)
+class WordActions final : public ActionableCandidateList {
+public:
+    explicit WordActions(InputContext &ic) : context_(ic.watch()) {}
+
+    bool hasAction(const CandidateWord &candidate) const override;
+
+    std::vector<CandidateAction> candidateActions(const CandidateWord &candidate) const override {
+        if (!hasAction(candidate)) {
+            return {};
+        }
+        CandidateAction action;
+        action.setId(Remove);
+        action.setText("删除自定义词");
+        return {action};
+    }
+
+    void triggerAction(const CandidateWord &candidate, int id) override;
+
+private:
+    static constexpr int Remove = 1;
+    TrackableObjectReference<InputContext> context_;
+};
+#endif
 
 class Xhim final : public InputMethodEngineV2 {
 public:
@@ -318,6 +351,8 @@ public:
     }
 
 private:
+    friend class WordActions;
+
     void handleShift(KeyEvent &event) {
         auto &ic = *event.inputContext();
         auto &session = *ic.propertyFor(&sessions_);
@@ -395,6 +430,9 @@ private:
             return;
         }
         auto list = std::make_unique<CommonCandidateList>();
+#if __has_include(<fcitx/candidateaction.h>)
+        list->setActionableImpl(std::make_unique<WordActions>(ic));
+#endif
         list->setPageSize(view.pageSize);
         list->setCursorPositionAfterPaging(CursorPositionAfterPaging::ResetToFirst);
         if (!view.digits) {
@@ -421,6 +459,42 @@ private:
     std::unique_ptr<HandlerTableEntry<EventHandler>> preedit_;
     std::unique_ptr<HandlerTableEntry<EventHandler>> privacy_;
 };
+
+#if __has_include(<fcitx/candidateaction.h>)
+bool WordActions::hasAction(const CandidateWord &candidate) const {
+    auto *ic = context_.get();
+    auto *word = dynamic_cast<const Word *>(&candidate);
+    if (!ic || !ic->hasFocus() || restricted(*ic) || !word ||
+        ic->inputPanel().candidateList().get() != &word->list_ ||
+        word->list_.toActionable() != this) {
+        return false;
+    }
+    auto &state = ic->propertyFor(&word->engine_.sessions_)->state;
+    return state && xhim_custom_word(state.get(), word->index_);
+}
+
+void WordActions::triggerAction(const CandidateWord &candidate, int id) {
+    if (id != Remove || !hasAction(candidate)) {
+        return;
+    }
+    const auto &word = static_cast<const Word &>(candidate);
+    auto &ic = *context_.get();
+    const auto list = ic.inputPanel().candidateList(); // Retain this action across reset.
+    auto &engine = word.engine_;
+    auto &session = *ic.propertyFor(&engine.sessions_);
+    View view{};
+    if (!xhim_remove_custom_word(engine.model_.get(), session.state.get(), word.index_, &view)) {
+        FCITX_WARN() << "XHIM: custom word changed or could not be removed";
+    }
+    if (view.preedit.len) {
+        ++session.revision;
+        session.pendingShift = FcitxKey_None;
+        ic.inputPanel().reset();
+        engine.render(ic, view);
+        update(ic);
+    }
+}
+#endif
 
 void Word::select(InputContext *ic) const {
     if (!ic || !ic->hasFocus() || restricted(*ic)) {

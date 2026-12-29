@@ -15,6 +15,7 @@ fn sample(dpi: i32) -> Panel {
                 full_text: None,
                 kind: xhim_core::ChoiceKind::Word,
                 score: 100,
+                removable: None,
             })
             .into(),
         dpi,
@@ -96,7 +97,7 @@ fn edges_and_scaled_rows() {
 
 #[test]
 fn rounded_window_tracks_page_height_and_dpi() -> Result<()> {
-    let popup = Popup::new(|_| {})?;
+    let popup = Popup::new(|_| {}, |_| {})?;
     for dpi in [96, 120, 144, 192] {
         for rows in [DEFAULT_PAGE_SIZE, 1, DEFAULT_PAGE_SIZE] {
             let mut panel = sample(dpi);
@@ -133,7 +134,7 @@ fn rounded_window_tracks_page_height_and_dpi() -> Result<()> {
 fn hover_follows_rows_without_selecting_or_surviving_a_new_panel() -> Result<()> {
     let received = Rc::new(Cell::new(None));
     let target = received.clone();
-    let popup = Popup::new(move |action| target.set(Some(action)))?;
+    let popup = Popup::new(move |action| target.set(Some(action)), |_| {})?;
     let move_to = |y: i32| unsafe {
         SendMessageW(
             popup.hwnd,
@@ -207,13 +208,17 @@ fn symbols_follow_the_ranked_candidate_and_personal_dictionary() -> Result<()> {
         assert_eq!(first.text, expected);
         assert_eq!(tooltip::legend(first.kind).0, symbol);
         assert_eq!(first.score, 100);
+        assert_eq!(
+            first.removable.as_ref().map(|w| w.code.as_str()),
+            (keys == "xkhe").then_some(keys)
+        );
     }
     Ok(())
 }
 
 #[test]
 fn metadata_hover_explains_the_current_target_and_preserves_focus() -> Result<()> {
-    let popup = Popup::new(|_| panic!("tooltip must not select a candidate"))?;
+    let popup = Popup::new(|_| panic!("tooltip must not select a candidate"), |_| {})?;
     let mut panel = sample(144);
     panel.rows[1].kind = xhim_core::ChoiceKind::Prefix;
     panel.rows[0].text = "我测试下来比GitHub上面的更好用".into();
@@ -261,7 +266,7 @@ fn metadata_hover_explains_the_current_target_and_preserves_focus() -> Result<()
 fn candidate_click_does_not_activate_the_window() -> Result<()> {
     let received = Rc::new(Cell::new(None));
     let target = received.clone();
-    let popup = Popup::new(move |action| target.set(Some(action)))?;
+    let popup = Popup::new(move |action| target.set(Some(action)), |_| {})?;
     popup.set_panel(sample(96))?;
     unsafe {
         let hwnd = popup.hwnd;
@@ -269,14 +274,157 @@ fn candidate_click_does_not_activate_the_window() -> Result<()> {
             SendMessageW(hwnd, WM_MOUSEACTIVATE, None, None),
             LRESULT(MA_NOACTIVATE as isize)
         );
+        SendMessageW(hwnd, WM_LBUTTONDOWN, None, Some(LPARAM(10 << 16)));
         SendMessageW(hwnd, WM_LBUTTONUP, None, Some(LPARAM(10 << 16)));
         assert_eq!(received.take(), Some(Key::Pick(0)));
+        SendMessageW(hwnd, WM_LBUTTONDOWN, None, Some(LPARAM(45 << 16)));
         SendMessageW(hwnd, WM_LBUTTONUP, None, Some(LPARAM(45 << 16)));
         assert_eq!(received.take(), Some(Key::Pick(1)));
         SendMessageW(hwnd, WM_MOUSEWHEEL, Some(WPARAM(120 << 16)), None);
         assert_eq!(received.take(), Some(Key::Page(false)));
         assert!(!IsWindowVisible(hwnd).as_bool());
     }
+    Ok(())
+}
+
+#[test]
+fn right_click_exposes_a_separate_removal_button_without_taking_focus() -> Result<()> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+    let removed = Rc::new(Cell::new(None));
+    let picked = Rc::new(Cell::new(None));
+    let (key, word) = (picked.clone(), removed.clone());
+    let popup = Popup::new(move |k| key.set(Some(k)), move |w| word.set(Some(w)))?;
+    let saved = CustomWord {
+        code: "abc".into(),
+        snapshot: Default::default(),
+    };
+    for dpi in [96, 120, 144, 192] {
+        let mut panel = sample(dpi);
+        panel.rows[1].text = "这是一条很长的自定义词条".into();
+        panel.fit_width(popup.hwnd, 1920);
+        let normal_width = panel.width;
+        panel.rows[1].removable = Some(saved.clone());
+        panel.fit_width(popup.hwnd, 1920);
+        assert_eq!(panel.width, normal_width + REMOVE_WIDTH - META_WIDTH);
+        let area = panel.remove_rect(1);
+        let y = (area.top + area.bottom) / 2;
+        let x = (area.left + area.right) / 2;
+        let text = panel.px(panel.text_left() + 5);
+        let first = panel.row_rect(0).top;
+        let send = |msg, x: i32, y: i32| unsafe {
+            SendMessageW(
+                popup.hwnd,
+                msg,
+                None,
+                Some(LPARAM((y as isize) << 16 | x as isize)),
+            );
+        };
+        popup.set_panel(panel)?;
+        let focus = unsafe { GetFocus() };
+        send(WM_RBUTTONUP, text, first);
+        assert!(popup.view.button.get().is_none());
+        send(WM_RBUTTONUP, text, y);
+        assert_eq!(popup.view.button.get().unwrap().row, 1);
+        assert_eq!(removed.take(), None);
+        // A normal click on the word only dismisses the action.
+        send(WM_LBUTTONDOWN, text, y);
+        send(WM_LBUTTONUP, text, y);
+        assert!(popup.view.button.get().is_none());
+        assert_eq!(removed.take(), None);
+        send(WM_RBUTTONUP, text, y);
+        send(WM_LBUTTONDOWN, text, y);
+        send(WM_LBUTTONUP, x, y);
+        assert_eq!(removed.take(), None);
+
+        send(WM_RBUTTONUP, text, y);
+        send(WM_MOUSEMOVE, x, y);
+        send(WM_MOUSEHOVER, x, y);
+        assert!(popup.view.tip.hwnd.get().is_invalid());
+        let button = popup.view.button.get().unwrap();
+        assert!(button.hovered);
+        {
+            let panel = popup.view.panel.borrow();
+            render(&panel, |dc| {
+                panel.paint(dc, Some(1), Some(button));
+                assert_eq!(
+                    unsafe { GetPixel(dc, area.left + panel.px(3), y) },
+                    color(RED)
+                );
+            })?;
+        }
+        send(WM_LBUTTONDOWN, x, y);
+        assert_eq!(removed.take(), None);
+        send(WM_LBUTTONUP, x, y);
+        assert_eq!(removed.take(), Some(saved.clone()));
+        assert!(popup.view.button.get().is_none());
+        assert_eq!(picked.take(), None);
+        assert_eq!(unsafe { GetFocus() }, focus);
+    }
+    Ok(())
+}
+
+#[test]
+fn cancelling_a_removal_never_picks_or_deletes_a_replacement_candidate() -> Result<()> {
+    let removed = Rc::new(Cell::new(None));
+    let picked = Rc::new(Cell::new(None));
+    let (key, word) = (picked.clone(), removed.clone());
+    let popup = Popup::new(move |k| key.set(Some(k)), move |w| word.set(Some(w)))?;
+    let panel = || {
+        let mut panel = sample(96);
+        panel.rows[0].removable = Some(CustomWord {
+            code: "abc".into(),
+            snapshot: Default::default(),
+        });
+        panel
+    };
+    let buttons = panel();
+    let point = |row: usize| {
+        LPARAM(
+            ((buttons.row_top(row) + ROW / 2) as isize) << 16
+                | (buttons.remove_rect(row).right - 10) as isize,
+        )
+    };
+    let send = |msg, row| unsafe {
+        SendMessageW(popup.hwnd, msg, None, Some(point(row)));
+    };
+    popup.set_panel(panel())?;
+    send(WM_RBUTTONUP, 0);
+    send(WM_LBUTTONUP, 0);
+    assert!(removed.take().is_none());
+    let press = || {
+        send(WM_RBUTTONUP, 0);
+        send(WM_LBUTTONDOWN, 0);
+        assert!(popup.view.button.get().is_some());
+    };
+    let release = || {
+        assert!(popup.view.button.get().is_none());
+        send(WM_LBUTTONUP, 0);
+        assert_eq!(removed.take(), None);
+        assert_eq!(picked.take(), None);
+    };
+    for message in [
+        WM_MOUSEMOVE,
+        WM_MOUSELEAVE,
+        WM_CLOSE,
+        WM_CANCELMODE,
+        WM_RBUTTONUP,
+    ] {
+        press();
+        send(message, 1);
+        release();
+    }
+    press();
+    send(WM_MOUSEWHEEL, 0);
+    assert_eq!(picked.take(), Some(Key::Page(false)));
+    release();
+    press();
+    let mut replacement = panel();
+    replacement.rows[0].removable.as_mut().unwrap().code = "other".into();
+    popup.set_panel(replacement)?;
+    release();
+    press();
+    popup.hide();
+    release();
     Ok(())
 }
 
@@ -337,7 +485,7 @@ fn header_only_adds_information_missing_from_the_edit_field() {
 
 #[test]
 fn page_width_follows_longest_row_preview_and_work_area() -> Result<()> {
-    let popup = Popup::new(|_| {})?;
+    let popup = Popup::new(|_| {}, |_| {})?;
     for dpi in [96, 120, 144, 192] {
         let mut panel = sample(dpi);
         panel.fit_width(popup.hwnd, 1920);
@@ -368,7 +516,7 @@ fn page_width_follows_longest_row_preview_and_work_area() -> Result<()> {
 
 #[test]
 fn clipped_text_has_a_tooltip_only_when_it_cannot_expand() -> Result<()> {
-    let popup = Popup::new(|_| {})?;
+    let popup = Popup::new(|_| {}, |_| {})?;
     let mut panel = sample(96);
     let text = "我测试下来比GitHub上面的更好用";
     panel.rows[0].text = text.into();
@@ -400,7 +548,7 @@ fn version_panel_has_read_only_details_without_candidate_actions() -> Result<()>
     }
     let received = Rc::new(Cell::new(None));
     let target = received.clone();
-    let popup = Popup::new(move |action| target.set(Some(action)))?;
+    let popup = Popup::new(move |action| target.set(Some(action)), |_| {})?;
     for dpi in [96, 120, 144, 192] {
         let mut panel = Panel::from_input(&input);
         panel.dpi = dpi;
@@ -413,7 +561,7 @@ fn version_panel_has_read_only_details_without_candidate_actions() -> Result<()>
         assert!(panel.width < MIN_WIDTH);
         let (w, h) = panel.size();
         assert_eq!(h, panel.px(2 * PAD + 3 * INFO_ROW));
-        let bytes = render(&panel, |dc| panel.paint(dc, Some(0)))?;
+        let bytes = render(&panel, |dc| panel.paint(dc, Some(0), None))?;
         let (pixels, _) = bytes.as_chunks::<4>();
         for i in 0..3 {
             let y = panel.px(PAD + i * INFO_ROW);
@@ -457,7 +605,7 @@ fn native_candidate_rendering() -> Result<()> {
     assert_eq!(tooltip::legend(panel.rows[1].kind).0, "→");
     check_rendering(&panel)?;
 
-    let popup = Popup::new(|_| {})?;
+    let popup = Popup::new(|_| {}, |_| {})?;
     let mut input = Input::default();
     for ch in "woceuixxldbigithubuhmmdegghcys".chars() {
         input.apply(Key::Type(ch), &engine);
@@ -511,9 +659,9 @@ fn check_rendering(panel: &Panel) -> Result<()> {
             let row = panel.row_rect(i);
             GetPixel(dc, row.right - panel.px(4), (row.top + row.bottom) / 2)
         };
-        panel.paint(dc, Some(0));
+        panel.paint(dc, Some(0), None);
         assert_eq!(background(0), color(PRIMARY_HOVER));
-        panel.paint(dc, Some(1));
+        panel.paint(dc, Some(1), None);
         assert_eq!(background(0), color(PRIMARY));
         assert_eq!(background(1), color(HOVER));
         let gap = panel.row_rect(0).bottom..panel.row_rect(1).top;
@@ -522,7 +670,7 @@ fn check_rendering(panel: &Panel) -> Result<()> {
             assert_eq!(GetPixel(dc, w / 2, y), color(0xffffff));
         }
         assert_eq!(background(2), color(0xffffff));
-        panel.paint(dc, None);
+        panel.paint(dc, None, None);
         assert_eq!(background(1), color(0xffffff));
     })?;
     let (pixels, _) = pixels.as_chunks_mut::<4>();

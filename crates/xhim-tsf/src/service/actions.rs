@@ -8,7 +8,7 @@ use windows::{
     },
     core::{Result, w},
 };
-use xhim_ipc::{ACTION, NEXT, PREVIOUS};
+use xhim_ipc::{ACTION, NEXT, PREVIOUS, REFRESH_WORDS};
 
 pub(super) struct Actions {
     pub hwnd: HWND,
@@ -91,6 +91,7 @@ unsafe extern "system" fn action(
             let key = match lp.0 as usize {
                 NEXT => Key::Page(true),
                 PREVIOUS => Key::Page(false),
+                REFRESH_WORDS => Key::RefreshWords,
                 n if n < page_size => Key::Pick(n),
                 _ => return LRESULT(0),
             };

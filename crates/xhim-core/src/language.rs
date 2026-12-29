@@ -287,9 +287,7 @@ impl<'a> Analysis<'a> {
         {
             return;
         }
-        let fixed = WORD
-            .find_iter(&top.text)
-            .any(|m| lex.pinned.contains(&m.as_str().to_ascii_lowercase()));
+        let fixed = lex.has_pinned_term(&top.text);
         let pair = top.parts.iter().rev().take(2).all(|p| p.len() == 2)
             && self.raw.len() >= 8
             && top.syllables.len() * 2 == self.raw.len()
