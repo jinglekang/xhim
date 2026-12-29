@@ -1,5 +1,5 @@
 //! Start only the installed engine or its settings, outside key and COM callbacks.
-use crate::{install_dir, module_path};
+use crate::installed_root;
 use std::{
     cell::Cell,
     ffi::c_void,
@@ -187,11 +187,8 @@ unsafe extern "system" fn run(instance: PTP_CALLBACK_INSTANCE, context: *mut c_v
 
 fn start(endpoint: &Endpoint, target: &Target) -> Result<()> {
     let engine = matches!(target, Target::Engine { .. });
-    let root = install_dir()?;
-    if !module_path()?
-        .as_os_str()
-        .eq_ignore_ascii_case(root.join("xhim_tsf.dll").as_os_str())
-        || unsafe { GetShellWindow().is_invalid() }
+    let root = installed_root()?;
+    if unsafe { GetShellWindow().is_invalid() }
         || endpoint.maintenance().unwrap_or(true)
         || (engine && endpoint.engine_running().unwrap_or(true))
     {

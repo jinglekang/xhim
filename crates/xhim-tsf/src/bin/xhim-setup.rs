@@ -196,8 +196,13 @@ mod actions {
         let action = env::args().nth(1).ok_or("missing action")?;
         #[cfg(xhim_bundle)]
         if action == "check-payload" {
-            let source = env::args_os().nth(2).ok_or("missing TSF DLL")?;
-            return Ok(super::module::check_payload(Path::new(&source))?);
+            let mut paths = env::args_os().skip(2);
+            let x64 = paths.next().ok_or("missing x64 TSF DLL")?;
+            let x86 = paths.next().ok_or("missing x86 TSF DLL")?;
+            return Ok(super::module::check_payload([
+                Path::new(&x64),
+                Path::new(&x86),
+            ])?);
         }
         let root = install_dir()?;
         let engine = root.join("xhim-engine.exe");
@@ -217,11 +222,10 @@ mod actions {
                 CoUninitialize();
                 result?;
             },
-            #[cfg(xhim_bundle)]
-            "deploy" | "repair" => super::module::install(&root, action == "repair")?,
-            "restore" => super::module::restore(&root)?,
-            "finish" => super::module::finish(&root)?,
-            "retire" => super::module::remove(&root)?,
+            "deploy" | "repair" | "restore" | "finish" | "retire" => {
+                let x86 = xhim_tsf::install_dir_x86()?;
+                super::module::apply([&root, &x86], &action)?;
+            }
             "stop" => Endpoint::installed(engine)?.pause_for_setup()?,
             "finish-remove" => Endpoint::installed(engine)?.set_maintenance(false)?,
             "start" => {

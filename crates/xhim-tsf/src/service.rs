@@ -11,7 +11,7 @@ mod tests;
 use super::{
     Lifetime, LocalService,
     input::{self, Key, Modifiers},
-    module_path,
+    installed_root,
 };
 use edit::Pending;
 use std::{
@@ -152,7 +152,7 @@ impl State {
 
     fn endpoint(&self) -> Result<&Endpoint> {
         if self.endpoint.get().is_none() {
-            let path = module_path()?.with_file_name("xhim-engine.exe");
+            let path = installed_root()?.join("xhim-engine.exe");
             let _ = self
                 .endpoint
                 .set(Endpoint::installed(path).map_err(|_| E_FAIL)?);

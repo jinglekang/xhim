@@ -28,19 +28,33 @@
         <Directory Id="ModelFolder" Name="model" />
       </Directory>
     </StandardDirectory>
+    <StandardDirectory Id="ProgramFilesFolder">
+      <Directory Id="XhimFolder32" Name="XHIM" />
+    </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder" />
     <Property Id="EXISTINGSERVER" Secure="yes">
       <RegistrySearch Id="FindServer" Root="HKLM" Key="$(var.ServerKey)" Type="raw" Bitness="always64" />
     </Property>
+    <Property Id="EXISTINGSERVER32" Secure="yes">
+      <RegistrySearch Id="FindServer32" Root="HKLM" Key="$(var.ServerKey)" Type="raw" Bitness="always32" />
+    </Property>
+    <SetProperty Id="ExpectedServer32" Value="[ProgramFilesFolder]XHIM\xhim_tsf.dll"
+                 Before="LaunchConditions" Sequence="both" />
     <SetProperty Id="ExpectedServer" Value="[ProgramFiles64Folder]XHIM\xhim_tsf.dll"
                  Before="LaunchConditions" Sequence="both" />
-    <Launch Condition="NOT EXISTINGSERVER OR EXISTINGSERVER ~= ExpectedServer"
+    <Launch Condition="(NOT EXISTINGSERVER OR EXISTINGSERVER ~= ExpectedServer) AND (NOT EXISTINGSERVER32 OR EXISTINGSERVER32 ~= ExpectedServer32)"
             Message="行鹤输入法已注册在另一个目录，请先卸载该版本。" />
 
     <Feature Id="Xhim" Title="行鹤输入法" Level="1">
       <Component Id="TextService" Directory="XhimFolder" Guid="*">
         <RegistryKey Root="HKLM" Key="$(var.ServerKey)">
           <RegistryValue Type="string" Value="[XhimFolder]xhim_tsf.dll" KeyPath="yes" />
+          <RegistryValue Name="ThreadingModel" Type="string" Value="Apartment" />
+        </RegistryKey>
+      </Component>
+      <Component Id="TextService32" Directory="XhimFolder32" Bitness="always32" Guid="*">
+        <RegistryKey Root="HKLM" Key="$(var.ServerKey)">
+          <RegistryValue Type="string" Value="[XhimFolder32]xhim_tsf.dll" KeyPath="yes" />
           <RegistryValue Name="ThreadingModel" Type="string" Value="Apartment" />
         </RegistryKey>
       </Component>

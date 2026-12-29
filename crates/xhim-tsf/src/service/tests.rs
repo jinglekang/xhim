@@ -1,5 +1,7 @@
 mod candidates;
 mod context;
+#[cfg(target_arch = "x86")]
+mod wow64;
 use super::*;
 use crate::{CLASS, DllGetClassObject};
 use std::{ptr, sync::atomic::Ordering};
@@ -308,9 +310,13 @@ thread_local! {
 
 #[test]
 fn windows_tsf_composition_and_focus() -> Result<()> {
+    on_desktop("local", exercise_tsf)
+}
+
+fn on_desktop(name: &str, test: fn() -> Result<()>) -> Result<()> {
     use windows::{Win32::System::StationsAndDesktops::*, core::HSTRING};
     // Give the hidden input child real focus without touching the user's desktop.
-    let name = HSTRING::from(format!("XHIM.Tsf.{}", std::process::id()));
+    let name = HSTRING::from(format!("XHIM.Tsf.{name}.{}", std::process::id()));
     let access = DESKTOP_CREATEWINDOW.0
         | DESKTOP_CREATEMENU.0
         | DESKTOP_READOBJECTS.0
@@ -319,7 +325,7 @@ fn windows_tsf_composition_and_focus() -> Result<()> {
     let handle = desktop.0 as isize;
     let result = std::thread::spawn(move || {
         unsafe { SetThreadDesktop(HDESK(handle as _))? };
-        exercise_tsf()
+        test()
     })
     .join();
     let closed = unsafe { CloseDesktop(desktop) };
@@ -473,7 +479,7 @@ fn exercise_tsf() -> Result<()> {
                 modifier(None)?;
                 let ctx = mgr.GetFocus()?.GetTop()?;
                 let wp = WPARAM(VK_SHIFT.0 as usize);
-                let lp = LPARAM(0xc0000001);
+                let lp = LPARAM(0xc0000001u32 as isize);
                 assert_eq!(events.OnTestKeyUp(&ctx, wp, lp)?.as_bool(), tap);
                 if tap {
                     assert!(!events.OnKeyUp(&ctx, wp, lp)?.as_bool());

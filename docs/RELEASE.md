@@ -15,7 +15,7 @@
 |[v0.1.4](https://github.com/jinglekang/xhim/releases/tag/v0.1.4)|[model-4a2c810145a9](https://github.com/jinglekang/xhim/releases/tag/model-4a2c810145a9)|手动解压的归档|
 
 - 程序版本取自 [Cargo.toml](../Cargo.toml) 的 `[workspace.package].version`。用 `cargo pkgid --locked -p xhim-engine` 核对。程序标签为 `v<版本>`，Release 标题为 `XHIM v<版本>`。
-- [TSF DLL](../crates/xhim-tsf/Cargo.toml) 单独计版本。仅进程内服务或资源变化时递增。后台引擎、模型、测试或文档变化沿用原 DLL 版本。
+- [TSF DLL](../crates/xhim-tsf/Cargo.toml) 单独计版本，x64 和 x86 共用同一个 DLL 版本号。仅进程内服务或资源变化时递增。后台引擎、模型、测试或文档变化沿用原 DLL 版本。
 - 每个程序标签内的 [model/manifest.json](../model/manifest.json) 确定配套模型。可用 `git show v0.1.7:model/manifest.json` 查历史版本。新程序可复用旧模型。0.1.7 的读音关联数据和口语排序、0.1.9 的二字短回复评分各需要配套新模型。
 - Git 只跟踪模型清单和署名许可。模型在本地训练、验收，GitHub 构建时下载并校验。个人词库、语料、训练检查点、部署权重和安装包均不提交。
 
@@ -58,7 +58,9 @@ git tag -a "v$version" -m "XHIM v$version" HEAD
 git push --atomic origin main "refs/tags/v$version"
 ```
 
-[Release](https://github.com/jinglekang/xhim/actions/workflows/release.yml) 只响应 `v*` 标签。工作流名称、任务、步骤和 GitHub 发布说明使用英文。三个平台各自验证模型、运行测试和逐键回放，再用 `cargo xhim package` 打包。Ubuntu 24.04 构建的包供 24.04 和 26.04 使用。Arch Linux 在 Arch 容器中构建。两个 Linux 任务还会安装、检查并卸载原生包。
+[Release](https://github.com/jinglekang/xhim/actions/workflows/release.yml) 只响应 `v*` 标签。工作流名称、任务、步骤和 GitHub 发布说明使用英文。三个平台各自验证模型、运行测试和逐键回放，再用 `cargo xhim package` 打包。Windows 任务通过 `rustup target add i686-pc-windows-msvc` 增加 x86 目标。一个 x64 MSI 同时包含两种架构的 TSF DLL。打包后还要跑双目录安装与回滚测试，并用 32 位 TSF 连接随包的 64 位后台，验证组合输入、上屏和数字选词。
+
+Ubuntu 24.04 构建的包供 24.04 和 26.04 使用。Arch Linux 在 Arch 容器中构建。两个 Linux 任务还会安装、检查并卸载原生包。
 
 |发布附件|约定文件名|
 |---|---|

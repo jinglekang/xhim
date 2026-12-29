@@ -18,6 +18,8 @@ pub use model::fetch_model;
 
 #[cfg(windows)]
 const TARGET: &str = "x86_64-pc-windows-msvc";
+#[cfg(windows)]
+const X86: &str = "i686-pc-windows-msvc";
 
 #[derive(Deserialize)]
 struct Workspace {
@@ -158,41 +160,47 @@ fn deployment_rejects_compressed_data_under_raw_file_names() {
 
 #[cfg(windows)]
 fn compile(target: &Path, bin: &Path, version: &str) -> Result<()> {
-    const FLAGS: &str = "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS";
-    let mut flags = env::var_os(FLAGS).unwrap_or_default();
-    flags.push(" -C target-feature=+crt-static");
-    let build = |action: &str, package: &str| {
+    let build = |action: &str, package: &str, arch: &str| {
+        let key = format!(
+            "CARGO_TARGET_{}_RUSTFLAGS",
+            arch.replace('-', "_").to_ascii_uppercase()
+        );
+        let mut flags = env::var_os(&key).unwrap_or_default();
+        flags.push(" -C target-feature=+crt-static");
         let mut cmd = cargo();
-        cmd.args([action, "--locked", "--release", "--target", TARGET])
+        cmd.args([action, "--locked", "--release", "--target", arch])
             .arg("--target-dir")
             .arg(target)
             .args(["-p", package])
-            .env(FLAGS, &flags);
+            .env(key, flags);
         cmd
     };
-    execute(build("build", "xhim-tsf").args([
+    execute(build("build", "xhim-tsf", X86).arg("--lib"))
+        .context("编译 32 位 TSF 失败，请确认已运行 rustup target add i686-pc-windows-msvc")?;
+    execute(build("build", "xhim-tsf", TARGET).args([
         "-p",
         "xhim-engine",
         "--lib",
         "--bin",
         "xhim-engine",
     ]))?;
-    execute(build("build", "xhim-settings").args(["--bin", "xhim-settings"]))?;
+    execute(build("build", "xhim-settings", TARGET).args(["--bin", "xhim-settings"]))?;
     version::check_engine(&bin.join("xhim-engine.exe"), version)?;
 
-    // The installer owns the live DLL. Only the setup action carries its bytes.
+    // MSI file costing must not try to close applications hosting either DLL.
     let dll = bin.join("xhim_tsf.dll");
-    execute(build("rustc", "xhim-tsf").env("XHIM_TSF_DLL", &dll).args([
-        "--bin",
-        "xhim-setup",
-        "--",
-        "--cfg",
-        "xhim_bundle",
-    ]))?;
+    let dll_x86 = target.join(X86).join("release/xhim_tsf.dll");
+    execute(
+        build("rustc", "xhim-tsf", TARGET)
+            .env("XHIM_TSF_DLL", &dll)
+            .env("XHIM_TSF_DLL_X86", &dll_x86)
+            .args(["--bin", "xhim-setup", "--", "--cfg", "xhim_bundle"]),
+    )?;
     execute(
         Command::new(bin.join("xhim-setup.exe"))
             .arg("check-payload")
-            .arg(dll),
+            .arg(dll)
+            .arg(dll_x86),
     )
     .context("安装程序内嵌的 TSF DLL 内容或版本不匹配")
 }

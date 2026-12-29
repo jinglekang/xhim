@@ -59,14 +59,66 @@ pub fn unelevated_token(access: TOKEN_ACCESS_MASK) -> Result<Option<Owned<HANDLE
     }
 }
 
-pub fn install_dir() -> Result<PathBuf> {
+fn under_program_files(id: &GUID) -> Result<PathBuf> {
     use windows::Win32::{System::Com::CoTaskMemFree, UI::Shell::*};
     unsafe {
-        let folder = SHGetKnownFolderPath(&FOLDERID_ProgramFilesX64, KF_FLAG_DEFAULT, None)?;
-        let root = folder.to_string();
+        let folder = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None)?;
+        let root = OsString::from_wide(folder.as_wide());
         CoTaskMemFree(Some(folder.0.cast()));
-        Ok(PathBuf::from(root?).join("XHIM"))
+        Ok(PathBuf::from(root).join("XHIM"))
     }
+}
+
+pub fn install_dir_x86() -> Result<PathBuf> {
+    under_program_files(&windows::Win32::UI::Shell::FOLDERID_ProgramFilesX86)
+}
+
+#[cfg(target_pointer_width = "64")]
+pub fn install_dir() -> Result<PathBuf> {
+    under_program_files(&windows::Win32::UI::Shell::FOLDERID_ProgramFilesX64)
+}
+
+// WOW64 cannot resolve FOLDERID_ProgramFilesX64. Read the native machine
+// value rather than trusting the application's environment or working directory.
+#[cfg(target_pointer_width = "32")]
+pub fn install_dir() -> Result<PathBuf> {
+    use windows::{Win32::System::Registry::*, core::w};
+    let mut buf = vec![0u16; 32768];
+    let mut size = size_of_val(buf.as_slice()) as u32;
+    unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion"),
+            w!("ProgramFilesDir"),
+            RRF_SUBKEY_WOW6464KEY | RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+        .ok()?;
+    }
+    let end = buf.iter().position(|&c| c == 0).ok_or(E_FAIL)?;
+    let root = PathBuf::from(OsString::from_wide(&buf[..end]));
+    if !root.is_absolute() {
+        return Err(E_FAIL.into());
+    }
+    Ok(root.join("XHIM"))
+}
+
+// Only an installed service may connect to or launch the shared x64 programs.
+fn installed_root() -> Result<PathBuf> {
+    let root = install_dir()?;
+    #[cfg(target_pointer_width = "32")]
+    let service = install_dir_x86()?.join("xhim_tsf.dll");
+    #[cfg(target_pointer_width = "64")]
+    let service = root.join("xhim_tsf.dll");
+    if !module_path()?
+        .as_os_str()
+        .eq_ignore_ascii_case(service.as_os_str())
+    {
+        return Err(windows::Win32::Foundation::E_ACCESSDENIED.into());
+    }
+    Ok(root)
 }
 
 // Resolve the service, never the host executable or its current directory.

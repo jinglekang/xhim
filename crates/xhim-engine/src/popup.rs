@@ -563,7 +563,7 @@ impl Popup {
             .inspect_err(|_| {
                 let _ = UnregisterClassW(&class, Some(instance));
             })?;
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&*view as *const View) as isize);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&*view as *const View) as _);
             Ok(Self {
                 hwnd,
                 class,

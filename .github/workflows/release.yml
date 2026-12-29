@@ -51,6 +51,10 @@ jobs:
             exit 1
           fi
 
+      - name: Install 32-bit Windows target
+        if: matrix.platform == 'windows'
+        run: rustup target add i686-pc-windows-msvc
+
       - name: Install Ubuntu dependencies
         if: matrix.platform == 'ubuntu'
         run: |
@@ -69,6 +73,15 @@ jobs:
       - name: Build and verify package
         if: matrix.platform != 'arch'
         run: cargo xhim package
+
+      - name: Test 32-bit TSF with the 64-bit engine
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $env:XHIM_TEST_ENGINE_X64 = (Resolve-Path "$env:CARGO_TARGET_DIR/x86_64-pc-windows-msvc/release/xhim-engine.exe").Path
+          cargo test --locked --profile workbench -p xhim-tsf --bin xhim-setup
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked --profile workbench --target i686-pc-windows-msvc -p xhim-tsf --lib -- --include-ignored
 
       - name: Build and verify package as an unprivileged user
         if: matrix.platform == 'arch'
