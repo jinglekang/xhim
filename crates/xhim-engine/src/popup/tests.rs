@@ -7,6 +7,7 @@ fn sample(dpi: i32) -> Panel {
         preview: String::new(),
         full_preview: None,
         width: MIN_WIDTH,
+        info: Vec::new(),
         rows: ["AI大模型", "爱大模型", "AI大漠行", "爱大漠行", "aidamoxk"]
             .map(|text| Row {
                 text: text.into(),
@@ -387,6 +388,59 @@ fn clipped_text_has_a_tooltip_only_when_it_cannot_expand() -> Result<()> {
 }
 
 #[test]
+fn version_panel_has_read_only_details_without_candidate_actions() -> Result<()> {
+    let engine = crate::shared_model();
+    let mut input = Input::default().with_tsf("1.2.3".to_owned());
+    for ch in "xhimver".chars() {
+        input.apply(Key::Type(ch), &engine);
+    }
+    let received = Rc::new(Cell::new(None));
+    let target = received.clone();
+    let popup = Popup::new(move |action| target.set(Some(action)))?;
+    for dpi in [96, 120, 144, 192] {
+        let mut panel = Panel::from_input(&input);
+        panel.dpi = dpi;
+        panel.fit_width(popup.hwnd, 1920);
+        assert!(!panel.has_header() && panel.rows.is_empty());
+        assert_eq!(panel.info.len(), 4);
+        assert_eq!(panel.info[0].1, env!("CARGO_PKG_VERSION"));
+        assert_eq!(panel.info[1].1, "1.2.3");
+        assert_eq!(panel.info[2].1, engine.fingerprint);
+        assert_eq!(panel.info[3].0, "前文");
+        assert!(panel.width < MIN_WIDTH);
+        let (w, h) = panel.size();
+        assert_eq!(h, panel.px(2 * PAD + 4 * INFO_ROW));
+        let bytes = render(&panel, |dc| panel.paint(dc, Some(0)))?;
+        let (pixels, _) = bytes.as_chunks::<4>();
+        for i in 0..4 {
+            let y = panel.px(PAD + i * INFO_ROW);
+            assert_eq!(panel.hit(y), None);
+            for (left, right) in [
+                (RIGHT_INSET, INFO_VALUE_LEFT),
+                (INFO_VALUE_LEFT, panel.width - RIGHT_INSET),
+            ] {
+                assert!((y..y + panel.px(INFO_ROW)).any(|row| {
+                    (panel.px(left)..panel.px(right))
+                        .any(|x| pixels[(row * w + x) as usize][..3] != [255; 3])
+                }));
+            }
+        }
+        let point =
+            LPARAM((panel.px(PAD + INFO_ROW / 2) as isize) << 16 | (w - panel.px(24)) as isize);
+        popup.set_panel(panel)?;
+        for message in [WM_MOUSEMOVE, WM_MOUSEHOVER, WM_LBUTTONUP, WM_MOUSEWHEEL] {
+            unsafe {
+                SendMessageW(popup.hwnd, message, None, Some(point));
+            }
+        }
+        assert_eq!(received.take(), None);
+        assert!(popup.view.hovered.get().is_none());
+        assert!(popup.view.tip.hwnd.get().is_invalid());
+    }
+    Ok(())
+}
+
+#[test]
 fn native_candidate_rendering() -> Result<()> {
     let engine = crate::shared_model();
     let mut input = Input::default();
@@ -413,7 +467,7 @@ fn native_candidate_rendering() -> Result<()> {
     check_rendering(&panel)
 }
 
-fn check_rendering(panel: &Panel) -> Result<()> {
+fn render(panel: &Panel, draw: impl FnOnce(HDC)) -> Result<Vec<u8>> {
     let (w, h) = panel.size();
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -427,11 +481,25 @@ fn check_rendering(panel: &Panel) -> Result<()> {
         ..Default::default()
     };
     let mut raw = ptr::null_mut();
-    let mut pixels = unsafe {
+    let pixels = unsafe {
         let bitmap = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut raw, None, 0)?;
         raw.write_bytes(0, (w * h * 4) as usize);
         let dc = CreateCompatibleDC(None);
         let prev = SelectObject(dc, bitmap.into());
+        draw(dc);
+        GdiFlush().ok()?;
+        let bytes = std::slice::from_raw_parts(raw.cast::<u8>(), (w * h * 4) as usize).to_owned();
+        SelectObject(dc, prev);
+        DeleteObject(bitmap.into()).ok()?;
+        DeleteDC(dc).ok()?;
+        bytes
+    };
+    Ok(pixels)
+}
+
+fn check_rendering(panel: &Panel) -> Result<()> {
+    let (w, h) = panel.size();
+    let mut pixels = render(panel, |dc| unsafe {
         let background = |i| {
             let row = panel.row_rect(i);
             GetPixel(dc, row.right - panel.px(4), (row.top + row.bottom) / 2)
@@ -449,13 +517,7 @@ fn check_rendering(panel: &Panel) -> Result<()> {
         assert_eq!(background(2), color(0xffffff));
         panel.paint(dc, None);
         assert_eq!(background(1), color(0xffffff));
-        GdiFlush().ok()?;
-        let bytes = std::slice::from_raw_parts(raw.cast::<u8>(), (w * h * 4) as usize).to_owned();
-        SelectObject(dc, prev);
-        DeleteObject(bitmap.into()).ok()?;
-        DeleteDC(dc).ok()?;
-        bytes
-    };
+    })?;
     let (pixels, _) = pixels.as_chunks_mut::<4>();
     assert_eq!(pixels[0], [0; 4]);
     assert_eq!(&pixels[(PAD * w + PAD) as usize][..3], &[255; 3]);

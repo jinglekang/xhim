@@ -47,6 +47,7 @@ fn type_keys(endpoint: &Endpoint, keys: &str) -> Connection {
         let request = if i == 0 {
             Request::Begin {
                 context: String::new(),
+                frontend: None,
                 key,
                 target: 0,
             }
@@ -307,6 +308,7 @@ fn replace_engine_in_place_and_reconnect() {
         let mut pipe = endpoint.connect().unwrap();
         pipe.send(&Request::Begin {
             context: String::new(),
+            frontend: None,
             key: Key::Type('a'),
             target: 0,
         })

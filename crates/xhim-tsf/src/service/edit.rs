@@ -1,3 +1,5 @@
+mod document_feed;
+
 use super::{Lifetime, State};
 use std::{
     cell::RefCell,
@@ -13,7 +15,7 @@ use windows::{
     },
     core::{IUnknown, Interface, Ref, Result, implement},
 };
-use xhim_ipc::{Preview, Reply};
+use xhim_ipc::{ContextSource, Preview, Reply};
 
 type Work = Box<dyn FnOnce(u32) -> Result<()>>;
 
@@ -90,11 +92,18 @@ pub(super) fn disabled(ctx: &ITfContext) -> bool {
                 }
             }
         }
-        let hwnd = GetFocus();
+        is_password_field(GetFocus())
+    }
+}
+
+fn is_password_field(hwnd: HWND) -> bool {
+    unsafe {
         let mut class = [0u16; 64];
         let len = GetClassNameW(hwnd, &mut class).max(0) as usize;
         let class = String::from_utf16_lossy(&class[..len]).to_ascii_lowercase();
-        (class == "edit" || class.starts_with("richedit"))
+        class
+            .split('.')
+            .any(|part| part == "edit" || part.starts_with("richedit"))
             && GetWindowLongW(hwnd, GWL_STYLE) & ES_PASSWORD != 0
     }
 }
@@ -106,11 +115,20 @@ fn protected(ctx: &ITfContext, ec: u32, range: &ITfRange) -> bool {
             .and_then(|p| p.GetValue(ec, range))
             .and_then(|v| IUnknown::try_from(&v))
             .and_then(|v| v.cast::<ITfInputScope>());
-        let Ok(scope) = scope else { return false };
+        let scope = match scope {
+            Ok(scope) => scope,
+            Err(error) => return error.code() == E_ACCESSDENIED,
+        };
         let mut ptr = ptr::null_mut();
         let mut size = 0;
-        if scope.GetInputScopes(&mut ptr, &mut size).is_err() || ptr.is_null() {
-            return false;
+        let scopes = scope.GetInputScopes(&mut ptr, &mut size);
+        if scopes.is_err() || size == 0 {
+            // A successful empty list is unmarked, even with a null array.
+            CoTaskMemFree(Some(ptr.cast()));
+            return scopes.is_err();
+        }
+        if ptr.is_null() {
+            return true;
         }
         let private = std::slice::from_raw_parts(ptr, size as usize)
             .iter()
@@ -130,21 +148,53 @@ fn protected(ctx: &ITfContext, ec: u32, range: &ITfRange) -> bool {
     }
 }
 
+// Missing optional TSF features are common. A permission denial, however,
+// must never be retried through another API.
+fn optional<T>(result: Result<T>) -> Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(err) if err.code() == E_ACCESSDENIED => Err(err),
+        Err(_) => Ok(None),
+    }
+}
+
+// A transitory extension can expose a composition-only document. Its parent
+// has a separate text store and requires its own read cookie.
+fn parent_document(ctx: &ITfContext) -> Result<ITfContext> {
+    unsafe {
+        let compartments = ctx.GetDocumentMgr()?.cast::<ITfCompartmentMgr>()?;
+        let value = compartments
+            .GetCompartment(&GUID_COMPARTMENT_TRANSITORYEXTENSION_PARENT)?
+            .GetValue()?;
+        IUnknown::try_from(&value)?
+            .cast::<ITfDocumentMgr>()?
+            .GetTop()
+    }
+}
+
 fn preceding(range: &ITfRange, ec: u32) -> Result<String> {
-    let mut buf = [0; 128];
+    let mut buf = [0; xhim_ipc::CONTEXT_UNITS];
     let mut count = 0;
     let mut shifted = 0;
     unsafe {
         let before = range.Clone()?;
         before.Collapse(ec, TF_ANCHOR_START)?;
-        before.ShiftStart(ec, -128, &mut shifted, ptr::null())?;
+        before.ShiftStart(ec, -(buf.len() as i32), &mut shifted, ptr::null())?;
+        if shifted == 0 {
+            return Ok(String::new());
+        }
         before.GetText(ec, 0, &mut buf, &mut count)?;
     }
-    Ok(String::from_utf16_lossy(&buf[..count as usize]))
+    let text = buf
+        .get(..count as usize)
+        .filter(|s| !s.is_empty())
+        .ok_or(E_FAIL)?;
+    Ok(String::from_utf16_lossy(text))
 }
 
-// Finish reading the protected scope and context before contacting the engine.
-pub(super) fn context(ctx: &ITfContext, client: u32) -> Result<String> {
+// None means the range could not supply text. A successful empty range in
+// a full document is meaningful, even if an IMM editor still has old text.
+fn read_document(ctx: &ITfContext, client: u32) -> Result<Option<String>> {
     let output = Rc::new(RefCell::new(None));
     let result = output.clone();
     let target = ctx.clone();
@@ -153,10 +203,46 @@ pub(super) fn context(ctx: &ITfContext, client: u32) -> Result<String> {
         if protected(&target, ec, &range) {
             return Err(E_ACCESSDENIED.into());
         }
-        result.replace(Some(preceding(&range, ec).unwrap_or_default()));
+        result.replace(Some(optional(preceding(&range, ec))?));
         Ok(())
     })?;
     output.take().ok_or_else(|| E_FAIL.into())
+}
+
+pub(super) fn context(ctx: &ITfContext, client: u32) -> Result<(Option<String>, ContextSource)> {
+    let focus = unsafe { GetFocus() };
+    if is_password_field(focus) {
+        return Err(E_ACCESSDENIED.into());
+    }
+    let temporary = optional(unsafe { ctx.GetStatus() })?
+        .is_some_and(|s| s.dwStaticFlags & TF_SS_TRANSITORY != 0);
+    let mut text = read_document(ctx, client)?;
+    if temporary {
+        // Some transitory stores supply real text themselves.
+        text = text.filter(|s| !s.is_empty());
+        if let Some(parent) = optional(parent_document(ctx))?
+            && parent != *ctx
+            && unsafe { parent.GetStatus()? }.dwStaticFlags & TF_SS_TRANSITORY == 0
+        {
+            if disabled(&parent) {
+                return Err(E_ACCESSDENIED.into());
+            }
+            text = read_document(&parent, client)?.or(text);
+        }
+    }
+    let mut source = ContextSource::Tsf;
+    if text.is_none() && !focus.is_invalid() {
+        // Calling the editor under a TSF edit lock can re-enter its text store.
+        let view = unsafe { ctx.GetActiveView().and_then(|view| view.GetWnd()) };
+        if view.is_ok_and(|owner| owner == focus) {
+            text = document_feed::preceding(focus);
+            source = ContextSource::Imm;
+        }
+    }
+    if unsafe { GetFocus() } != focus {
+        return Err(E_FAIL.into());
+    }
+    Ok((text, source))
 }
 
 pub(super) fn punctuation(ctx: &ITfContext, ec: u32, text: &str) -> Result<()> {
@@ -184,6 +270,7 @@ impl ITfCompositionSink_Impl for Watch_Impl {
             && owner.serial.get() == self.serial
             && let Some(old) = owner.clear()
         {
+            owner.history.borrow_mut().remove(&old.ctx);
             old.restore_keys(ec)?;
         }
         Ok(())

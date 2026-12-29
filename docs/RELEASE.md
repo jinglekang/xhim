@@ -6,6 +6,7 @@
 
 |程序标签|模型标签|Linux 安装包|
 |---|---|---|
+|[v0.1.8](https://github.com/jinglekang/xhim/releases/tag/v0.1.8)|[model-52b3127cbbbc](https://github.com/jinglekang/xhim/releases/tag/model-52b3127cbbbc)|Ubuntu DEB、Arch Linux 原生包|
 |[v0.1.7](https://github.com/jinglekang/xhim/releases/tag/v0.1.7)|[model-52b3127cbbbc](https://github.com/jinglekang/xhim/releases/tag/model-52b3127cbbbc)|Ubuntu DEB、Arch Linux 原生包|
 |[v0.1.6](https://github.com/jinglekang/xhim/releases/tag/v0.1.6)|[model-83ba407f90ef](https://github.com/jinglekang/xhim/releases/tag/model-83ba407f90ef)|Ubuntu DEB、Arch Linux 原生包|
 |[v0.1.5](https://github.com/jinglekang/xhim/releases/tag/v0.1.5)|[model-4a2c810145a9](https://github.com/jinglekang/xhim/releases/tag/model-4a2c810145a9)|Ubuntu DEB、Arch Linux 原生包|
@@ -15,6 +16,8 @@
 - [TSF DLL](../crates/xhim-tsf/Cargo.toml) 单独计版本。仅进程内服务或资源变化时递增。后台引擎、模型、测试或文档变化沿用原 DLL 版本。
 - 每个程序标签内的 [model/manifest.json](../model/manifest.json) 确定配套模型。可用 `git show v0.1.7:model/manifest.json` 查历史版本。新程序可复用旧模型。0.1.7 的读音关联数据和口语排序需要配套新模型。
 - Git 只跟踪模型清单和署名许可。模型在本地训练、验收，GitHub 构建时下载并校验。个人词库、语料、训练检查点、部署权重和安装包均不提交。
+
+同一轮本地测试重复打包时，沿用当前程序和 DLL 版本，覆盖同名测试包。已安装同版本 MSI 时，先卸载再安装新包。正式发布时再按上述规则核对版本。
 
 ## 发布前检查
 

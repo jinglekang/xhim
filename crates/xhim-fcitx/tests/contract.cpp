@@ -13,6 +13,10 @@
 
 namespace {
 struct Model {};
+struct History {};
+int liveHistory = 0;
+int commits = 0;
+bool hadContext = false;
 struct State { std::string text, context; };
 int liveStates = 0;
 int keyCalls = 0;
@@ -24,10 +28,14 @@ Model *xhim_load(const char *, const char *) { return new Model; }
 void xhim_unload(Model *p) { delete p; }
 State *xhim_create() { ++liveStates; return new State; }
 void xhim_destroy(State *p) { --liveStates; delete p; }
-void xhim_committed(const Model *, State *) {}
-bool xhim_key(const Model *, State *state, const char *symbol, bool,
+History *xhim_history_create() { ++liveHistory; return new History; }
+void xhim_history_destroy(History *p) { --liveHistory; delete p; }
+void xhim_history_edit(History *, const char *) {}
+void xhim_committed(const Model *, State *, History *) { ++commits; }
+bool xhim_key(const Model *, State *state, History *, const char *symbol, bool,
               const char *context, int, View *view) {
-    receivedContext = context;
+    hadContext = context;
+    receivedContext = context ? context : "";
     ++keyCalls;
     *view = {};
     const std::string key(symbol);
@@ -138,27 +146,41 @@ void unicodeSurrounding(Xhim &engine, Instance &instance) {
     Client ic(instance);
     ic.setCapabilityFlags(CapabilityFlag::SurroundingText);
     std::string prefix;
-    for (int i = 0; i < 70; ++i) { prefix += "𠮷"; }
+    for (int i = 0; i < 140; ++i) { prefix += "𠮷"; }
     prefix += "🙂é3";
     // Fcitx indices count Unicode scalars, unlike Wayland wire byte offsets.
     const auto pos = utf8::length(prefix);
     ic.surroundingText().setText(prefix + "选中后文", pos + 2, pos);
+    ic.updateSurroundingText();
     CHECK(engine.process(ic, "right", false, -1));
-    const auto expected = prefix.substr(utf8::ncharByteLength(prefix.begin(), pos - 64));
-    CHECK(receivedContext == expected && utf8::length(receivedContext) == 64);
+    const auto expected = prefix.substr(utf8::ncharByteLength(prefix.begin(), pos - 128));
+    CHECK(hadContext && receivedContext == expected && utf8::length(receivedContext) == 128);
     reset(engine, ic);
     ic.surroundingText().setText(prefix + "选中后文", pos, pos + 2);
+    ic.updateSurroundingText();
     CHECK(engine.process(ic, "right", false, -1));
     CHECK(receivedContext == expected);
     reset(engine, ic);
-    ic.surroundingText().invalidate();
+    ic.surroundingText().setText("", 0, 0);
+    ic.updateSurroundingText();
     CHECK(engine.process(ic, "right", false, -1));
-    CHECK(receivedContext.empty());
+    CHECK(hadContext && receivedContext.empty());
+    reset(engine, ic);
+    ic.surroundingText().setText("验证", 0, 0);
+    ic.updateSurroundingText();
+    CHECK(engine.process(ic, "right", false, -1));
+    CHECK(hadContext && receivedContext.empty());
+    reset(engine, ic);
+    ic.surroundingText().invalidate();
+    ic.updateSurroundingText();
+    CHECK(engine.process(ic, "right", false, -1));
+    CHECK(!hadContext && receivedContext.empty());
     reset(engine, ic);
     ic.surroundingText().setText("𠮷", 4, 4); // invalid scalar index
+    ic.updateSurroundingText();
     CHECK(!ic.surroundingText().isValid());
     CHECK(engine.process(ic, "right", false, -1));
-    CHECK(receivedContext.empty());
+    CHECK(!hadContext && receivedContext.empty());
     reset(engine, ic);
 }
 void callbackReentry(Xhim &engine, Instance &instance) {
@@ -169,16 +191,21 @@ void callbackReentry(Xhim &engine, Instance &instance) {
     CHECK(ic.updates.size() == 2 && ic.updates.back().empty());
     CHECK(liveStates == 0);
     CHECK(engine.process(ic, "right", false, -1));
+    const auto before = commits;
     ic.onCommit = [&] { reset(engine, ic); };
     CHECK(engine.process(ic, "commit", false, -1));
     CHECK(ic.commits == std::vector<std::string>{"完成"});
     CHECK(ic.updates.back().empty() && liveStates == 0);
-    // Logical destruction invalidates watch() while the callback is running.
+    CHECK(commits == before);
+    ic.onCommit = [&] { ic.setCapabilityFlags(CapabilityFlag::Sensitive); };
+    CHECK(engine.process(ic, "commit", false, -1));
+    CHECK(commits == before && liveHistory == 0);
+    // The client may unregister itself before its C++ object is destroyed.
     Client closing(instance);
     closing.onCommit = [&] { closing.close(); };
     CHECK(engine.process(closing, "commit", false, -1));
     CHECK(closing.commits == std::vector<std::string>{"完成"});
-    CHECK(liveStates == 0);
+    CHECK(liveStates == 0 && commits == before);
 }
 } // namespace
 
@@ -196,6 +223,6 @@ int main(int argc, char **argv) {
     std::cout << "callbackReentry OK" << std::endl;
     capabilityRouting(engine, instance);
     std::cout << "capabilityRouting OK" << std::endl;
-    CHECK(liveStates == 0);
+    CHECK(liveStates == 0 && liveHistory == 0);
     std::cout << "XHIM_FCITX_CONTRACT_OK" << std::endl;
 }

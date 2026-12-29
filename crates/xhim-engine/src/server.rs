@@ -130,7 +130,7 @@ impl Drop for Server {
 
 impl Runtime {
     fn serve(&self, mut pipe: Connection, stop: Stop, installed: bool) -> io::Result<()> {
-        let (context, mut key, target) = match pipe.receive(Some(&stop))? {
+        let (context, frontend, mut key, target) = match pipe.receive(Some(&stop))? {
             Request::Status if installed => {
                 return pipe.send(&Status {
                     personal_error: self.personal.as_ref().err().map(ToString::to_string),
@@ -142,12 +142,13 @@ impl Runtime {
             }
             Request::Begin {
                 context,
+                frontend,
                 key,
                 target,
-            } => (context, key, target),
+            } => (context, frontend, key, target),
             _ => return Err(ErrorKind::InvalidData.into()),
         };
-        if context.encode_utf16().count() > 128 {
+        if context.encode_utf16().count() > xhim_ipc::CONTEXT_UNITS {
             return Err(ErrorKind::InvalidData.into());
         }
         if let Key::Punctuation(ch) = key {
@@ -167,6 +168,17 @@ impl Runtime {
             .map(|p| p.session())
             .unwrap_or_default();
         let mut input = Input::new(session, context);
+        if let Some(frontend) = frontend {
+            if frontend.tsf.len() > 32
+                || !frontend
+                    .tsf
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || c == b'.')
+            {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            input = input.with_source(frontend.source).with_tsf(frontend.tsf);
+        }
         let mut window = None;
         let revision = Rc::new(Cell::new(0usize));
         loop {
@@ -208,7 +220,7 @@ impl Runtime {
                         selection: input.display.selection(span.clone()),
                         reverse: span.start == input.cursor && !span.is_empty(),
                         digits: input.digits,
-                        choices: (0..input.choices.len())
+                        choices: (0..input.choice_count())
                             .map(|i| input.choice_text(i).unwrap().to_owned())
                             .collect(),
                         highlighted: input.highlighted,
@@ -297,6 +309,7 @@ fn embedded_editor_rejects_installed_engine_control_requests() {
     editor
         .send(&Request::Begin {
             context: String::new(),
+            frontend: None,
             key: Key::Punctuation(','),
             target: 0,
         })

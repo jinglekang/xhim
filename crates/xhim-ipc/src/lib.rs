@@ -1,4 +1,6 @@
 //! Input commands shared by native frontends. Only Windows uses the pipe transport.
+mod context;
+pub use context::{CONTEXT_UNITS, Context, ContextEdit, ContextSource};
 #[cfg(windows)]
 mod pipe;
 #[cfg(windows)]

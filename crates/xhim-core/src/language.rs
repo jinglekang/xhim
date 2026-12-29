@@ -682,6 +682,7 @@ pub(super) fn clause(window: &str) -> &str {
         .rsplit(|c: char| !matches!(c, '一'..='鿿' | ' ' | '\t') && !c.is_ascii_alphanumeric())
         .next()
         .unwrap_or_default()
+        .trim_start()
 }
 
 // Use immediate context to distinguish homophones. Across punctuation a

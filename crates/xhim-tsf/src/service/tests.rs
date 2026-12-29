@@ -1,4 +1,5 @@
 mod candidates;
+mod context;
 use super::*;
 use crate::{CLASS, DllGetClassObject};
 use std::{ptr, sync::atomic::Ordering};
@@ -13,6 +14,7 @@ struct Document {
     selection: Cell<TS_SELECTION_ACP>,
     sink: RefCell<Option<ITextStoreACPSink>>,
     readonly: Cell<bool>,
+    transitory: bool,
     hwnd: Cell<HWND>,
     glyph: Cell<Option<RECT>>,
     field: Cell<Option<RECT>>,
@@ -44,12 +46,16 @@ impl ITextStoreACP_Impl for Store_Impl {
     }
     fn GetStatus(&self) -> Result<TS_STATUS> {
         Ok(TS_STATUS {
+            dwStaticFlags: if self.0.transitory {
+                TF_SS_TRANSITORY
+            } else {
+                0
+            },
             dwDynamicFlags: if self.0.readonly.get() {
                 TS_SD_READONLY
             } else {
                 0
             },
-            ..Default::default()
         })
     }
     fn QueryInsert(&self, start: i32, end: i32, _: u32, a: *mut i32, b: *mut i32) -> Result<()> {
@@ -268,7 +274,18 @@ fn test_document(
     manager: &ITfThreadMgr,
     client: u32,
 ) -> Result<(Rc<Document>, ITfDocumentMgr, ITfContext)> {
-    let data = Rc::new(Document::default());
+    create_document(manager, client, false)
+}
+
+fn create_document(
+    manager: &ITfThreadMgr,
+    client: u32,
+    transitory: bool,
+) -> Result<(Rc<Document>, ITfDocumentMgr, ITfContext)> {
+    let data = Rc::new(Document {
+        transitory,
+        ..Default::default()
+    });
     let store: ITextStoreACP = Store(data.clone()).into();
     let mut cookie = 0;
     let mut ctx = None;
@@ -622,7 +639,10 @@ fn exercise_tsf() -> Result<()> {
             type_letters("dgdg")?;
             press(VK_SPACE)?;
             assert_eq!(sentence.text(), "等等");
-            assert_eq!(edit::context(&sentence_ctx, tid)?, "等等");
+            assert_eq!(
+                edit::context(&sentence_ctx, tid)?.0.as_deref(),
+                Some("等等")
+            );
             type_letters("kj")?;
             assert_eq!(sentence.text(), "等等kj");
             press(VK_SPACE)?;
@@ -664,6 +684,8 @@ fn exercise_tsf() -> Result<()> {
             sink.OnStatusChange(TS_SD_READONLY)?;
             assert!(!accepts(&ctx3, VK_A)?);
             assert!(!accepts(&ctx3, VK_OEM_COMMA)?);
+            context::exercise(&mgr, tid, press)?;
+            context::without_document_text(&mgr, tid, press, accepts)?;
             exercise_hidden_site(&mgr, tid, press)?;
             candidates::exercise(&mgr, tid, &events)?;
             mgr.SetFocus(None)?;

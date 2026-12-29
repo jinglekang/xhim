@@ -130,37 +130,30 @@ pub struct Composition {
     promoted_pin: bool,
 }
 
+// Limit scoring to the current sentence. Keep the original editor history
+// intact so deleting a sentence mark restores the preceding context.
 fn context_tail(prefix: &str, context: &str) -> String {
-    prefix
+    let mut chars = prefix
         .chars()
         .rev()
         .chain(context.chars().rev())
         .take(128)
-        .take_while(|&c| {
-            c.is_ascii_alphanumeric()
-                || matches!(
-                    c,
-                    '一'
-                        ..='鿿'
-                            | ' '
-                            | '\t'
-                            | ','
-                            | '，'
-                            | '。'
-                            | '.'
-                            | ';'
-                            | '；'
-                            | ':'
-                            | '：'
-                            | '!'
-                            | '！'
-                            | '?'
-                            | '？'
-                )
-        })
-        .collect::<Vec<_>>()
-        .into_iter()
+        .peekable();
+    let mut tail = Vec::new();
+    while let Some(c) = chars.next() {
+        match c {
+            '一'..='鿿' | ' ' | '\t' | ',' | '，' | ';' | '；' | ':' | '：' => {}
+            c if c.is_ascii_alphanumeric() => {}
+            // Decimal points, versions and filenames can span the two inputs.
+            '.' if tail.last().is_some_and(char::is_ascii_alphanumeric)
+                && chars.peek().is_some_and(char::is_ascii_alphanumeric) => {}
+            _ => break,
+        }
+        tail.push(c);
+    }
+    tail.into_iter()
         .rev()
+        .skip_while(|c| c.is_whitespace())
         .collect()
 }
 

@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 
 // Fcitx changed its XDG path API from strings to filesystem paths.
@@ -46,14 +47,18 @@ struct View {
 
 struct Model;
 struct State;
+struct History;
 extern "C" {
 Model *xhim_load(const char *model, const char *user);
 void xhim_unload(Model *);
 State *xhim_create();
 void xhim_destroy(State *);
-bool xhim_key(const Model *, State *, const char *symbol, bool shift, const char *context,
+History *xhim_history_create();
+void xhim_history_destroy(History *);
+void xhim_history_edit(History *, const char *symbol);
+bool xhim_key(const Model *, State *, History *, const char *symbol, bool shift, const char *context,
               int selected, View *);
-void xhim_committed(const Model *, State *);
+void xhim_committed(const Model *, State *, History *);
 }
 
 using ModelPtr = std::unique_ptr<Model, decltype(&xhim_unload)>;
@@ -61,6 +66,17 @@ using StatePtr = std::unique_ptr<State, decltype(&xhim_destroy)>;
 
 struct Session final : InputContextProperty {
     StatePtr state{nullptr, xhim_destroy};
+    std::unique_ptr<History, decltype(&xhim_history_destroy)> history{nullptr, xhim_history_destroy};
+    size_t revision = 0;
+    bool stale = false;
+
+    void edit(const char *symbol = nullptr) {
+        stale = true;
+        if (history) {
+            ++revision;
+            xhim_history_edit(history.get(), symbol);
+        }
+    }
 };
 
 bool restricted(InputContext &ic) {
@@ -69,19 +85,18 @@ bool restricted(InputContext &ic) {
            flags.test(CapabilityFlag::Disable);
 }
 
-std::string preceding(InputContext &ic) {
+std::optional<std::string> preceding(InputContext &ic) {
     const auto &surrounding = ic.surroundingText();
-    if (!ic.capabilityFlags().test(CapabilityFlag::SurroundingText) || !surrounding.isValid() ||
-        surrounding.text().empty()) {
-        return {};
+    if (!ic.capabilityFlags().test(CapabilityFlag::SurroundingText) || !surrounding.isValid()) {
+        return std::nullopt;
     }
     // Fcitx normalizes surrounding indices to Unicode characters, even when
     // the frontend protocol uses bytes (Wayland) or UTF-16 units (Qt).
     const auto end = std::min(surrounding.cursor(), surrounding.anchor());
-    const auto start = end > 64 ? end - 64 : 0;
     if (!end) {
-        return {};
+        return std::string();
     }
+    const auto start = end > 128 ? end - 128 : 0; // Match the decoder window.
     const auto &text = surrounding.text();
     const auto offset = utf8::ncharByteLength(text.begin(), start);
     return text.substr(offset, utf8::ncharByteLength(text.begin() + offset, end - start));
@@ -114,17 +129,30 @@ public:
     explicit Xhim(ModelPtr model) : model_(std::move(model)) {}
 
     bool attach(Instance &instance) {
-        if (!instance.inputContextManager().registerProperty("xhim", &sessions_)) {
+        manager_ = &instance.inputContextManager();
+        if (!manager_->registerProperty("xhim", &sessions_)) {
             return false;
         }
+        // Fcitx caches a valid snapshot until the client replaces it. Edits
+        // and private fields invalidate only our use of it, not other addons'.
+        surrounding_ = instance.watchEvent(
+            EventType::InputContextSurroundingTextUpdated, EventWatcherPhase::Default,
+            [this](Event &event) {
+                auto &ic = *static_cast<SurroundingTextUpdatedEvent &>(event).inputContext();
+                ic.propertyFor(&sessions_)->stale = restricted(ic);
+            });
         preedit_ = instance.watchEvent(
             EventType::InputContextCapabilityAboutToChange, EventWatcherPhase::Default,
             [this](Event &event) {
                 auto &change = static_cast<CapabilityAboutToChangeEvent &>(event);
                 auto &ic = *change.inputContext();
+                auto &session = *ic.propertyFor(&sessions_);
+                if (change.oldFlags().test(CapabilityFlag::SurroundingText) &&
+                    !change.newFlags().test(CapabilityFlag::SurroundingText)) {
+                    session.stale = true;
+                }
                 auto &panel = ic.inputPanel();
-                if (ic.propertyFor(&sessions_)->state &&
-                    change.oldFlags().test(CapabilityFlag::Preedit) &&
+                if (session.state && change.oldFlags().test(CapabilityFlag::Preedit) &&
                     !change.newFlags().test(CapabilityFlag::Preedit) &&
                     !panel.clientPreedit().empty()) {
                     // Clear the client while its old capability still permits it.
@@ -162,17 +190,20 @@ public:
             return;
         }
         const auto key = event.rawKey();
-        if (event.isRelease() || key.isModifier() ||
-            key.states().unset(KeyState::Shift).testAny(KeyState::SimpleMask)) {
+        if (event.isRelease() || key.isModifier()) {
             return;
         }
-        auto &state = ic.propertyFor(&sessions_)->state;
-        if (!state && key.states().test(KeyState::CapsLock)) {
+        auto &session = *ic.propertyFor(&sessions_);
+        auto &state = session.state;
+        if (key.states().unset(KeyState::Shift).testAny(KeyState::SimpleMask) ||
+            (!state && key.states().test(KeyState::CapsLock))) {
+            session.edit();
             return;
         }
         const auto sym = key.sym();
         const auto ch = Key::keySymToUnicode(sym);
         if (!state && (ch == ' ' || (ch >= '0' && ch <= '9'))) {
+            session.edit();
             return;
         }
         const bool shift = key.states().test(KeyState::Shift);
@@ -188,6 +219,9 @@ public:
         } else if (state) {
             symbol = Key::keySymToString(sym);
         } else {
+            // Observe editor navigation without consuming it. A shifted move
+            // may select text, so require a fresh document snapshot.
+            session.edit(shift ? nullptr : Key::keySymToString(sym).c_str());
             return;
         }
         int selected = -1;
@@ -203,17 +237,24 @@ public:
     }
 
     bool process(InputContext &ic, const std::string &symbol, bool shift, int selected) {
-        auto &state = ic.propertyFor(&sessions_)->state;
+        auto &session = *ic.propertyFor(&sessions_);
+        const auto revision = ++session.revision;
+        auto &state = session.state;
         const bool fresh = !state;
         if (fresh) {
             state.reset(xhim_create());
+            if (!session.history) {
+                session.history.reset(xhim_history_create());
+            }
         }
+        const auto context = fresh && !session.stale ? preceding(ic) : std::nullopt;
         View view{};
-        if (!xhim_key(model_.get(), state.get(), symbol.c_str(), shift,
-                      fresh ? preceding(ic).c_str() : "", selected, &view)) {
+        if (!xhim_key(model_.get(), state.get(), session.history.get(), symbol.c_str(), shift,
+                      context ? context->c_str() : nullptr, selected, &view)) {
             if (fresh) {
                 state.reset();
             }
+            session.edit();
             return false;
         }
 
@@ -225,11 +266,15 @@ public:
             // Detach before a client callback can reset or destroy this context.
             auto finished = std::move(state);
             if (view.commit.len) {
-                const auto context = ic.watch();
+                const auto id = ic.uuid();
+                session.stale = true; // The client can refresh it inside the callback.
                 ic.commitString(view.commit.copy());
-                xhim_committed(model_.get(), finished.get());
-                if (!context.isValid()) {
+                // A reset, new key or privacy change may have happened in the callback.
+                if (manager_->findByUUID(id) != &ic) {
                     return true;
+                }
+                if (session.revision == revision && !restricted(ic)) {
+                    xhim_committed(model_.get(), finished.get(), session.history.get());
                 }
             }
         }
@@ -239,9 +284,16 @@ public:
 
 private:
     void clear(InputContext &ic) {
-        auto &state = ic.propertyFor(&sessions_)->state;
-        if (state) {
-            state.reset();
+        auto &session = *ic.propertyFor(&sessions_);
+        if (restricted(ic)) {
+            session.stale = true;
+            ++session.revision;
+            session.history.reset();
+        } else {
+            session.edit();
+        }
+        if (session.state) {
+            session.state.reset();
             ic.inputPanel().reset();
             update(ic);
         }
@@ -289,7 +341,9 @@ private:
     }
 
     ModelPtr model_;
+    InputContextManager *manager_ = nullptr;
     SimpleInputContextPropertyFactory<Session> sessions_;
+    std::unique_ptr<HandlerTableEntry<EventHandler>> surrounding_;
     std::unique_ptr<HandlerTableEntry<EventHandler>> preedit_;
     std::unique_ptr<HandlerTableEntry<EventHandler>> privacy_;
 };

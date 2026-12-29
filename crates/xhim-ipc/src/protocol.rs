@@ -2,6 +2,14 @@ use super::{Key, PAGE};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
+/// Report the frontend actually loaded in the host, not the DLL on disk.
+/// Headless clients do not have a TSF frontend.
+#[derive(Serialize, Deserialize)]
+pub struct Frontend {
+    pub tsf: String,
+    pub source: super::ContextSource,
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum Request {
     /// A separate control connection to the installed engine, never a composition.
@@ -10,6 +18,7 @@ pub enum Request {
     Status,
     Begin {
         context: String,
+        frontend: Option<Frontend>,
         key: Key,
         target: isize,
     },

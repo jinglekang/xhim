@@ -1199,6 +1199,47 @@ fn punctuated_history_only_applies_within_the_current_line() {
 }
 
 #[test]
+fn sentence_boundaries_reset_mentions_without_removing_homophones() {
+    let mut session = Session::default();
+    for (keys, prefix, mentioned, fresh) in [
+        ("tsui", "同事下班了", "同事", "同时"),
+        ("hvfu", "我收到了你的回复", "回复", "恢复"),
+        ("jiui", "请及时反馈", "及时", "即使"),
+        ("yijm", "这是一件事", "一件", "意见"),
+        ("jilu", "运动员刚打破纪录", "纪录", "记录"),
+    ] {
+        for suffix in ["，", ",", "；", "：", ", ", "3.14，", "v1.2，", "foo.js，"] {
+            let context = format!("{prefix}{suffix}");
+            let result = session.compose(&ENGINE, keys, &context, false);
+            assert_eq!(result.text(0), mentioned, "{context:?}");
+        }
+        for suffix in ["。", "！", "？", ".", "!", "?", "？！", "。过一会，", ".  "] {
+            let context = format!("{prefix}{suffix}");
+            let result = session.compose(&ENGINE, keys, &context, false);
+            assert_eq!(result.text(0), fresh, "{context:?}");
+            assert!(
+                result.items.iter().take(5).any(|c| c.text == mentioned),
+                "{context:?}"
+            );
+        }
+    }
+    for (keys, expected) in [
+        (",tsui", "，同事"),
+        (".tsui", "。同时"),
+        (",tsui", "，同事"),
+    ] {
+        assert_eq!(
+            session.compose(&ENGINE, keys, "同事下班了", false).text(0),
+            expected
+        );
+    }
+    for keys in ["ciku", "tsui", "ma", "code", "GitHub"] {
+        let query = |prefix| ENGINE.query(keys, prefix, QueryOptions::default());
+        assert_eq!(query("同事说好。   "), query(""), "{keys}");
+    }
+}
+
+#[test]
 fn typing_and_deleting_the_right_context_reconsiders_the_prefix() {
     let mut session = Session::default();
     for (start, initial, end, changed, alternative, expected) in [

@@ -8,7 +8,7 @@ mod display_tests;
 #[cfg(test)]
 mod tests;
 
-pub use xhim_ipc::{Direction, Key, PAGE};
+pub use xhim_ipc::{Context, ContextEdit, ContextSource, Direction, Key, PAGE};
 const MAX_KEYS: usize = 256;
 
 pub enum Outcome {
@@ -101,6 +101,9 @@ pub struct Input {
     pub cursor: usize,
     pub digits: bool,
     pub context: String,
+    source: ContextSource,
+    tsf: Option<String>,
+    info: Vec<String>,
 }
 
 pub fn punctuation(context: &str, ch: char) -> Option<&'static str> {
@@ -160,14 +163,68 @@ impl Input {
     }
 
     pub fn new(session: Session, context: String) -> Self {
+        let source = if context.is_empty() {
+            ContextSource::None
+        } else {
+            ContextSource::History
+        };
         Self {
             session,
             context,
+            source,
             ..Self::default()
         }
     }
 
+    pub fn with_source(mut self, source: ContextSource) -> Self {
+        self.source = source;
+        self
+    }
+
+    #[cfg(windows)]
+    pub fn with_tsf(mut self, version: String) -> Self {
+        self.tsf = Some(version);
+        self
+    }
+
+    fn show_version(&mut self, engine: &Engine) {
+        let source = match self.source {
+            ContextSource::None => "无",
+            ContextSource::Tsf => "TSF",
+            ContextSource::Imm => "IMM32",
+            ContextSource::Surrounding => "Fcitx",
+            ContextSource::History => "上屏记录",
+        };
+        let empty = if self.context.is_empty() && self.source != ContextSource::None {
+            "（空）"
+        } else {
+            ""
+        };
+        self.info
+            .push(format!("行鹤 {}", env!("CARGO_PKG_VERSION")));
+        if let Some(version) = &self.tsf {
+            self.info.push(format!("TSF {version}"));
+        }
+        self.info.push(format!("模型 {}", engine.fingerprint));
+        self.info.push(format!("前文 {source}{empty}"));
+    }
+
+    pub fn is_info(&self) -> bool {
+        !self.info.is_empty()
+    }
+
+    pub fn choice_count(&self) -> usize {
+        if self.is_info() {
+            self.info.len()
+        } else {
+            self.choices.len()
+        }
+    }
+
     pub fn choice_text(&self, i: usize) -> Option<&str> {
+        if self.is_info() {
+            return self.info.get(i).map(String::as_str);
+        }
         Some(match &self.choices.get(i)?.target {
             Choice::Whole(i) => &self.candidates.items[*i].text,
             Choice::Prefix(prefix) => &prefix.text,
@@ -202,6 +259,15 @@ impl Input {
 
     pub fn apply(&mut self, key: Key, engine: &Engine) -> Outcome {
         use Key::*;
+        if self.is_info() {
+            match key {
+                Confirm | Pick(_) | Candidate { confirm: true, .. } => return Outcome::Cancel,
+                Lock(_) | Step(_) | Page(_) | Candidate { confirm: false, .. } => {
+                    return Outcome::Preview;
+                }
+                _ => {}
+            }
+        }
         let span = self.edit.selection();
         let n = self.edit.keys().len();
         match key {
@@ -311,11 +377,18 @@ impl Input {
         if !matches!(key, Move(..)) {
             self.cursor = self.edit.selection().end;
         }
-        self.candidates = self
-            .session
-            .compose_edit(engine, &self.edit, &self.context, false);
         self.highlighted = 0;
-        self.choices = engine.choices(&self.edit, &self.candidates);
+        self.info.clear();
+        if self.edit.keys() == "xhimver" && self.edit.locked().next().is_none() {
+            self.candidates = Composition::default();
+            self.choices.clear();
+            self.show_version(engine);
+        } else {
+            self.candidates = self
+                .session
+                .compose_edit(engine, &self.edit, &self.context, false);
+            self.choices = engine.choices(&self.edit, &self.candidates);
+        }
         self.update_display();
         Outcome::Preview
     }

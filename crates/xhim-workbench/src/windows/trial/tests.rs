@@ -1,5 +1,6 @@
 use super::*;
 use windows::Win32::System::StationsAndDesktops::*;
+use windows::Win32::UI::Controls::EM_SETSEL;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::core::HSTRING;
 
@@ -282,6 +283,34 @@ fn exercise(frame: HWND) -> Result<()> {
     type_keys("xkhe")?;
     tap(VK_SPACE)?;
     assert!(!text(edit).ends_with("行鹤输入法"));
+
+    // Seed the document outside the IME. Only RichEdit knows the text preceding
+    // the selection, which may differ from both the last commit and the suffix.
+    for (before, selected, after, expected) in [
+        ("好", "", "", "吗"),
+        ("能配置shift上屏", "", "", "吗"),
+        ("验证", "", "", "码"),
+        ("验证", "", "好", "码"),
+        ("好", "📝验证", "！", "吗"),
+    ] {
+        let document = HSTRING::from(format!("{before}{selected}{after}"));
+        let start = before.encode_utf16().count();
+        let end = start + selected.encode_utf16().count();
+        unsafe {
+            SetWindowTextW(edit, &document)?;
+            SendMessageW(
+                edit,
+                EM_SETSEL,
+                Some(WPARAM(start)),
+                Some(LPARAM(end as isize)),
+            );
+        }
+        drain()?;
+        type_keys("ma")?;
+        assert_eq!(text(edit), format!("{before}ma{after}"));
+        tap(VK_SPACE)?;
+        assert_eq!(text(edit), format!("{before}{expected}{after}"));
+    }
     Ok(())
 }
 

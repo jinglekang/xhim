@@ -9,7 +9,10 @@ use std::{
     sync::Arc,
 };
 use xhim_core::{Engine, words::Personal};
-use xhim_engine::input::{Direction, Input, Key, Learning, Outcome, PAGE, punctuation};
+use xhim_engine::input::{
+    Context, ContextEdit, ContextSource, Direction, Input, Key, Learning, Outcome, PAGE,
+    punctuation,
+};
 
 unsafe extern "C" {
     fn xhim_factory() -> *mut std::ffi::c_void;
@@ -112,9 +115,16 @@ fn translate(symbol: &str, shift: bool, digits: Option<bool>) -> Option<Key> {
 }
 
 impl State {
-    fn step(&mut self, model: &Model, key: Key, context: &str, selected: i32) -> View {
+    fn step(
+        &mut self,
+        model: &Model,
+        key: Key,
+        history: &mut Context,
+        actual: Option<&str>,
+        selected: i32,
+    ) -> View {
         if let Key::Punctuation(ch) = key {
-            self.commit = punctuation(context, ch).unwrap().into();
+            self.commit = punctuation(&history.resolve(actual), ch).unwrap().into();
             return View {
                 commit: self.commit.as_str().into(),
                 ..View::default()
@@ -126,7 +136,12 @@ impl State {
                 .as_ref()
                 .map(|p| p.session())
                 .unwrap_or_default();
-            Input::new(session, context.to_owned())
+            let input = Input::new(session, history.resolve(actual));
+            if actual.is_some() {
+                input.with_source(ContextSource::Surrounding)
+            } else {
+                input
+            }
         });
         // Page buttons and mouse selection may move the native list independently.
         if let Ok(index) = usize::try_from(selected) {
@@ -145,7 +160,7 @@ impl State {
             Outcome::Preview => {
                 self.choices.clear();
                 self.choices.extend(
-                    (0..input.choices.len()).map(|i| Bytes::from(input.choice_text(i).unwrap())),
+                    (0..input.choice_count()).map(|i| Bytes::from(input.choice_text(i).unwrap())),
                 );
                 let raw = input.edit.selection();
                 let selection = input.display.byte_selection(raw.clone());
@@ -210,10 +225,51 @@ unsafe extern "C" fn xhim_destroy(state: *mut State) {
     let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(state) })));
 }
 
+// One per Fcitx input context, across the short-lived compositions above.
+#[unsafe(no_mangle)]
+extern "C" fn xhim_history_create() -> *mut Context {
+    Box::into_raw(Box::<Context>::default())
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn xhim_history_destroy(history: *mut Context) {
+    drop(unsafe { Box::from_raw(history) });
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn xhim_history_edit(history: &mut Context, symbol: *const c_char) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let Some(key) = (unsafe { optional_text(symbol) }) else {
+            return history.suspend();
+        };
+        history.edit(match key {
+            "BackSpace" => ContextEdit::Backspace,
+            "Delete" | "KP_Delete" => ContextEdit::Delete,
+            "Left" | "KP_Left" => ContextEdit::Left,
+            "Right" | "KP_Right" => ContextEdit::Right,
+            "Home" | "KP_Home" => ContextEdit::Home,
+            "End" | "KP_End" => ContextEdit::End,
+            "Return" | "KP_Enter" | "Tab" | "ISO_Left_Tab" => ContextEdit::Boundary,
+            _ => return history.suspend(),
+        });
+    }));
+}
+
+// The caller keeps a non-null pointer alive and NUL-terminated for the call.
+// None means unavailable. Some("") is an authoritative document start.
+unsafe fn optional_text<'a>(p: *const c_char) -> Option<&'a str> {
+    if p.is_null() {
+        None
+    } else {
+        unsafe { CStr::from_ptr(p) }.to_str().ok()
+    }
+}
+
 #[unsafe(no_mangle)]
 unsafe extern "C" fn xhim_key(
     model: &Model,
     state: &mut State,
+    history: &mut Context,
     symbol: *const c_char,
     shift: bool,
     context: *const c_char,
@@ -227,10 +283,13 @@ unsafe extern "C" fn xhim_key(
         let Some(key) = translate(symbol, shift, state.input.as_ref().map(|i| i.digits)) else {
             return false;
         };
-        let context = unsafe { CStr::from_ptr(context) }
-            .to_str()
-            .unwrap_or_default();
-        *view = state.step(model, key, context, selected);
+        *view = state.step(
+            model,
+            key,
+            history,
+            unsafe { optional_text(context) },
+            selected,
+        );
         true
     }))
     .unwrap_or_else(|_| {
@@ -241,8 +300,9 @@ unsafe extern "C" fn xhim_key(
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn xhim_committed(model: &Model, state: &mut State) {
+extern "C" fn xhim_committed(model: &Model, state: &mut State, history: &mut Context) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
+        history.commit(&state.commit);
         if let (Some(learning), Some(personal)) = (state.learning.take(), &model.personal) {
             learning.save(personal);
         }

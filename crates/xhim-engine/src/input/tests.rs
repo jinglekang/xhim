@@ -618,3 +618,42 @@ fn frequency_requires_an_exact_alternative_with_a_chinese_reading() {
         }
     }
 }
+
+#[test]
+fn version_is_an_exact_local_query_and_never_a_learned_candidate() {
+    let engine = shared_model();
+    let mut input = Input::new(Session::default(), "测试隐私".into());
+    for ch in "xhimve".chars() {
+        input.apply(Key::Type(ch), &engine);
+        assert!(!input.is_info());
+    }
+    input.apply(Key::Type('r'), &engine);
+    assert!(input.is_info());
+    assert!(input.choices.is_empty());
+    assert_eq!(input.display.text, "xhimver");
+    assert_eq!(input.choice_count(), 3);
+    assert_eq!(
+        input.choice_text(0),
+        Some(concat!("行鹤 ", env!("CARGO_PKG_VERSION")))
+    );
+    assert_eq!(
+        input.choice_text(1).unwrap(),
+        format!("模型 {}", engine.fingerprint)
+    );
+    assert_eq!(input.choice_text(2), Some("前文 上屏记录"));
+    assert!(input.learning(Key::Confirm, &engine, "xhimver").is_none());
+    assert!(matches!(
+        input.apply(Key::Confirm, &engine),
+        Outcome::Cancel
+    ));
+    assert!(matches!(input.apply(Key::Cancel, &engine), Outcome::Cancel));
+    assert!(matches!(input.apply(Key::Literal, &engine), Outcome::Commit(s) if s=="xhimver"));
+    input.apply(Key::Type('s'), &engine);
+    assert!(!input.is_info());
+    assert!(!input.choices.is_empty());
+    input.apply(Key::Erase(true), &engine);
+    assert!(input.is_info());
+    input.apply(Key::Erase(true), &engine);
+    assert!(!input.is_info());
+    assert!(!type_keys(&engine, "Xhimver").is_info());
+}

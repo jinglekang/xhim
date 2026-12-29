@@ -162,6 +162,21 @@ pub(super) fn exercise(mgr: &ITfThreadMgr, tid: u32, events: &ITfKeyEventSink) -
         assert_eq!(data.text(), format!("你好{chosen}{sixth}"));
 
         host.allow_popup.set(false);
+        let before = data.text();
+        for vk in b"XHIMVER" {
+            press(VIRTUAL_KEY((*vk).into()))?;
+        }
+        let info = active()?;
+        assert_eq!(info.GetCount()?, 4);
+        assert!(info.GetString(0)?.to_string().starts_with("行鹤 "));
+        assert_eq!(
+            info.GetString(1)?.to_string(),
+            concat!("TSF ", env!("CARGO_PKG_VERSION"))
+        );
+        assert!(info.GetString(2)?.to_string().starts_with("模型 "));
+        assert_eq!(info.GetString(3)?.to_string(), "前文 TSF");
+        press(VK_ESCAPE)?;
+        assert_eq!(data.text(), before);
         press(VK_A)?;
         press(VK_ESCAPE)?;
         assert!(host.active.get().is_none());

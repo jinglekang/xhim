@@ -24,6 +24,9 @@ use windows::{
 };
 
 const MIN_WIDTH: i32 = 282;
+const INFO_WIDTH: i32 = 180;
+const INFO_ROW: i32 = 26;
+const INFO_VALUE_LEFT: i32 = 60;
 const HEADER: i32 = 33;
 const ROW: i32 = 32;
 const ROW_GAP: i32 = 4;
@@ -74,12 +77,29 @@ pub(super) struct Panel {
     full_preview: Option<HSTRING>,
     width: i32,
     rows: Vec<Row>,
+    info: Vec<(String, String)>,
     highlighted: usize,
     dpi: i32,
 }
 
 impl Panel {
     pub(super) fn from_input(input: &Input) -> Self {
+        if input.is_info() {
+            // Read-only details have no candidate metadata or mouse targets.
+            let info = (0..input.choice_count())
+                .filter_map(|i| input.choice_text(i))
+                .map(|text| {
+                    let (name, value) = text.split_once(' ').unwrap_or(("", text));
+                    (name.to_owned(), value.to_owned())
+                })
+                .collect();
+            return Self {
+                info,
+                width: INFO_WIDTH,
+                dpi: 96,
+                ..Self::default()
+            };
+        }
         let start = input.page() * PAGE;
         let mut preview = String::new();
         if (!input.candidates.prefix.is_empty() || !input.candidates.suffix.is_empty())
@@ -96,6 +116,7 @@ impl Panel {
             preview,
             full_preview: None,
             width: MIN_WIDTH,
+            info: Vec::new(),
             rows: (start..(start + PAGE).min(input.choices.len()))
                 .map(|i| Row {
                     text: input.choice_text(i).unwrap().into(),
@@ -149,7 +170,12 @@ impl Panel {
     // Round the text outwards and the monitor inwards at fractional DPI scales.
     fn fit_width(&mut self, hwnd: HWND, work_px: i32) {
         let limit = work_px * 96 / self.dpi;
-        let mut width = MIN_WIDTH.min(limit);
+        let min_width = if self.info.is_empty() {
+            MIN_WIDTH
+        } else {
+            INFO_WIDTH
+        };
+        let mut width = min_width.min(limit);
         let row_insets = self.text_left() + TEXT_GAP + META_WIDTH + RIGHT_INSET;
         let preview_insets = self.preview_left() + RIGHT_INSET;
         let dpi = self.dpi;
@@ -176,6 +202,9 @@ impl Panel {
             };
             let normal = self.font(NORMAL);
             let old = SelectObject(dc, normal.into());
+            for (_, value) in &self.info {
+                measure(value, INFO_VALUE_LEFT + RIGHT_INSET);
+            }
             for row in &mut self.rows {
                 row.full_text = measure(&row.text, row_insets);
             }
@@ -206,6 +235,9 @@ impl Panel {
     }
 
     fn height(&self) -> i32 {
+        if !self.info.is_empty() {
+            return PAD * 2 + self.info.len() as i32 * INFO_ROW;
+        }
         let n = self.rows.len();
         self.rows_top() + ROW * n as i32 + ROW_GAP * n.saturating_sub(1) as i32 + PAD
     }
@@ -273,6 +305,33 @@ impl Panel {
                     &self.preview,
                     rect(x, 0, self.width - x - RIGHT_INSET, HEADER),
                     MUTED,
+                    DT_LEFT,
+                );
+            }
+            for (i, (name, value)) in self.info.iter().enumerate() {
+                let y = PAD + i as i32 * INFO_ROW;
+                SelectObject(dc, small.into());
+                label(
+                    name,
+                    rect(
+                        RIGHT_INSET,
+                        y,
+                        INFO_VALUE_LEFT - RIGHT_INSET - TEXT_GAP,
+                        INFO_ROW,
+                    ),
+                    MUTED,
+                    DT_LEFT,
+                );
+                SelectObject(dc, normal.into());
+                label(
+                    value,
+                    rect(
+                        INFO_VALUE_LEFT,
+                        y,
+                        self.width - INFO_VALUE_LEFT - RIGHT_INSET,
+                        INFO_ROW,
+                    ),
+                    INK,
                     DT_LEFT,
                 );
             }
@@ -401,7 +460,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 WM_LBUTTONUP | WM_MOUSEWHEEL => {
                     view.tip.clear();
                     let action = if msg == WM_MOUSEWHEEL {
-                        Some(Key::Page(((wp.0 >> 16) as i16) < 0))
+                        view.panel
+                            .try_borrow()
+                            .is_ok_and(|panel| !panel.rows.is_empty())
+                            .then_some(Key::Page(((wp.0 >> 16) as i16) < 0))
                     } else {
                         view.hit(lp).map(Key::Pick)
                     };

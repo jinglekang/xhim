@@ -2,6 +2,7 @@ mod actions;
 mod candidates;
 mod caret;
 mod edit;
+mod history;
 mod mode;
 mod startup;
 #[cfg(test)]
@@ -25,7 +26,7 @@ use windows::{
     Win32::{Foundation::*, UI::TextServices::*},
     core::{BOOL, GUID, Interface, Ref, Result, implement},
 };
-use xhim_ipc::{Connection, Endpoint, Reply, Request};
+use xhim_ipc::{Connection, ContextSource, Endpoint, Frontend, Reply, Request};
 
 struct State {
     client: u32,
@@ -38,6 +39,7 @@ struct State {
     startup: startup::Startup,
     pipe: RefCell<Option<Connection>>,
     pending: RefCell<Option<Pending>>,
+    history: RefCell<history::History>,
     actions: OnceCell<actions::Actions>,
     revision: Cell<usize>,
     location: Cell<Option<caret::Anchor>>,
@@ -67,6 +69,7 @@ impl State {
             startup: startup::Startup::default(),
             pipe: RefCell::default(),
             pending: RefCell::default(),
+            history: RefCell::default(),
             actions: OnceCell::new(),
             revision: Cell::new(0),
             location: Cell::new(None),
@@ -99,6 +102,7 @@ impl State {
     fn dismiss(&self) {
         self.shift_alone.set(false);
         if let Some(old) = self.clear() {
+            self.history.borrow_mut().remove(&old.ctx);
             let ctx = old.ctx.clone();
             let _ = edit::request(&ctx, self.client, TF_ES_READWRITE, move |ec| unsafe {
                 let restored = old.restore_keys(ec);
@@ -144,7 +148,11 @@ impl State {
                 key
             }
         };
-        (!edit::disabled(ctx)).then_some(key)
+        if edit::disabled(ctx) {
+            self.history.borrow_mut().remove(ctx);
+            return None;
+        }
+        Some(key)
     }
 
     fn endpoint(&self) -> Result<&Endpoint> {
@@ -158,7 +166,15 @@ impl State {
     }
 
     fn begin(self: &Rc<Self>, ctx: &ITfContext, key: Key) -> Result<Connection> {
-        let context = edit::context(ctx, self.client)?;
+        let (actual, source) = edit::context(ctx, self.client)?;
+        let context = self.history.borrow_mut().resolve(ctx, actual.as_deref());
+        let source = if actual.is_some() {
+            source
+        } else if context.is_empty() {
+            ContextSource::None
+        } else {
+            ContextSource::History
+        };
         if self.actions.get().is_none() {
             let _ = self.actions.set(actions::Actions::new(self)?);
         }
@@ -166,6 +182,10 @@ impl State {
         let mut pipe = self.startup.connect(self.endpoint()?).map_err(|_| E_FAIL)?;
         pipe.send(&Request::Begin {
             context,
+            frontend: Some(Frontend {
+                tsf: env!("CARGO_PKG_VERSION").into(),
+                source,
+            }),
             key,
             target,
         })
@@ -214,6 +234,7 @@ impl State {
                 self.refresh_location(ctx, TF_ES_SYNC | TF_ES_READ);
             }
         } else if result.is_err() {
+            self.history.borrow_mut().remove(ctx);
             // The old pipe may have gone away during an update. Restore raw
             // keys and let the application handle the unprocessed keystroke.
             if self.pending.borrow().is_some()
@@ -239,6 +260,10 @@ impl State {
         if serial != self.serial.get() {
             return Err(E_UNEXPECTED.into());
         }
+        let committed = match &reply {
+            Reply::Commit { text, .. } => Some(text.clone()),
+            _ => None,
+        };
         let learn = matches!(reply, Reply::Commit { learn: true, .. });
         self.revision.set(self.revision.get().wrapping_add(1));
         let state = self.clone();
@@ -280,6 +305,10 @@ impl State {
             }
             Ok(())
         })?;
+        // A prediction is not a commit until the host accepted the entire edit.
+        if let Some(text) = committed {
+            self.history.borrow_mut().commit(ctx, &text);
+        }
         if learn {
             if pipe.send(&Request::Learn).is_ok() {
                 let _ = pipe.receive::<Reply>(None);
@@ -347,16 +376,21 @@ struct Hooks {
 impl ITfKeyEventSink_Impl for Hooks_Impl {
     fn OnSetFocus(&self, foreground: BOOL) -> Result<()> {
         if !foreground.as_bool() {
+            self.state.history.borrow_mut().suspend();
             self.state.dismiss();
         }
         Ok(())
     }
     fn OnTestKeyDown(&self, ctx: Ref<ITfContext>, wp: WPARAM, lp: LPARAM) -> Result<BOOL> {
         self.state.observe_down(wp, lp);
-        Ok(ctx
-            .as_ref()
-            .is_some_and(|c| self.state.translate(c, wp).is_some())
-            .into())
+        let Some(ctx) = ctx.as_ref() else {
+            return Ok(false.into());
+        };
+        let handled = self.state.translate(ctx, wp).is_some();
+        if !handled && !self.state.busy.get() {
+            self.state.history.borrow_mut().passed(ctx, wp.0, lp.0);
+        }
+        Ok(handled.into())
     }
     fn OnKeyDown(&self, ctx: Ref<ITfContext>, wp: WPARAM, lp: LPARAM) -> Result<BOOL> {
         self.state.observe_down(wp, lp);
@@ -414,6 +448,9 @@ impl ITfThreadMgrEventSink_Impl for Hooks_Impl {
         Ok(())
     }
     fn OnPopContext(&self, ctx: Ref<ITfContext>) -> Result<()> {
+        if let Some(ctx) = ctx.as_ref() {
+            self.state.history.borrow_mut().remove(ctx);
+        }
         if self
             .state
             .pending
@@ -432,6 +469,7 @@ impl ITfThreadFocusSink_Impl for Hooks_Impl {
         Ok(())
     }
     fn OnKillThreadFocus(&self) -> Result<()> {
+        self.state.history.borrow_mut().suspend();
         self.state.dismiss();
         Ok(())
     }

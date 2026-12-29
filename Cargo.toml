@@ -13,7 +13,14 @@ default-members = ["crates/xhim-model", "crates/xhim-core"]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.7"
+version = "0.1.8"
+
+# Native integration tests use the production pipe deadline for every key.
+[profile.test.package.xhim-model]
+opt-level = 3
+
+[profile.test.package.xhim-core]
+opt-level = 3
 
 [profile.workbench]
 inherits = "release"
