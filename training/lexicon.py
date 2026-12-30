@@ -9,7 +9,7 @@ import re
 from pypinyin import pinyin, Style
 from pypinyin.constants import PHRASES_DICT
 from pypinyin.contrib.tone_convert import to_normal
-from flypy import encode,syllable
+from flypy import NASAL_INPUT,encode,syllable
 from technical import technical
 from paths import PROCESSED as DATA
 from prepare import document_split, mdn_documents
@@ -119,15 +119,23 @@ def main():
         for a in range(0xa1,0xff):
             ch=bytes([b,a]).decode("gb2312",errors="ignore")
             if ch: hz.setdefault(ch,1)
+    nasals={}
     for ch,n in hz.items():
         readings=pinyin(ch,style=Style.NORMAL,heteronym=True)[0]
+        # Only standalone nasals get both input spellings. An incidental
+        # nasal reading must not give an unrelated character a high prior.
+        if all(py in NASAL_INPUT for py in readings):
+            nasals[ch]=readings
         for i,py in enumerate(readings):
-            common = i==0 or ch+py in COMMON
+            common = i==0 or ch+py in COMMON or ch in nasals
             if common or modern[ch+py]:
                 put(syllable(py),ch,n*(1 if common else min(.25,.01*modern[ch+py])))
     dictionary=Path(importlib.util.find_spec("jieba").origin).with_name("dict.txt")
     for line in dictionary.read_text(encoding="utf8").splitlines():
         word,n,_=line.split()
+        if word in nasals:
+            for py in nasals[word]:
+                put(syllable(py),word,int(n))
         if int(n)>=4 and re.fullmatch("[一-鿿]{2,7}",word):
             freq[word]+=int(n)
     # Repeated short segments from the chat and technical training splits.

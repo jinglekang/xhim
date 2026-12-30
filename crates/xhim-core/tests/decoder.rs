@@ -9,6 +9,38 @@ const MODEL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../model");
 static ENGINE: LazyLock<Engine> = LazyLock::new(|| Engine::load(MODEL).unwrap());
 
 #[test]
+fn sentence_rescoring_preserves_word_boundaries_and_genuine_identifiers() {
+    for correct in [false, true] {
+        let mut session = Session::default();
+        for (context, keys, expected) in [
+            ("", "fjye", "翻页"),
+            ("", "yewufafjye", "也无法翻页"),
+            ("", "erqpyewufafjye", "而且也无法翻页"),
+            ("", "erqpyewufafjyele", "而且也无法翻页了"),
+            ("而且", "yewufafjye", "也无法翻页"),
+            ("而且也无法", "fjye", "翻页"),
+            (
+                "",
+                "veykgduiwomfuurufadelojiwftiba",
+                "这应该是我们输入法的逻辑问题吧",
+            ),
+            (
+                "",
+                "wwufmewodeuixmzdwufauiysle",
+                "为什么我的UI现在无法使用了",
+            ),
+        ] {
+            let result = session.compose(&ENGINE, keys, context, correct);
+            assert_eq!(
+                result.text(0),
+                expected,
+                "{context}/{keys} correct={correct}"
+            );
+        }
+    }
+}
+
+#[test]
 fn changing_context_reorders_the_same_keys_without_overriding_personal_words() {
     let mut session = Session::default();
     for (before, expected) in [
@@ -396,6 +428,51 @@ fn personal_words_compose_at_any_word_boundary_without_changing_the_model() {
 }
 
 #[test]
+fn repeated_personal_characters_respect_whole_words_and_explicit_pins() {
+    let mut session = Session::default();
+    session.set_dictionary([
+        ("en".into(), "嗯".into()),
+        ("ba".into(), "吧".into()),
+        ("co".into(), "错".into()),
+        ("xh".into(), "行鹤".into()),
+    ]);
+    for (keys, expected) in [
+        ("enen", "嗯嗯"),
+        ("enenen", "嗯嗯嗯"),
+        ("enen,enen", "嗯嗯，嗯嗯"),
+    ] {
+        let r = session.compose(&ENGINE, keys, "", true);
+        assert_eq!(r.text(0), expected, "{keys}");
+        assert_eq!(r.parts(0).concat(), keys);
+        assert_eq!(
+            r.items.iter().filter(|x| x.text == r.items[0].text).count(),
+            1
+        );
+    }
+    for (keys, expected) in [("baba", "吧吧"), ("coco", "错错")] {
+        let plain = Session::default().compose(&ENGINE, keys, "", true);
+        let r = session.compose(&ENGINE, keys, "", true);
+        assert_eq!(r.text(0), plain.text(0), "{keys}");
+        assert_eq!(r.rank(expected), Some(2));
+    }
+    for keys in ["enwo", "enwoen", "enen.com", "ENEN", "xhxh"] {
+        let plain = Session::default().compose(&ENGINE, keys, "", true);
+        assert_eq!(
+            session.compose(&ENGINE, keys, "", true).items,
+            plain.items,
+            "{keys}"
+        );
+    }
+    session.set_dictionary([("en".into(), "嗯".into()), ("enen".into(), "恩恩".into())]);
+    let r = session.compose(&ENGINE, "enen", "", true);
+    assert_eq!(r.text(0), "恩恩");
+    assert_eq!(
+        r.custom_word(&xhim_core::Choice::Whole(0)),
+        Some(("enen", "恩恩"))
+    );
+}
+
+#[test]
 fn personal_words_respect_aliases_literals_and_overlapping_entries() {
     let mut session = Session::default();
     session.set_dictionary([
@@ -424,10 +501,22 @@ fn personal_words_respect_aliases_literals_and_overlapping_entries() {
         );
     }
     let mut plain = Session::default();
+    // Single characters can be picked separately, without altering the sentence.
+    let code = "xkuurufa";
+    let edit = &mut xhim_core::Preedit::default();
+    edit.sync(code, code.len()..code.len());
+    let r = session.compose_edit(&ENGINE, edit, "", false);
+    assert_eq!(r.items, plain.compose(&ENGINE, code, "", false).items);
+    assert!(
+        ENGINE
+            .choices(edit, &r)
+            .iter()
+            .take(5)
+            .any(|choice| r.custom_word(&choice.target) == Some(("xk", "行")))
+    );
     for code in [
         "xhcode",
         "codeuurufa",
-        "xkuurufa",
         "XKHEcode",
         "woxk,he",
         "xkhe.com",

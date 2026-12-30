@@ -27,6 +27,12 @@ fn ranked_words_reach_the_first_slot_and_commit_while_typing() {
     let engine = shared_model();
     for (context, keys, goal) in [
         ("", "soxurftm", "所需人天"),
+        ("", "erqpyewufafjye", "而且也无法翻页"),
+        (
+            "",
+            "veykgduiwomfuurufadelojiwftiba",
+            "这应该是我们输入法的逻辑问题吧",
+        ),
         ("", "xlmusoxurftm", "项目所需人天"),
         ("", "rftmth", "任天堂"),
         ("", "rftmthyzxi", "任天堂游戏"),
@@ -446,6 +452,52 @@ fn personal_word_is_both_a_continuous_conversion_and_an_editable_prefix() {
     assert_eq!(input.candidates.code, "xkheuurufa");
     assert_eq!(input.choice_text(0), Some("行鹤输入法"));
     assert!(matches!(input.apply(Key::Confirm, &engine), Outcome::Commit(s) if s == "行鹤输入法"));
+}
+
+#[test]
+fn repeated_personal_character_can_commit_together_or_one_at_a_time() {
+    let model = shared_model();
+    let start = || {
+        let mut session = Session::default();
+        session.set_dictionary([("en".into(), "嗯".into())]);
+        let mut input = Input::new(session, String::new());
+        for ch in "enen".chars() {
+            input.apply(Key::Type(ch), &model);
+        }
+        input
+    };
+    let mut input = start();
+    assert_eq!(input.display.text, "en'en");
+    assert!(input.choice_count() > DEFAULT_PAGE_SIZE);
+    input.apply(Key::Page(true), &model);
+    assert_eq!(input.page(), 1);
+    input.apply(Key::Page(false), &model);
+    assert_eq!(input.page(), 0);
+    assert_eq!(input.choice_text(0), Some("嗯嗯"));
+    assert_eq!(input.custom_word(0), None);
+    let first = (0..input.choice_count())
+        .filter(|&i| input.choice_text(i) == Some("嗯"))
+        .collect::<Vec<_>>();
+    assert_eq!(first.len(), 1);
+    assert!(first[0] < DEFAULT_PAGE_SIZE);
+    assert_eq!(input.custom_word(first[0]), Some(("en", "嗯")));
+    assert!(matches!(pick(&mut input, &model, "嗯"), Outcome::Preview));
+    assert_eq!(input.candidates.code, "en");
+    assert_eq!(input.choice_text(0), Some("嗯"));
+    input.apply(Key::Erase(true), &model);
+    assert_eq!(input.candidates.code, "enen");
+    assert_eq!(input.choice_text(0), Some("嗯嗯"));
+    assert!(matches!(input.apply(Key::Confirm, &model), Outcome::Commit(text) if text == "嗯嗯"));
+
+    let mut input = start();
+    assert!(matches!(pick(&mut input, &model, "嗯"), Outcome::Preview));
+    assert!(matches!(input.apply(Key::Confirm, &model), Outcome::Commit(text) if text == "嗯嗯"));
+
+    let mut wide = start().with_settings(Settings::new(10, true));
+    assert!(wide.choice_count() <= wide.page_size());
+    wide.apply(Key::Page(true), &model);
+    assert_eq!(wide.page(), 0);
+    assert_eq!(wide.choice_text(0), Some("嗯嗯"));
 }
 
 #[test]

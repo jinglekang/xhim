@@ -4,7 +4,7 @@ import math
 
 import numpy as np
 
-from dictionaries import BASE, OTHER_FREQUENCIES, fields, held_out, key, load_dictionary
+from dictionaries import BASE, OTHER_FREQUENCIES, PROFILES, fields, held_out, key, load_dictionary
 from language_data import LANGUAGE
 from paths import PROCESSED, RAW, REPORTS
 from rank import learned_endings
@@ -94,13 +94,23 @@ def augment(cn, words, counts, source, english, endings):
 
 
 def index_phrases(cn, source, corroboration, words, excluded):
-    """Keep marked readings from the base dictionary for attested long expressions."""
+    """Keep attested long expressions and repetitions with verified readings."""
     # Most entries in this range have the same default count. Require a
     # second attestation of the text instead of treating that count as usage.
     # A single input clause supports up to 64 keys.
-    attested = {row[0] for row in fields(corroboration)
-                if len(row) == 3 and 5 <= len(row[0]) <= 32
-                and row[-1].isdecimal() and int(row[-1]) > 0}
+    attested = set()
+    repeated_readings = {}
+    missing = {}
+    for row in fields(corroboration):
+        if len(row) != 3 or not row[-1].isdecimal() or int(row[-1]) == 0:
+            continue
+        text, reading, _ = row
+        if 5 <= len(text) <= 32:
+            attested.add(text)
+        elif len(text) == 2 and text[0] == text[1] and int(row[-1]) >= PROFILES["ice-base.dict.yaml"][0][0]:
+            seq = tuple(map(key, reading.split()))
+            if len(seq) == 2 and seq[0] and seq[0] == seq[1]:
+                repeated_readings.setdefault(text, set()).add(seq[0])
     # A four-character repetition also has independent evidence when its
     # underlying word is known with the same reading. Require the complete
     # expression to occur in the source; never synthesize new repetitions.
@@ -110,12 +120,21 @@ def index_phrases(cn, source, corroboration, words, excluded):
             continue
         text, reading, count = row
         repeated = len(text) == 4 and text[:2] == text[2:]
-        if not repeated and text not in attested:
+        if not repeated and text not in attested and text not in repeated_readings:
             continue
         if not count.isdecimal() or int(count) == 0 or not all("一" <= c <= "鿿" for c in text):
             continue
         seq = [key(s) for s in reading.split()]
         if len(seq) != len(text) or not all(seq):
+            continue
+        if text in repeated_readings:
+            # Fill uncovered AA readings only. Both dictionaries must attest
+            # the repetition and the single must exist under that same code.
+            if int(count) >= PROFILES[BASE][0][0] and seq[0] == seq[1]:
+                for single in repeated_readings[text] | {seq[0]}:
+                    if single * 2 not in cn and text[0] in dict(cn.get(single, ())):
+                        group = missing.setdefault(single * 2, {})
+                        group[text] = max(group.get(text, 0), int(count))
             continue
         code = "".join(seq)
         if repeated and (code[:4] != code[4:] or (text[:2], code[:4]) not in pairs):
@@ -124,6 +143,9 @@ def index_phrases(cn, source, corroboration, words, excluded):
         if len(entries) < WORD_LIMIT and not any(w == text for w, _ in entries):
             entries.append([text, round(math.log(65e6 / int(count)), 3)])
             entries.sort(key=lambda item: item[1])
+    for code, group in sorted(missing.items()):
+        ranked = sorted(group.items(), key=lambda entry: (-entry[1], entry[0]))
+        cn[code] = [[word, round(math.log(65e6 / n), 3)] for word, n in ranked[:WORD_LIMIT]]
 
 
 def deployment_lexicon():

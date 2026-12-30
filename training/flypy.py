@@ -13,10 +13,15 @@ FINAL = {
 }
 ZERO = {"a":"aa","o":"oo","e":"ee","ai":"ai","ei":"ei","ao":"ao","ou":"ou",
         "an":"an","en":"en","er":"er","ang":"ah","eng":"eg"}
+# Syllabic nasals have no initial/final split. Use the zero-initial input
+# spellings recorded in Luna Pinyin without changing the source reading.
+NASAL_INPUT = {"n": "en", "ng": "eng"}
+
 def syllable(py):
     py=py.lower().replace("ü","v")
     if py not in LEGAL:
         return None
+    py=NASAL_INPUT.get(py,py)
     if py in ZERO:
         return ZERO[py]
     head=py[:2] if py[:2] in INITIAL else py[:1]

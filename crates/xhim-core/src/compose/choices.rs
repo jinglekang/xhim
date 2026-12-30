@@ -84,7 +84,7 @@ impl Engine {
         let prefixes = code.len() >= 4
             && code.bytes().all(|b| b.is_ascii_lowercase())
             && edit.can_lock_prefix(result)
-            && self.lex.cn.contains_key(&code[..2]);
+            && (result.personal_prefix.is_some() || self.lex.cn.contains_key(&code[..2]));
         let standalone = prefixes && code.len() == 4 && !self.lex.en.contains_key(code);
         let mut actions = Vec::new();
         for (i, row) in result.items.iter().enumerate() {
@@ -143,16 +143,23 @@ impl Engine {
             actions.push((gap, Choice::Whole(i), kind));
         }
         if prefixes {
+            if let Some(prefix) = &result.personal_prefix {
+                actions.push((1., Choice::Prefix(prefix.clone()), ChoiceKind::Prefix));
+            }
             let mut add = |len, text: &str, gap| {
+                if result
+                    .personal_prefix
+                    .as_ref()
+                    .is_some_and(|p| p.code.len() == len && p.text == text)
+                {
+                    return;
+                }
                 let prefix = WordPrefix {
                     text: text.into(),
                     code: code[..len].into(),
                 };
                 actions.push((gap, Choice::Prefix(prefix), ChoiceKind::Prefix));
             };
-            if let Some(prefix) = &result.personal_prefix {
-                add(prefix.code.len(), &prefix.text, 1.);
-            }
             let max = (code.len() - 1).min(self.lex.max_cn_keys);
             for len in (4..=max).rev().filter(|n| n % 2 == 0) {
                 let Some(entries) = self.lex.cn.get(&code[..len]) else {
@@ -167,22 +174,17 @@ impl Engine {
                     .into_iter()
                     .chain(entries.first().filter(|item| Some(*item) != matched))
                 {
-                    if !result
-                        .personal_prefix
-                        .as_ref()
-                        .is_some_and(|p| p.code.len() == len && p.text == *text)
-                    {
-                        add(
-                            len,
-                            text,
-                            if first.text.starts_with(text) { 1. } else { 2. },
-                        );
-                    }
+                    add(
+                        len,
+                        text,
+                        if first.text.starts_with(text) { 1. } else { 2. },
+                    );
                 }
                 break;
             }
-            let entries = &self.lex.cn[&code[..2]];
-            if let Some((_, min)) = entries.first() {
+            if let Some(entries) = self.lex.cn.get(&code[..2])
+                && let Some((_, min)) = entries.first()
+            {
                 for (text, cost) in entries {
                     let gap = if first.text.starts_with(text) {
                         MATCHING_PREFIX_GAP

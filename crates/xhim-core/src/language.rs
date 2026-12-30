@@ -329,7 +329,11 @@ impl<'a> Analysis<'a> {
             }
         }
         self.compare(rows);
-        reinforce_words(lm, self.raw, rows);
+        let chinese = (self.keys.is_none()
+            && rows[first].kind == "exact"
+            && rows[first].syllables.len() * 2 == self.raw.len())
+        .then(|| word_boundaries(&rows[first]));
+        reinforce_words(lm, self.raw, rows, chinese);
 
         // A repeated opening word followed by several independent units is
         // common in requests. Keep the original winner when only this word
@@ -652,14 +656,30 @@ fn stem(text: &str) -> &str {
         .map_or("", |(index, _)| &text[..index])
 }
 
-fn reinforce_words(lm: &Model, raw: &str, rows: &mut [Candidate]) {
+// As in Route::ends, bit i records a word ending after key i.
+fn word_boundaries(row: &Candidate) -> u64 {
+    let mut end = 0;
+    let mut boundaries = 0;
+    for part in &row.parts {
+        end += part.len();
+        boundaries |= 1u64 << (end - 1);
+    }
+    boundaries
+}
+
+fn reinforce_words(lm: &Model, raw: &str, rows: &mut [Candidate], chinese: Option<u64>) {
     for row in rows
         .iter_mut()
         .filter(|r| r.kind == "exact" && r.syllables.len() > 2)
     {
-        // Full Chinese routes already receive word evidence in the ranker.
-        // Limit the second adjustment so it cannot overwhelm the context.
-        let mixed = row.syllables.len() * 2 != raw.len();
+        // Without key-level evidence, a Latin split inside an existing
+        // Chinese word must not multiply the reward for surrounding words.
+        // A different segmentation can still support a genuine identifier.
+        let mixed = row.syllables.len() * 2 != raw.len()
+            && !chinese.is_some_and(|original| {
+                let split = word_boundaries(row);
+                split != original && split & original == original
+            });
         for (i, s) in row.syllables.windows(2).enumerate() {
             let start = s[0].start;
             let end = s[1].end;

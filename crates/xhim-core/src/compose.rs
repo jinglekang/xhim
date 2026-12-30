@@ -216,6 +216,44 @@ impl Engine {
         })
     }
 
+    // A manual single-character entry may supply a missing reading. Keep it
+    // out of arbitrary sentence edges, but allow explicit repetition of its code.
+    fn repeat_character(&self, code: &str, ch: &str, items: &mut Vec<Candidate>) -> bool {
+        let pair = &code[..2];
+        if !code.trim_start_matches(pair).is_empty() {
+            return false;
+        }
+        let text = ch.repeat(code.len() / 2);
+        let first = &items[0];
+        if first.text == text {
+            return false;
+        }
+        // A real word wins over a repetition. Keep the two choices close
+        // enough for both to be selectable ahead of unrelated prefixes.
+        let keep_first = self.has_direct_word(code, &first.text)
+            || first.kind == "personal"
+            || self.lex.en.contains_key(code);
+        let cost = if keep_first {
+            items
+                .get(1)
+                .map_or(first.cost + 1., |row| row.cost.min(first.cost + 1.))
+        } else {
+            first.cost - 1.
+        };
+        items.retain(|row| row.text != text);
+        items.insert(
+            usize::from(keep_first),
+            Candidate {
+                text,
+                kind: "personal",
+                parts: vec![pair.to_owned(); code.len() / 2],
+                syllables: (0..code.len()).step_by(2).map(|i| i..i + 2).collect(),
+                cost,
+            },
+        );
+        !keep_first
+    }
+
     /// Stateless whole-input candidates, including a literal fallback. Interactive
     /// clients use Session::compose to keep the editable segment and cached prefix.
     pub fn query(&self, raw: &str, context: &str, options: QueryOptions) -> Vec<Candidate> {
@@ -449,6 +487,16 @@ impl Session {
                 },
                 options.correct,
             );
+            let pins = &self.dictionary.entries;
+            let initial =
+                if !pins.is_empty() && s.len() >= 4 && s.bytes().all(|b| b.is_ascii_lowercase()) {
+                    pins.get(&s[..2]).filter(|text| {
+                        let mut chars = text.chars();
+                        matches!((chars.next(), chars.next()), (Some('一'..='鿿'), None))
+                    })
+                } else {
+                    None
+                };
             let decoded = self
                 .cache
                 .get(&key)
@@ -456,7 +504,6 @@ impl Session {
                 .cloned()
                 .unwrap_or_else(|| {
                     let lower = s.to_ascii_lowercase();
-                    let pins = &self.dictionary.entries;
                     let mut items = engine.decode(
                         s,
                         &key.1,
@@ -464,9 +511,8 @@ impl Session {
                         Some(&self.preferences),
                         (!pins.is_empty()).then_some(pins.as_ref()),
                     );
-                    let mut promoted_pin = false;
-                    if let Some(pin) = pins.get(&lower) {
-                        promoted_pin = items.first().is_some_and(|row| &row.text != pin);
+                    let promoted_pin = if let Some(pin) = pins.get(&lower) {
+                        let promoted = items.first().is_some_and(|row| &row.text != pin);
                         items.retain(|r| &r.text != pin);
                         items.insert(
                             0,
@@ -482,7 +528,10 @@ impl Session {
                                 cost: 0.,
                             },
                         );
-                    }
+                        promoted
+                    } else {
+                        initial.is_some_and(|ch| engine.repeat_character(s, ch, &mut items))
+                    };
                     Decoded {
                         rows: items.into(),
                         promoted_pin,
@@ -496,8 +545,9 @@ impl Session {
                 result.active = chunk.range;
                 result.code = s.into();
                 result.personal_prefix = engine
-                    .personal_words(s, &self.dictionary.entries)
+                    .personal_words(s, pins)
                     .rfind(|(end, _)| *end < s.len())
+                    .or_else(|| initial.map(|ch| (2, ch.as_str())))
                     .map(|(end, text)| WordPrefix {
                         code: s[..end].into(),
                         text: text.into(),

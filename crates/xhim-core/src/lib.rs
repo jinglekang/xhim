@@ -823,7 +823,7 @@ impl Engine {
             // Corrections use a different spelling. They cannot supply the
             // best reading, segmentation or context for the typed keys.
             if r.row.kind == "correct" {
-                corrections.push(r.row);
+                corrections.push((r.row, r.lex));
             } else {
                 rows.push(r.row);
             }
@@ -853,9 +853,13 @@ impl Engine {
                 &rows,
                 after,
                 calibrate,
-                corrections.iter().any(|r| r.cost < before),
+                corrections
+                    .iter()
+                    .min_by(|a, b| a.0.cost.total_cmp(&b.0.cost))
+                    .filter(|(row, _)| row.cost < before)
+                    .map(|(_, lex)| *lex),
             );
-            for row in &mut corrections {
+            for (row, _) in &mut corrections {
                 row.cost += (after - before) + adjustment;
             }
         }
@@ -871,7 +875,7 @@ impl Engine {
         }
         // Context may still change the winner. Personal selection counts
         // must see the actual competition, including neighbor spellings.
-        rows.extend(corrections);
+        rows.extend(corrections.into_iter().map(|(row, _)| row));
         if let Some(scores) = preferences.and_then(|p| p.frequencies.as_ref()) {
             scores.adjust(self, raw, window, &mut rows);
         }

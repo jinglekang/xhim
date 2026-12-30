@@ -338,10 +338,55 @@ impl Ranker {
     }
 }
 
+// When two characters take the place of a single word after an
+// established boundary, compare that exact reading. Text-only evidence
+// can be for another pronunciation, or for two adjacent fragments.
+fn splits_pair(lm: &Model, first: &Candidate, other: &Candidate) -> bool {
+    if other.parts.len() != first.parts.len() + 1 {
+        return false;
+    }
+    let Some(i) = first
+        .parts
+        .iter()
+        .zip(&other.parts)
+        .position(|(a, b)| a != b)
+    else {
+        return false;
+    };
+    let code = &first.parts[i];
+    if i == 0
+        || first.parts[i - 1].len() < 4
+        || code.len() != 4
+        || other.parts[i].len() != 2
+        || other.parts[i + 1].len() != 2
+        || first.parts[i + 1..] != other.parts[i + 2..]
+    {
+        return false;
+    }
+    let start = first.parts[..i].iter().map(String::len).sum::<usize>() / 2;
+    let (prefix, rest) = split(&first.text, start);
+    let (word, suffix) = split(rest, 2);
+    let Some(alt) = other
+        .text
+        .strip_prefix(prefix)
+        .and_then(|s| s.strip_suffix(suffix))
+    else {
+        return false;
+    };
+    lm.word_score(code, word).is_some_and(|s| s >= 6.)
+        && lm.word_score(code, alt).is_some_and(|s| s < 5.)
+}
+
 // The sentence model can prefer a frequent character inside a rare name
 // or technical term. Guard a confident three- or four-syllable reading
 // when the competing spelling has little support at the same position.
 pub(super) fn breaks_word(lm: &Model, raw: &str, first: &Candidate, other: &Candidate) -> bool {
+    if is_full_chinese(first, raw.len())
+        && first.syllables == other.syllables
+        && splits_pair(lm, first, other)
+    {
+        return true;
+    }
     // A different Latin suffix must not bypass protection of an earlier
     // word. Byte offsets remain comparable only while syllables align.
     let shared = first
@@ -561,7 +606,7 @@ pub(super) fn correction_offset(
     rows: &[Candidate],
     anchor: f64,
     calibrated: bool,
-    correction_led: bool,
+    leading_correction_lex: Option<f64>,
 ) -> f64 {
     let (Some(first), Some(lm), Some(rank)) = (
         rows.iter()
@@ -576,7 +621,7 @@ pub(super) fn correction_offset(
     if !is_full_chinese(first, raw.len()) {
         // A guessed Latin fragment can improve the segmentation score
         // without explaining a typo. Keep established terms competitive.
-        return if correction_led && !engine.lex.has_pinned_term(&first.text) {
+        return if leading_correction_lex.is_some() && !engine.lex.has_pinned_term(&first.text) {
             movement
         } else {
             0.
@@ -592,13 +637,16 @@ pub(super) fn correction_offset(
     if direct {
         // Only break a near tie with a leading correction. Sparse pairs
         // already have a lexical prior, so count only excess word evidence.
-        if !correction_led {
+        let Some(lex) = leading_correction_lex else {
             return 0.;
-        }
+        };
         if calibrated {
+            // Demand stronger evidence to overturn a common correction.
+            // A rare neighbor has a higher lexical cost.
+            let threshold = 10. - (lex - 10.).clamp(0., 2.);
             return movement
                 + lm.word_score(raw, &first.text)
-                    .map_or(0., |s| (s - 10.).clamp(0., 1.));
+                    .map_or(0., |s| (s - threshold).clamp(0., 1.));
         }
         return 1.;
     }

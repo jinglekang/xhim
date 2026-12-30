@@ -150,6 +150,19 @@ def check_phrase_index():
         "wjuikdtznj": ["万事开头难"], "qxsiyijliyuvxldslq": ["恰似一江春水向东流"],
         "ihuiihui": ["尝试尝试"]}
     assert all(len(k) == len(v[0][0])*2 for k, v in cn.items())
+    # Require two sources for an AA spelling, including independent nasal aliases.
+    cn = {"en": [["嗯", 8.]], "eg": [["嗯", 8.]], "aa": [["啊", 7.]]}
+    examples = ["嗯嗯\tǹg ǹg\t1400", "啊啊\ta a\t1000", "呵呵\the he\t1000"]
+    marked = ["嗯嗯\ten en\t9999", "呵呵\the he\t9999"]
+    index_phrases(cn, examples, marked, [], set())
+    assert cn["enen"] == cn["egeg"] and cn["enen"][0][0] == "嗯嗯"
+    assert "aaaa" not in cn and "hehe" not in cn
+    cn = {"en": [["嗯", 8.]], "enen": [["恩恩", 12.]]}
+    index_phrases(cn, examples, marked, [], set())
+    assert cn["enen"] == [["恩恩", 12.]] and "egeg" not in cn
+    cn = {"en": [["嗯", 8.]], "eg": [["嗯", 8.]]}
+    index_phrases(cn, examples, marked, [], {"嗯嗯"})
+    assert "enen" not in cn and "egeg" not in cn
     # Preserve existing entries, including all eight slots on a full key.
     full = [["甲乙丙丁" + chr(i), 20.] for i in range(0x4e00, 0x4e08)]
     original = {"wjuikdtznj": full.copy()}
@@ -336,6 +349,11 @@ for py,key in {"a":"aa","ang":"ah","an":"an","er":"er","eng":"eg","ai":"ai","e":
                "chong":"is","xue":"xt","qiu":"qq","cuo":"co","cou":"cz"}.items():
     assert syllable(py)==key, py
 assert not syllable("shiang")
+assert not syllable("h")
+assert syllable("n")==syllable("en")=="en"
+assert syllable("ng")==syllable("eng")=="eg"
+assert encode("嗯")=="en" and encode("嗯嗯")=="enen"
+assert encode("嗯哼")=="enhg" and encode("能")=="ng"
 assert encode("小鹤双拼")=="xnheulpb"
 assert encode("用Git提交")=="ysgittijn"
 assert encode("AI大模型")=="aidamoxk"
@@ -419,6 +437,7 @@ def check_words():
     lex = json.loads((PROCESSED / "lexicon.json").read_text(encoding="utf8"))
     cn = lex["cn"]
     valid = {k + w for k, rows in cn.items() if len(k) == 2 for w, _ in rows}
+    assert {"en嗯", "eg嗯", "en恩", "ng能"} <= valid
     pairs = set()
     for word, keys, freq, sources in words:
         assert 2 <= len(word) <= 4 and len(keys) == 2 * len(word)
