@@ -366,6 +366,197 @@ void shiftInput(Instance &instance) {
     ic.expect("");
 }
 
+// Fcitx 5.1.22 moved transient mode hints out of the composition's auxiliary text.
+std::string modeHint(const auto &panel) {
+    if constexpr (requires { panel.overlayMessage(); }) {
+        return panel.overlayMessage().toString();
+    } else {
+        return panel.auxUp().toString();
+    }
+}
+
+void shiftWhenFirst(Instance &instance, bool withKeyboard) {
+    auto &manager = instance.inputMethodManager();
+    const auto original = manager.currentGroup();
+    const auto &keyboard = original.inputMethodList().front();
+    assert(keyboard.name().starts_with("keyboard-"));
+    auto group = original;
+    group.inputMethodList().clear();
+    group.inputMethodList().emplace_back("xhim");
+    if (withKeyboard) {
+        group.inputMethodList().push_back(keyboard);
+    }
+    group.setDefaultInputMethod(withKeyboard ? keyboard.name() : "xhim");
+    manager.setGroup(group);
+    const auto &methods = manager.currentGroup().inputMethodList();
+    assert(methods.size() == (withKeyboard ? 2 : 1) && methods.front().name() == "xhim");
+    RawConfig global;
+    global["Hotkey/AltTriggerKeys/0"] = "Shift_L";
+    global["Behavior/CompactInputMethodInformation"] = "True";
+    global["Behavior/ShowInputMethodInformation"] = "True";
+    instance.globalConfig().load(global, true);
+    assert(!instance.globalConfig().altTriggerKeys().empty());
+
+    Editor ic(instance);
+    ic.setCapabilityFlags(CapabilityFlag::Preedit);
+    if (withKeyboard) {
+        // The global shortcut must still return to XHIM from another active method.
+        instance.setCurrentInputMethod(&ic, keyboard.name(), true);
+        assert(instance.inputMethod(&ic) == keyboard.name());
+        assert(!ic.send(FcitxKey_Shift_L));
+        assert(!ic.send(FcitxKey_Shift_L, KeyState::Shift, true));
+        assert(instance.inputMethod(&ic) == "xhim");
+    }
+    auto tap = [&](KeySym shift) {
+        assert(!ic.send(shift));
+        assert(!ic.send(shift, KeyState::Shift, true));
+        assert(instance.inputMethod(&ic) == "xhim");
+    };
+    auto hint = [&] { return modeHint(ic.inputPanel()); };
+    assert(instance.inputMethodLabel(&ic) == "中");
+    assert(instance.inputMethodIcon(&ic) == "fcitx-xhim");
+    tap(FcitxKey_Shift_L);
+    assert(instance.inputMethodLabel(&ic) == "英" && hint() == "英");
+    assert(instance.inputMethodIcon(&ic) == "input-keyboard");
+    for (char c : std::string("nihc 1,./")) {
+        assert(!ic.send(static_cast<KeySym>(c)));
+    }
+    assert(hint().empty());
+    assert(!ic.send(FcitxKey_Shift_R));
+    assert(!ic.send(FcitxKey_a, KeyState::Shift));
+    assert(!ic.send(FcitxKey_Shift_R, KeyState::Shift, true));
+    assert(instance.inputMethodLabel(&ic) == "英");
+    ic.expect("");
+
+    // Each editor owns its mode. A press in one editor cannot switch another.
+    assert(!ic.send(FcitxKey_Shift_L));
+    ic.focusOut();
+    {
+        Editor other(instance);
+        assert(!other.send(FcitxKey_Shift_L, KeyState::Shift, true));
+        assert(instance.inputMethodLabel(&other) == "中");
+        other.type("nihc ");
+        other.expect("你好");
+    }
+    ic.focusIn();
+    assert(!ic.send(FcitxKey_Shift_L, KeyState::Shift, true));
+    assert(instance.inputMethodLabel(&ic) == "英");
+    tap(FcitxKey_Shift_R);
+    assert(instance.inputMethodLabel(&ic) == "中" && hint() == "中");
+    ic.type("nihc ");
+    ic.expect("你好");
+
+    // Enter commits literal text once. Shift commits it and stays in English.
+    ic.type("nihc");
+    assert(ic.send(FcitxKey_Return));
+    ic.expect("nihc");
+    assert(instance.inputMethodLabel(&ic) == "中");
+    assert(!ic.send(FcitxKey_Shift_L));
+    assert(ic.send(FcitxKey_c, KeyState::Shift));
+    assert(!ic.send(FcitxKey_Shift_L, KeyState::Shift, true));
+    ic.type("ode,GitHub!");
+    tap(FcitxKey_Shift_R);
+    ic.expect("Code,GitHub!");
+    assert(hint() == "英" && !ic.send(FcitxKey_n));
+
+    // Disabling the switch resets both focused and inactive English editors.
+    auto &engine = *instance.inputMethodEngine("xhim");
+    const auto &entry = *manager.entry("xhim");
+    auto setShiftSwitch = [&](bool enabled) {
+        RawConfig config;
+        config["ShiftSwitch"] = enabled ? "True" : "False";
+        engine.setConfigForInputMethod(entry, config);
+        // Some Fcitx versions comment out default values in the INI file.
+        auto check = [&] {
+            RawConfig actual;
+            engine.getConfigForInputMethod(entry)->save(actual);
+            assert(actual["ShiftSwitch"].value() == config["ShiftSwitch"].value());
+        };
+        check();
+        engine.reloadConfig();
+        check();
+    };
+    ic.focusOut();
+    {
+        Editor other(instance);
+        assert(!other.send(FcitxKey_Shift_R));
+        assert(!other.send(FcitxKey_Shift_R, KeyState::Shift, true));
+        assert(instance.inputMethodLabel(&other) == "英");
+        setShiftSwitch(false);
+        assert(instance.inputMethodLabel(&other) == "中");
+        other.type("nihc ");
+        other.expect("你好");
+    }
+    ic.focusIn();
+    assert(instance.inputMethodLabel(&ic) == "中");
+    tap(FcitxKey_Shift_L);
+    tap(FcitxKey_Shift_R);
+    assert(instance.inputMethodLabel(&ic) == "中" && hint().empty());
+    // A file reload also applies immediately, without discarding the composition.
+    setShiftSwitch(true);
+    ic.type("Code,GitHub!");
+    RawConfig saved;
+    readAsIni(saved, "conf/xhim.conf");
+    saved["ShiftSwitch"] = "False";
+    assert(safeSaveAsIni(saved, "conf/xhim.conf"));
+    engine.reloadConfig();
+    tap(FcitxKey_Shift_L);
+    ic.expect("Code,GitHub!");
+    assert(instance.inputMethodLabel(&ic) == "中" && hint().empty());
+    ic.type("nihc ");
+    ic.expect("你好");
+    // A key held during the setting change must not toggle on release.
+    assert(!ic.send(FcitxKey_Shift_R));
+    setShiftSwitch(true);
+    assert(!ic.send(FcitxKey_Shift_R, KeyState::Shift, true));
+    assert(instance.inputMethodLabel(&ic) == "中");
+    tap(FcitxKey_Shift_R);
+    assert(instance.inputMethodLabel(&ic) == "英");
+
+    global["Behavior/CompactInputMethodInformation"] = "False";
+    instance.globalConfig().load(global, true);
+    tap(FcitxKey_Shift_L);
+    assert(hint().find("中文混输") != std::string::npos);
+    assert(!ic.send(FcitxKey_Shift_L, KeyState::Ctrl));
+    assert(!ic.send(FcitxKey_Shift_L, KeyState::Ctrl_Shift, true));
+    assert(instance.inputMethodLabel(&ic) == "中");
+    ic.type("ni");
+    assert(!ic.send(FcitxKey_Shift_R));
+    ic.setCapabilityFlags(CapabilityFlag::Sensitive);
+    assert(!ic.send(FcitxKey_Shift_R, KeyState::Shift, true));
+    tap(FcitxKey_Shift_L);
+    assert(!ic.send(FcitxKey_n));
+    assert(instance.inputMethodLabel(&ic) == "中" && hint().empty());
+    ic.expect("");
+
+    ic.setCapabilityFlags(CapabilityFlag::Preedit);
+    global["Hotkey/AltTriggerKeys"].removeAll();
+    global["Behavior/ShowInputMethodInformation"] = "False";
+    instance.globalConfig().load(global, true);
+    assert(instance.globalConfig().altTriggerKeys().empty());
+    tap(FcitxKey_Shift_L);
+    assert(instance.inputMethodLabel(&ic) == "英" && hint().empty());
+
+    // Fcitx routes password fields to the layout keyboard by default.
+    {
+        Editor password(instance);
+        password.setCapabilityFlags(CapabilityFlag::Password);
+        assert(instance.inputMethod(&password) == keyboard.name());
+        assert(!password.send(FcitxKey_Shift_L));
+        assert(!password.send(FcitxKey_Shift_L, KeyState::Shift, true));
+        assert(!password.send(FcitxKey_n));
+        password.expect("");
+    }
+
+    // Moving the keyboard to the first slot hands control back to Fcitx.
+    manager.setGroup(original);
+    instance.setCurrentInputMethod(&ic, "xhim", true);
+    assert(instance.inputMethodLabel(&ic) == "鹤");
+    assert(instance.inputMethodIcon(&ic) == "fcitx-xhim");
+    ic.type("nihc ");
+    ic.expect("你好");
+}
+
 void settings(Instance &instance) {
     auto &engine = *instance.inputMethodEngine("xhim");
     const auto &entry = *instance.inputMethodManager().entry("xhim");
@@ -562,6 +753,8 @@ void test(Instance &instance) {
     fallback(instance);
     settings(instance);
     shiftInput(instance);
+    shiftWhenFirst(instance, false);
+    shiftWhenFirst(instance, true);
 }
 
 class Checks final : public AddonInstance {

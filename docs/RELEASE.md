@@ -6,6 +6,7 @@
 
 |程序标签|模型标签|Linux 安装包|
 |---|---|---|
+|[v0.2.3](https://github.com/jinglekang/xhim/releases/tag/v0.2.3)|[model-035f1a4a0c15](https://github.com/jinglekang/xhim/releases/tag/model-035f1a4a0c15)|Ubuntu DEB、Arch Linux 原生包|
 |[v0.2.2](https://github.com/jinglekang/xhim/releases/tag/v0.2.2)|[model-5739047fd91c](https://github.com/jinglekang/xhim/releases/tag/model-5739047fd91c)|Ubuntu DEB、Arch Linux 原生包|
 |[v0.2.1](https://github.com/jinglekang/xhim/releases/tag/v0.2.1)|[model-5739047fd91c](https://github.com/jinglekang/xhim/releases/tag/model-5739047fd91c)|Ubuntu DEB、Arch Linux 原生包|
 |[v0.2.0](https://github.com/jinglekang/xhim/releases/tag/v0.2.0)|[model-5739047fd91c](https://github.com/jinglekang/xhim/releases/tag/model-5739047fd91c)|Ubuntu DEB、Arch Linux 原生包|
@@ -81,4 +82,5 @@ Ubuntu 24.04 构建的包供 24.04 和 26.04 使用。Arch Linux 在 Arch 容器
 
 - 跟踪与程序标签及提交 SHA 匹配的运行，确认三个 Build 和 Publish 均成功。核对同名 Release 为正式版、Latest 指向该版本、四个附件齐全且 `SHA256SUMS` 与三个实际文件相符。GitHub 自动生成的两份源码归档不计入附件数。
 - 网络或运行环境临时失败时，先查失败步骤，再重跑同一提交的失败任务。若已有发布记录，先核对标签指向、附件和校验和，避免重复创建。
+- 构建失败且程序尚未发布时，先在失败平台复现并验证修复，完成全套检查后用 `git commit --amend --no-edit` 合入原发布提交。沿用原版本，重建程序附注标签。核对远端 `main` 和标签仍指向失败构建对应的原提交和标签对象，使用显式 `--force-with-lease` 和 `--atomic` 一起推送。远端有其他变更时先核对差异。已发布且内容未变的模型保留原标签。
 - 需要修改已公开的程序或模型时，默认使用新版本或新模型指纹。未经明确授权不移动已发布标签、不覆盖历史附件、不删除旧版本。
