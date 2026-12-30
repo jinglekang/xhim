@@ -12,6 +12,7 @@
 #include <fcitx/inputcontextmanager.h>
 #include <fcitx/inputcontextproperty.h>
 #include <fcitx/inputmethodengine.h>
+#include <fcitx/inputmethodmanager.h>
 #include <fcitx/inputpanel.h>
 #include <fcitx/instance.h>
 #include <fcitx/surroundingtext.h>
@@ -43,7 +44,8 @@ FCITX_CONFIGURATION_CLASS(
     XhimConfig,
     Option<int, IntConstrain> pageSize{this, "PageSize", "每页候选数（0 跟随全局）",
                                        0, IntConstrain(0, 10)};
-    Option<bool> correct{this, "Correct", "邻键纠错", true};);
+    Option<bool> correct{this, "Correct", "邻键纠错", true};
+    Option<bool> shiftSwitch{this, "ShiftSwitch", "单按 Shift 切换中英文", true};);
 
 // Borrowed until the next call on the same state. All text is UTF-8.
 struct Bytes {
@@ -86,6 +88,7 @@ struct Session final : InputContextProperty {
     std::unique_ptr<History, decltype(&xhim_history_destroy)> history{nullptr, xhim_history_destroy};
     size_t revision = 0;
     bool stale = false;
+    bool english = false;
     KeySym pendingShift = FcitxKey_None;
 
     void edit(const char *symbol = nullptr) {
@@ -175,13 +178,17 @@ public:
 
     const Configuration *getConfig() const override { return &config_; }
 
-    void reloadConfig() override { readAsIni(config_, ConfigFile); }
+    void reloadConfig() override {
+        XhimConfig next;
+        readAsIni(next, ConfigFile);
+        applyConfig(next);
+    }
 
     void setConfig(const RawConfig &raw) override {
         auto next = config_;
         next.load(raw, true);
         if (safeSaveAsIni(next, ConfigFile)) {
-            config_ = next;
+            applyConfig(next);
         } else {
             FCITX_WARN() << "XHIM: failed to save input settings";
         }
@@ -246,6 +253,24 @@ public:
         clear(*event.inputContext());
     }
 
+    std::string subMode(const InputMethodEntry &, InputContext &ic) override {
+        if (!xhimFirst()) {
+            return {};
+        }
+        return ic.propertyFor(&sessions_)->english ? "英文直通" : "中文混输";
+    }
+
+    std::string subModeLabelImpl(const InputMethodEntry &, InputContext &ic) override {
+        if (!xhimFirst()) {
+            return {};
+        }
+        return ic.propertyFor(&sessions_)->english ? "英" : "中";
+    }
+
+    std::string subModeIconImpl(const InputMethodEntry &, InputContext &ic) override {
+        return xhimFirst() && ic.propertyFor(&sessions_)->english ? "input-keyboard" : "";
+    }
+
     void keyEvent(const InputMethodEntry &, KeyEvent &event) override {
         auto &ic = *event.inputContext();
         if (restricted(ic)) {
@@ -258,7 +283,8 @@ public:
         }
         auto &session = *ic.propertyFor(&sessions_);
         auto &state = session.state;
-        if (key.states().unset(KeyState::Shift).testAny(KeyState::SimpleMask) ||
+        if ((session.english && xhimFirst()) ||
+            key.states().unset(KeyState::Shift).testAny(KeyState::SimpleMask) ||
             (!state && key.states().test(KeyState::CapsLock))) {
             session.edit();
             return;
@@ -353,12 +379,33 @@ public:
 private:
     friend class WordActions;
 
+    void applyConfig(const XhimConfig &next) {
+        const bool changed = *config_.shiftSwitch != *next.shiftSwitch;
+        config_ = next;
+        if (!changed || !manager_) {
+            return;
+        }
+        // A previous English session must not leave an editor stuck in passthrough.
+        manager_->foreach([this](InputContext *ic) {
+            auto &session = *ic->propertyFor(&sessions_);
+            session.pendingShift = FcitxKey_None;
+            if (std::exchange(session.english, false) && ic->hasFocus() &&
+                manager_->instance()->inputMethodEngine(ic) == this) {
+                ic->updateUserInterface(UserInterfaceComponent::StatusArea);
+            }
+            return true;
+        });
+    }
+
+    bool xhimFirst() const {
+        const auto &group = manager_->instance()->inputMethodManager().currentGroup();
+        const auto &methods = group.inputMethodList();
+        return !methods.empty() && methods.front().name() == "xhim";
+    }
+
     void handleShift(KeyEvent &event) {
         auto &ic = *event.inputContext();
         auto &session = *ic.propertyFor(&sessions_);
-        if (!session.state) {
-            return;
-        }
         const auto key = event.origKey();
         const auto sym = key.sym();
         auto &pending = session.pendingShift;
@@ -368,24 +415,51 @@ private:
             }
             return;
         }
-        if (!ic.hasFocus() || restricted(ic) ||
+        // Fcitx switches to the first entry. Use an internal mode if that is us.
+        const bool local = xhimFirst();
+        if ((!local && !session.state) || !ic.hasFocus() ||
             key.states().unset(KeyState::Shift).testAny(KeyState::SimpleMask) ||
             manager_->instance()->inputMethodEngine(&ic) != this) {
             pending = FcitxKey_None;
             return;
         }
+        // Keep Shift transparent to the client in private fields. Otherwise
+        // AltTrigger can switch away from XHIM after returning from another IM.
+        if (restricted(ic)) {
+            pending = FcitxKey_None;
+            event.filter();
+            return;
+        }
         // Bypass the global switch but pass both modifier events to the client.
-        // Only a matching release with no intervening key commits the raw input.
-        if (event.isRelease()) {
-            if (std::exchange(pending, FcitxKey_None) == sym) {
-                event.filter();
-                process(ic, Key::keySymToString(sym), false, -1);
+        if (!event.isRelease()) {
+            event.filter();
+            if (!key.states().test(KeyState::Repeat)) {
+                pending = pending == FcitxKey_None || pending == sym ? sym : FcitxKey_None;
             }
             return;
         }
+        if (std::exchange(pending, FcitxKey_None) != sym) {
+            return;
+        }
         event.filter();
-        if (!key.states().test(KeyState::Repeat)) {
-            pending = pending == FcitxKey_None || pending == sym ? sym : FcitxKey_None;
+        const auto context = ic.watch();
+        if (session.state) {
+            // Committing can synchronously switch focus or destroy the context.
+            if (!process(ic, Key::keySymToString(sym), false, -1) || !local ||
+                !context.isValid() || !ic.hasFocus() || restricted(ic) || session.state ||
+                !xhimFirst() || manager_->instance()->inputMethodEngine(&ic) != this) {
+                return;
+            }
+        }
+        // Keep literal commits and suppress Fcitx's global switch even when
+        // the user has disabled the transition to English.
+        if (!*config_.shiftSwitch) {
+            return;
+        }
+        session.english = !session.english;
+        ic.updateUserInterface(UserInterfaceComponent::StatusArea);
+        if (context.isValid()) {
+            manager_->instance()->showInputMethodInformation(&ic);
         }
     }
 

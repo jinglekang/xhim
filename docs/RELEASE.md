@@ -6,6 +6,7 @@
 
 |程序标签|模型标签|Linux 安装包|
 |---|---|---|
+|[v0.2.3](https://github.com/jinglekang/xhim/releases/tag/v0.2.3)|[model-035f1a4a0c15](https://github.com/jinglekang/xhim/releases/tag/model-035f1a4a0c15)|Ubuntu DEB、Arch Linux 原生包|
 |[v0.2.2](https://github.com/jinglekang/xhim/releases/tag/v0.2.2)|[model-5739047fd91c](https://github.com/jinglekang/xhim/releases/tag/model-5739047fd91c)|Ubuntu DEB、Arch Linux 原生包|
 |[v0.2.1](https://github.com/jinglekang/xhim/releases/tag/v0.2.1)|[model-5739047fd91c](https://github.com/jinglekang/xhim/releases/tag/model-5739047fd91c)|Ubuntu DEB、Arch Linux 原生包|
 |[v0.2.0](https://github.com/jinglekang/xhim/releases/tag/v0.2.0)|[model-5739047fd91c](https://github.com/jinglekang/xhim/releases/tag/model-5739047fd91c)|Ubuntu DEB、Arch Linux 原生包|
