@@ -160,9 +160,36 @@ fn exercise(frame: HWND) -> Result<()> {
             PostMessageW(Some(popup), up, WPARAM(0), point)
         }
     };
-    let click_candidate = |keys: &str, preedit: &str, row: i32, expected: &str| -> Result<()> {
+    let ui: ITfUIElementMgr = pump.cast()?;
+    let candidates = || -> Result<ITfCandidateListUIElement> {
+        unsafe {
+            let mut active = [None];
+            let mut count = 0;
+            ui.EnumUIElements()?.Next(&mut active, &mut count)?;
+            let list: ITfCandidateListUIElement = active[0].as_ref().ok_or(E_FAIL)?.cast()?;
+            Ok(list)
+        }
+    };
+    let first_candidate =
+        || -> Result<String> { unsafe { Ok(candidates()?.GetString(0)?.to_string()) } };
+    let position = |word: &str| -> Result<usize> {
+        let list = candidates()?;
+        unsafe {
+            for i in 0..list.GetCount()? {
+                if list.GetString(i)? == word {
+                    return Ok(i as usize);
+                }
+            }
+        }
+        panic!("missing {word} in the TSF candidate list");
+    };
+    let click_candidate = |keys: &str, preedit: &str, first: bool, expected: &str| -> Result<()> {
         let (popup, bounds) = candidate_popup(keys, preedit)?;
-        let y = (bounds.bottom - bounds.top) * (row * 2 + 1) / 10;
+        let row = position(expected)?;
+        assert_eq!(row == 0, first);
+        let size = Settings::default().page_size();
+        assert!(row < size);
+        let y = (bounds.bottom - bounds.top) * (row as i32 * 2 + 1) / (2 * size as i32);
         click(popup, 40, y, WM_LBUTTONDOWN, WM_LBUTTONUP)?;
         let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
         while text(edit) != expected && std::time::Instant::now() < until {
@@ -182,16 +209,6 @@ fn exercise(frame: HWND) -> Result<()> {
         .save(&personal.words(), None, "ciku", "词酷")
         .unwrap();
     let (popup, bounds) = candidate_popup("ciku", "ci'ku")?;
-    let ui: ITfUIElementMgr = pump.cast()?;
-    let first_candidate = || -> Result<String> {
-        unsafe {
-            let mut active = [None];
-            let mut count = 0;
-            ui.EnumUIElements()?.Next(&mut active, &mut count)?;
-            let list: ITfCandidateListUIElement = active[0].as_ref().ok_or(E_FAIL)?.cast()?;
-            Ok(list.GetString(0)?.to_string())
-        }
-    };
     assert_eq!(first_candidate()?, "词酷");
     let y = (bounds.bottom - bounds.top) / 10;
     let width = bounds.right - bounds.left;
@@ -213,15 +230,25 @@ fn exercise(frame: HWND) -> Result<()> {
     unsafe {
         SetWindowTextW(edit, w!(""))?;
     }
-    click_candidate("ciku", "ci'ku", 0, "词库")?;
-    click_candidate("jijm", "ji'jm", 3, "纪检")?;
-    for key in [VK_2, VK_2, VK_SPACE] {
+    click_candidate("ciku", "ci'ku", true, "词库")?;
+    click_candidate("jijm", "ji'jm", false, "纪检")?;
+    for attempt in 0..8 {
         type_keys("jijm")?;
-        tap(key)?;
+        let index = position("纪检")?;
+        assert!(index < Settings::default().page_size());
+        tap(if index == 0 {
+            VK_SPACE
+        } else {
+            VIRTUAL_KEY(VK_1.0 + index as u16)
+        })?;
         assert_eq!(text(edit), "纪检");
         unsafe {
             SetWindowTextW(edit, w!(""))?;
         }
+        if index == 0 {
+            break;
+        }
+        assert!(attempt < 7, "纪检 never promoted");
     }
     assert!(changes.try_recv().is_err());
     assert!(personal.words().entries.is_empty());
@@ -335,12 +362,13 @@ fn exercise(frame: HWND) -> Result<()> {
 
     // Seed the document outside the IME. Only RichEdit knows the text preceding
     // the selection, which may differ from both the last commit and the suffix.
+    let particles: &[&str] = &["吗", "嘛"];
     for (before, selected, after, expected) in [
-        ("好", "", "", "吗"),
-        ("能配置shift上屏", "", "", "吗"),
-        ("验证", "", "", "码"),
-        ("验证", "", "好", "码"),
-        ("好", "📝验证", "！", "吗"),
+        ("好", "", "", particles),
+        ("能配置shift上屏", "", "", &["吗"]),
+        ("验证", "", "", &["码"]),
+        ("验证", "", "好", &["码"]),
+        ("好", "📝验证", "！", particles),
     ] {
         let document = HSTRING::from(format!("{before}{selected}{after}"));
         let start = before.encode_utf16().count();
@@ -357,8 +385,16 @@ fn exercise(frame: HWND) -> Result<()> {
         drain()?;
         type_keys("ma")?;
         assert_eq!(text(edit), format!("{before}ma{after}"));
+        let top = first_candidate()?;
+        assert!(expected.contains(&top.as_str()), "{before} + ma: {top}");
+        for word in expected {
+            assert!(
+                position(word)? < 5,
+                "{before} + ma: {word} missing from the top five"
+            );
+        }
         tap(VK_SPACE)?;
-        assert_eq!(text(edit), format!("{before}{expected}{after}"));
+        assert_eq!(text(edit), format!("{before}{top}{after}"));
     }
     Ok(())
 }

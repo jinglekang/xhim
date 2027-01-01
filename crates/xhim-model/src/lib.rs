@@ -5,16 +5,13 @@ mod gru;
 mod review;
 pub use review::Reviewer;
 mod grammar;
+mod transformer;
 use anyhow::{Context, Result, ensure};
 pub use grammar::{Grammar, Prefix};
 use safetensors::{Dtype, SafeTensors};
 use std::collections::HashMap;
-
-mod topics;
-pub use topics::Topics;
-
+pub use transformer::{Transformer, TransformerSession};
 pub struct Language {
-    pub topics: Topics,
     pub phonetic: phonetic::Phonetic,
     pub grammar: Grammar,
     pub reviewer: Reviewer,
@@ -32,10 +29,6 @@ impl Language {
             .get("characters")
             .context("Missing homophone dictionary")?;
         Ok(Self {
-            topics: Topics::read(
-                &tensors,
-                meta.get("topics").context("Missing topic vocabulary")?,
-            )?,
             phonetic: phonetic::Phonetic::read(&tensors, alphabet.chars().count() + 1)?,
             grammar: Grammar::read(&tensors, &terms)?,
             reviewer: Reviewer::read(&tensors, alphabet)?,
@@ -199,7 +192,7 @@ impl Model {
                 .with_context(|| format!("Missing model field {k}"))
         };
         ensure!(
-            field("format")? == "xhim-neural-5gram-v9"
+            field("format")? == "xhim-neural-5gram-v10"
                 && field("quantization")? == "symmetric-int8-per-row",
             "Unsupported XHIM model"
         );

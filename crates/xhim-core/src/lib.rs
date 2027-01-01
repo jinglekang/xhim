@@ -5,7 +5,10 @@ mod frequency;
 mod language;
 mod lexicon;
 use language::Analysis;
+#[cfg(feature = "lexicon-build")]
+pub use lexicon::compile_lexicon;
 mod ranking;
+mod sentence;
 pub mod words;
 use anyhow::{Context, Result, ensure};
 pub use compose::{
@@ -20,15 +23,18 @@ use std::{
     collections::{BTreeMap, HashSet},
     fs,
     path::Path,
-    sync::LazyLock,
+    sync::{Arc, LazyLock},
 };
-use xhim_model::{Model, Scorer, State};
+use xhim_model::{Model, Scorer, State, Transformer, TransformerSession};
+
+type SentenceSession = TransformerSession<Arc<Transformer>>;
 
 pub struct Engine {
     lex: Lexicon,
     lm: Option<Model>,
     rank: Option<Ranker>,
     language: Option<xhim_model::Language>,
+    sentence: Option<sentence::Sentence>,
     pub fingerprint: String,
 }
 
@@ -37,6 +43,8 @@ pub struct Engine {
 pub enum Mode {
     Dictionary,
     Neural,
+    /// Search-only for collecting candidates before fitting the Transformer.
+    Retrieval,
     Ranked,
 }
 
@@ -73,6 +81,35 @@ pub struct Candidate {
     pub cost: f64,
 }
 
+/// One pass over a standalone code, without personal data. The intermediate
+/// lists are sorted by cost and contain only the best path per exact spelling.
+#[derive(Default)]
+pub struct QueryStages {
+    /// Search results before restoring case and adding spelling alternatives.
+    pub shortlist: Vec<String>,
+    /// Immediately before and after whole-clause rescoring.
+    pub before: Vec<Candidate>,
+    pub after: Vec<Candidate>,
+    /// Final ranking before truncation, literal fallback and extra singletons.
+    pub finalists: Vec<Candidate>,
+    /// Same result as Engine::query.
+    pub output: Vec<Candidate>,
+}
+
+#[derive(Default)]
+struct LiveInput<'a> {
+    preferences: Option<&'a frequency::Preferences>,
+    pins: Option<&'a BTreeMap<String, String>>,
+    sentence: Option<&'a mut Option<SentenceSession>>,
+}
+
+enum Stage<'a> {
+    Search(&'a [Route]),
+    Before(&'a [Candidate]),
+    After(&'a [Candidate]),
+    Finalists(&'a [Candidate]),
+}
+
 #[derive(Clone)]
 struct Route {
     search_cost: f64,
@@ -87,8 +124,32 @@ struct Route {
     lex: f64,
 }
 
+impl Route {
+    fn segment(&mut self, raw: &str) {
+        // A short-code edge spans the entire query. In a partial edge only
+        // the final syllable can be missing its second key.
+        let width = if self.row.kind == "short" { 1 } else { 2 };
+        let mut start = 0;
+        self.row.parts.reserve(self.ends.count_ones() as usize);
+        while self.ends != 0 {
+            let last = self.ends.trailing_zeros();
+            let end = last as usize + 1;
+            self.row.parts.push(raw[start..end].into());
+            if self.chinese_ends & (1 << last) != 0 {
+                self.row.syllables.extend(
+                    (start..end)
+                        .step_by(width)
+                        .map(|at| at..(at + width).min(end)),
+                );
+            }
+            self.ends &= self.ends - 1;
+            start = end;
+        }
+    }
+}
+
 const BEAM: usize = 8;
-const SENTENCE_BEAM: usize = 32;
+pub const SENTENCE_BEAM: usize = 32;
 const MAX_PREFIX_GAP: f64 = 10.;
 // Comparable to the most frequent multi-character entries in the lexicon.
 const PERSONAL_WORD_COST: f64 = 6.;
@@ -131,6 +192,33 @@ impl Candidate {
     fn is_exact(&self) -> bool {
         matches!(self.kind, "exact" | "personal")
     }
+
+    fn literal_tail(&self, n: usize, word: &str) -> Option<Self> {
+        let tail = self.parts.last()?;
+        if self.kind != "partial"
+            || self.syllables.len() * 2 != n + 1
+            || !self
+                .syllables
+                .iter()
+                .enumerate()
+                .all(|(i, r)| r.start == 2 * i)
+            || tail.len() >= n
+            || tail.len().is_multiple_of(2)
+            || !tail.eq_ignore_ascii_case(word)
+        {
+            return None;
+        }
+        let count = (n - tail.len()) / 2;
+        let prefix = self.text.get(..count * 3)?;
+        let mut row = self.clone();
+        row.text = format!("{prefix}{word}");
+        // This isolated fallback came from an unfinished final syllable.
+        // It can be committed verbatim but is not a complete learned reading.
+        row.kind = if tail.len() == 1 { "literal" } else { "exact" };
+        row.syllables.truncate(count);
+        row.cost += 1.;
+        Some(row)
+    }
 }
 
 impl Engine {
@@ -148,17 +236,26 @@ impl Engine {
             Ok(data)
         };
         let mut language = None;
+        let mut sentence = None;
         let lm = if mode == Mode::Dictionary {
             None
         } else {
             let data = read("lm.int8.safetensors")?;
             if mode == Mode::Ranked {
+                let (model, fusion) =
+                    Transformer::deployed(&data).context("无法加载整句 Transformer")?;
+                sentence = Some(sentence::Sentence {
+                    model: Arc::new(model),
+                    fusion,
+                });
+            }
+            if matches!(mode, Mode::Ranked | Mode::Retrieval) {
                 language = Some(xhim_model::Language::read(&data)?);
             }
             Some(Model::read(&data)?)
         };
-        let lex = Lexicon::read(&read("lexicon.json")?)?;
-        let rank = if mode == Mode::Ranked {
+        let lex = Lexicon::read(&read("lexicon.bin")?).context("lexicon.bin 无效")?;
+        let rank = if matches!(mode, Mode::Ranked | Mode::Retrieval) {
             Some(
                 Ranker::read(&read("rank.json")?)
                     .context("rank.json 无效，请使用与当前程序配套的排序模型")?,
@@ -172,10 +269,11 @@ impl Engine {
             lex,
             rank,
             language,
+            sentence,
             fingerprint,
         })
     }
-    // The column order is shared with training/rank.py. Extract before case restoration.
+    // The column order is shared with training/recall/rank.py. Extract before case restoration.
     fn features(&self, r: &Route, lm: &Model) -> Features {
         let mut f = [
             r.lm,
@@ -205,7 +303,7 @@ impl Engine {
             if lm.id(&key) == 2 {
                 f[8] += 1.;
             }
-            if !self.lex.en.contains_key(&key) {
+            if self.lex.spelling(&key).is_none() {
                 f[9] += 1.;
             }
         }
@@ -216,7 +314,7 @@ impl Engine {
     pub fn training_candidates(&self, keys: &str) -> Result<Vec<(String, Features)>> {
         let lm = self.lm.as_ref().context("训练排序器需要语言模型")?;
         ensure!(is_code(keys), "排序器样本必须为 1–64 个字母或数字");
-        let routes = self.search(keys, "", QueryOptions::default(), None, None);
+        let routes = self.search(keys, "", QueryOptions::default(), None, None, &[]);
         Ok(routes
             .into_iter()
             .filter(|p| p.row.kind == "exact")
@@ -229,10 +327,7 @@ impl Engine {
 
     /// A single exact Chinese edge, before beam search or character composition.
     pub fn has_direct_word(&self, keys: &str, goal: &str) -> bool {
-        self.lex
-            .chinese_edges(keys)
-            .iter()
-            .any(|(word, _)| word == goal)
+        self.lex.chinese_edges(keys).any(|(word, _)| word == goal)
     }
 
     /// Check whether a default standalone query kept a spelling before reranking.
@@ -246,6 +341,7 @@ impl Engine {
                     options,
                     None,
                     Analysis::new(keys, "", self).as_ref(),
+                    &[],
                 )
                 .iter()
                 .any(|p| p.row.text.eq_ignore_ascii_case(goal))
@@ -389,6 +485,44 @@ impl Engine {
         }
     }
 
+    // Secondary spellings that split a known word or fall below a 10:1 corpus
+    // ratio are kept selectable after reranking instead of competing inside
+    // the self-normalized causal scorer, where rare case tokens can drift.
+    fn rare_case_variant(&self, primary: &Candidate, row: &Candidate) -> bool {
+        if row.parts.len() > primary.parts.len() {
+            return true;
+        }
+        let mut differed = false;
+        for (p, r) in WORD.find_iter(&primary.text).zip(WORD.find_iter(&row.text)) {
+            let (pw, rw) = (p.as_str(), r.as_str());
+            if pw == rw {
+                continue;
+            }
+            differed = true;
+            let key = pw.to_ascii_lowercase();
+            let Some(entry) = self.lex.spelling(&key) else {
+                return false;
+            };
+            let count = |w: &str| {
+                if entry.0 == w {
+                    Some(entry.1)
+                } else {
+                    self.lex
+                        .variants
+                        .get(&key)
+                        .and_then(|list| list.iter().find(|(text, _)| text == w).map(|(_, c)| *c))
+                }
+            };
+            let (Some(pc), Some(rc)) = (count(pw), count(rw)) else {
+                return false;
+            };
+            if pc < rc * 10. {
+                return false;
+            }
+        }
+        differed
+    }
+
     // Apply spelling hints after pruning so case variants do not crowd out homophones.
     fn restore_case(&self, rows: &mut Vec<Candidate>, context: &str) {
         let mut extra = Vec::new();
@@ -407,7 +541,7 @@ impl Engine {
             let mut changes: IndexMap<String, Vec<usize>> = IndexMap::new();
             for i in (1..words.len()).step_by(2) {
                 let key = words[i].to_ascii_lowercase();
-                let Some(entry) = self.lex.en.get(&key) else {
+                let Some(entry) = self.lex.spelling(&key) else {
                     continue;
                 };
                 words[i] = &entry.0;
@@ -437,7 +571,7 @@ impl Engine {
             }
             let restored = words.concat();
             for (key, positions) in changes {
-                let entry = &self.lex.en[&key];
+                let entry = self.lex.spelling(&key).unwrap();
                 for (text, count) in std::iter::once(entry).chain(&self.lex.variants[&key]) {
                     if positions.iter().all(|&i| words[i] == text) {
                         continue;
@@ -485,6 +619,12 @@ impl Engine {
         let Some(first) = rows.iter().min_by(|a, b| a.cost.total_cmp(&b.cost)) else {
             return;
         };
+        let mut extra = Vec::new();
+        self.spellings_for(first, &mut extra);
+        rows.extend(extra);
+    }
+
+    fn spellings_for(&self, first: &Candidate, extra: &mut Vec<Candidate>) {
         if first.kind != "exact" || first.syllables.is_empty() {
             return;
         }
@@ -506,7 +646,6 @@ impl Engine {
                 .filter(|other| other.as_str().eq_ignore_ascii_case(word))
                 .map(|other| other.range())
                 .collect();
-            let mut extra = Vec::new();
             let mut add = |form: &str, penalty: f64| {
                 if form != word {
                     let mut row = first.clone();
@@ -524,9 +663,40 @@ impl Engine {
                 name[..1].make_ascii_uppercase();
                 add(&name, if broken { -0.1 } else { 2.5 });
             }
-            rows.extend(extra);
             break;
         }
+    }
+
+    fn literal_case(&self, n: usize, best: &Candidate) -> Option<Candidate> {
+        if best.syllables.len() * 2 == n || !best.text.bytes().any(|b| b.is_ascii_uppercase()) {
+            return None;
+        }
+        let mut lower = false;
+        let mut weak_case = true;
+        if WORD.find_iter(&best.text).all(|term| {
+            let word = term.as_str();
+            let key = word.to_ascii_lowercase();
+            // Other lowercase terms support a lowercase variable or an
+            // attested alternate name, never a change to an established acronym.
+            lower |= word == key;
+            weak_case &= word == key
+                || word.len() == 1
+                || self.lex.alias(&key).is_some()
+                    && self
+                        .lex
+                        .variants
+                        .get(&key)
+                        .is_some_and(|v| v.iter().any(|(w, _)| w == &key));
+            !self.lex.pinned.contains(&key)
+                && (key.len() == 1 || self.lex.variants.contains_key(&key))
+        }) {
+            return Some(Candidate {
+                text: best.text.to_ascii_lowercase(),
+                cost: best.cost + if lower && weak_case { -0.25 } else { 0.25 },
+                ..best.clone()
+            });
+        }
+        None
     }
 
     fn search(
@@ -536,6 +706,7 @@ impl Engine {
         options: QueryOptions,
         pins: Option<&BTreeMap<String, String>>,
         analysis: Option<&Analysis>,
+        completions: &[lexicon::Completion<'_>],
     ) -> Vec<Route> {
         let blend = if self.lm.is_some() { options.blend } else { 0. };
         let k = raw.to_ascii_lowercase();
@@ -616,6 +787,27 @@ impl Engine {
                 options.correct,
                 self.language.is_some(),
             );
+            // Supply missing suffixes as normal paths, or tighten an existing
+            // single-character edge when a committed dictionary entry matches.
+            if i == 0 {
+                for hit in completions {
+                    if let Some(existing) = edges
+                        .iter_mut()
+                        .find(|e| e.to == n && e.kind == "zh" && e.word == hit.tail)
+                    {
+                        existing.lex = existing.lex.min(hit.cost);
+                    } else {
+                        edges.push(lexicon::Edge {
+                            to: n,
+                            word: hit.tail.into(),
+                            lex: hit.cost,
+                            penalty: 0.,
+                            kind: "zh",
+                            base: None,
+                        });
+                    }
+                }
+            }
             if names {
                 self.lex.add_names(raw, &k, i, &mut edges);
             }
@@ -667,6 +859,14 @@ impl Engine {
                     .take(width)
                     .chain(saved.iter().filter(|_| rescue))
                 {
+                    // Joining a supplementary acronym onto a preceding Latin
+                    // fragment would fabricate a spelling absent from training.
+                    if e.kind == "alias"
+                        && e.word.bytes().all(|b| b.is_ascii_uppercase())
+                        && p.row.text.ends_with(|c: char| c.is_ascii_alphabetic())
+                    {
+                        continue;
+                    }
                     if e.kind == "name" && (p.chinese_ends != p.ends || p.row.kind != "exact") {
                         continue;
                     }
@@ -755,13 +955,100 @@ impl Engine {
         raw: &str,
         context: &str,
         options: QueryOptions,
-        preferences: Option<&frequency::Preferences>,
-        pins: Option<&BTreeMap<String, String>>,
+        live: LiveInput<'_>,
     ) -> Vec<Candidate> {
+        self.decode_observed::<false>(raw, context, options, live, |_| {})
+    }
+
+    /// Training and evaluation only. Multi-clause edits do not have a single
+    /// search pool. Observations must not reorder the decoder's working lists.
+    pub fn query_stages(
+        &self,
+        raw: &str,
+        context: &str,
+        options: QueryOptions,
+    ) -> Option<QueryStages> {
+        if !is_code(raw) {
+            return None;
+        }
+        let mut stages = QueryStages::default();
+        stages.output = self.decode_observed::<false>(
+            raw,
+            &compose::context_tail("", context),
+            options,
+            LiveInput::default(),
+            |stage| match stage {
+                Stage::Search(pool) => {
+                    stages.shortlist = pool.iter().map(|r| r.row.text.clone()).collect()
+                }
+                Stage::Before(rows) => stages.before = best(rows.to_vec(), usize::MAX, |r| r),
+                Stage::After(rows) => stages.after = best(rows.to_vec(), usize::MAX, |r| r),
+                Stage::Finalists(rows) => stages.finalists = rows.to_vec(),
+            },
+        );
+        Some(stages)
+    }
+
+    /// Retrieve the pre-spelling pool before whole-clause scoring.
+    pub fn before_rerank(&self, raw: &str, context: &str, limit: usize) -> Vec<Candidate> {
+        assert!(
+            self.rank.is_some(),
+            "before_rerank requires ranked retrieval"
+        );
+        if limit == 0 {
+            return Vec::new();
+        }
+        let mut rows = if is_code(raw) {
+            self.decode_observed::<true>(
+                raw,
+                &compose::context_tail("", context),
+                QueryOptions::default(),
+                LiveInput::default(),
+                |_| {},
+            )
+        } else {
+            Vec::new()
+        };
+        if rows.is_empty() {
+            add_raw(&mut rows, raw);
+            return rows;
+        }
+        best(rows, limit, |r| r)
+    }
+
+    fn decode_observed<const STOP_BEFORE_RERANK: bool>(
+        &self,
+        raw: &str,
+        context: &str,
+        options: QueryOptions,
+        live: LiveInput<'_>,
+        mut observe: impl FnMut(Stage<'_>),
+    ) -> Vec<Candidate> {
+        let LiveInput {
+            preferences,
+            pins,
+            sentence,
+        } = live;
         let window = context;
         let context = language::clause(window);
         let analysis = Analysis::new(raw, context, self);
-        let pool = self.search(raw, context, options, pins, analysis.as_ref());
+        let mut completions = Vec::new();
+        if !context.is_empty()
+            && raw.len().is_multiple_of(2)
+            && raw.bytes().all(|c| c.is_ascii_lowercase())
+        {
+            completions = self.lex.completions(context, raw);
+            if let Some(rank) = &self.rank {
+                for (tail, support) in rank.continuations(context, raw) {
+                    completions.push(lexicon::Completion {
+                        tail,
+                        cost: 14. - support,
+                    });
+                }
+            }
+        }
+        let pool = self.search(raw, context, options, pins, analysis.as_ref(), &completions);
+        observe(Stage::Search(&pool));
         let k = raw.to_ascii_lowercase();
         let ranked = self
             .rank
@@ -801,25 +1088,7 @@ impl Engine {
                     after = after.min(r.row.cost);
                 }
             }
-            // A short-code edge spans the entire query. In a partial edge only
-            // the final syllable can be missing its second key.
-            let width = if r.row.kind == "short" { 1 } else { 2 };
-            let mut start = 0;
-            r.row.parts.reserve(r.ends.count_ones() as usize);
-            while r.ends != 0 {
-                let last = r.ends.trailing_zeros();
-                let end = last as usize + 1;
-                r.row.parts.push(raw[start..end].into());
-                if r.chinese_ends & (1 << last) != 0 {
-                    r.row.syllables.extend(
-                        (start..end)
-                            .step_by(width)
-                            .map(|at| at..(at + width).min(end)),
-                    );
-                }
-                r.ends &= r.ends - 1;
-                start = end;
-            }
+            r.segment(raw);
             // Corrections use a different spelling. They cannot supply the
             // best reading, segmentation or context for the typed keys.
             if r.row.kind == "correct" {
@@ -839,71 +1108,186 @@ impl Engine {
                 self.rank_numbers(raw, &mut rows);
             }
             ranker.score_mixed_ending(raw, &mut rows);
-            if let Some(a) = analysis {
-                a.rerank(&mut rows, lm, &self.lex, ranker);
-            }
-            if let Some(language) = &self.language {
-                ranking::recover(raw, context, &mut rows, &self.lex, lm, &language.topics);
-            }
         }
-        if !corrections.is_empty() && after.is_finite() {
-            let adjustment = ranking::correction_offset(
-                self,
-                raw,
-                &rows,
-                after,
-                calibrate,
-                corrections
-                    .iter()
-                    .min_by(|a, b| a.0.cost.total_cmp(&b.0.cost))
-                    .filter(|(row, _)| row.cost < before)
-                    .map(|(_, lex)| *lex),
-            );
-            for (row, _) in &mut corrections {
-                row.cost += (after - before) + adjustment;
+        observe(Stage::Before(&rows));
+        if STOP_BEFORE_RERANK {
+            return rows;
+        }
+        if let Some(model) = &self.sentence {
+            rows = self.expand_spellings(raw, best(rows, usize::MAX, |r| r), SENTENCE_BEAM);
+            // Neighbour paths were collected under a different spelling.
+            // MMI saw exact-spelling lists only. Preserve the edit channel's
+            // likelihood relative to the best typed path when changing scale.
+            let anchor = rows.first().map(|r| r.cost);
+            let adjustment = if !corrections.is_empty() && after.is_finite() {
+                (after - before)
+                    + ranking::correction_offset(
+                        self,
+                        raw,
+                        &rows,
+                        after,
+                        calibrate,
+                        corrections
+                            .iter()
+                            .min_by(|a, b| a.0.cost.total_cmp(&b.0.cost))
+                            .filter(|(row, _)| row.cost < before)
+                            .map(|(_, lex)| *lex),
+                    )
+            } else {
+                0.
+            };
+            // Standalone single characters and dictionary two-character words
+            // have no sentence context for the causal model to disambiguate.
+            let rescore_sentence = !(window.is_empty()
+                && (raw.len() <= 2
+                    || (raw.len() == 4
+                        && !self.lex.en.contains_key(&k)
+                        && rows
+                            .iter()
+                            .take(4)
+                            .any(|r| r.kind == "exact" && r.parts.len() == 1))));
+            if rescore_sentence {
+                let mut deferred = Vec::new();
+                let mut deferred_cases = Vec::new();
+                if rows.iter().any(|r| r.kind != "short") {
+                    let mut scored: Vec<Candidate> = Vec::with_capacity(rows.len());
+                    let mut folded_primary: std::collections::HashMap<String, usize> =
+                        std::collections::HashMap::new();
+                    for row in rows {
+                        if row.kind == "short" {
+                            deferred.push(row);
+                            continue;
+                        }
+                        if raw == k
+                            && row.kind == "exact"
+                            && row.text.bytes().any(|b| b.is_ascii_alphabetic())
+                        {
+                            let folded = row.text.to_ascii_lowercase();
+                            if let Some(&idx) = folded_primary.get(&folded) {
+                                let primary = &scored[idx];
+                                if self.rare_case_variant(primary, &row) {
+                                    deferred_cases.push((
+                                        folded,
+                                        (row.cost - primary.cost).max(0.),
+                                        row,
+                                    ));
+                                    continue;
+                                }
+                            } else {
+                                folded_primary.insert(folded, scored.len());
+                            }
+                        }
+                        scored.push(row);
+                    }
+                    rows = scored;
+                }
+                let exact_anchor = rows.first().map(|r| r.cost);
+                self.sentence_order(window, &mut rows, sentence);
+                let had_deferred = !deferred.is_empty() || !deferred_cases.is_empty();
+                if !deferred_cases.is_empty() {
+                    let mut after_cost: std::collections::HashMap<String, f64> =
+                        std::collections::HashMap::new();
+                    for r in rows.iter().filter(|r| {
+                        r.kind == "exact" && r.text.bytes().any(|b| b.is_ascii_alphabetic())
+                    }) {
+                        after_cost
+                            .entry(r.text.to_ascii_lowercase())
+                            .and_modify(|cost| *cost = cost.min(r.cost))
+                            .or_insert(r.cost);
+                    }
+                    for (folded, delta, mut row) in deferred_cases {
+                        if let Some(&base) = after_cost.get(&folded) {
+                            row.cost = base + delta * model.fusion[0];
+                        }
+                        rows.push(row);
+                    }
+                }
+                if !deferred.is_empty() {
+                    if let Some((top, previous)) = rows.first().zip(exact_anchor) {
+                        let scale = model.fusion[0] + model.fusion[1] + model.fusion[2];
+                        for row in &mut deferred {
+                            let delta = row.cost - previous;
+                            row.cost =
+                                top.cost + delta * if delta > 0. { scale } else { model.fusion[0] };
+                        }
+                    }
+                    rows.extend(deferred);
+                }
+                if had_deferred {
+                    rows = best(rows, usize::MAX, |r| r);
+                }
             }
-        }
-        if let Some(language) = self.language.as_ref() {
-            language::continue_clause(language, raw, window, context, &mut rows);
-            if let Some(ranker) = &self.rank {
-                ranker.finish_clause(self, raw, context, &mut rows);
+            // Across punctuation within the same sentence, a recent explicit
+            // mention favors repeating the same 2-4 character Chinese word.
+            let history = &window[..window.len() - context.len()];
+            if !history.is_empty()
+                && matches!(raw.len(), 4 | 6 | 8)
+                && raw == k
+                && raw.bytes().all(|b| b.is_ascii_lowercase())
+                && let Some(top) = rows.first()
+                && top.kind == "exact"
+                && top.syllables.len() * 2 == raw.len()
+            {
+                let scale = if rescore_sentence { 0.65 } else { 1. };
+                let ceiling = top.cost + 6. * scale;
+                let bonus = if context.is_empty() { 5.8 } else { 0.8 } * scale;
+                let mut changed = false;
+                for row in &mut rows {
+                    if row.kind == "exact"
+                        && row.syllables.len() * 2 == raw.len()
+                        && row.cost <= ceiling
+                        && history.contains(&row.text)
+                    {
+                        row.cost -= bonus;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    rows.sort_by(|a, b| a.cost.total_cmp(&b.cost));
+                }
             }
+            if !corrections.is_empty() {
+                // Convert differences from the retrieval channel to the same
+                // units as the recall feature in the fused sentence cost.
+                for (mut row, _) in corrections {
+                    if rescore_sentence && let Some((top, previous)) = rows.first().zip(anchor) {
+                        row.cost = top.cost + (row.cost + adjustment - previous) * model.fusion[0];
+                    } else {
+                        row.cost += adjustment;
+                    }
+                    rows.push(row);
+                }
+                rows = best(rows, usize::MAX, |r| r);
+            }
+        } else {
+            rows.extend(corrections.into_iter().map(|(row, _)| row));
         }
-        if let Some((ranker, lm)) = letters {
-            ranker.dialogue_tail(self, lm, raw, context, &mut rows);
-            ranker.continue_input(self, lm, raw, context, &mut rows);
-        }
+        observe(Stage::After(&rows));
         // Context may still change the winner. Personal selection counts
         // must see the actual competition, including neighbor spellings.
-        rows.extend(corrections.into_iter().map(|(row, _)| row));
         if let Some(scores) = preferences.and_then(|p| p.frequencies.as_ref()) {
             scores.adjust(self, raw, window, &mut rows);
         }
         let preferred = preferences.and_then(|p| p.temporary.get(&k));
         for r in &mut rows {
-            if Some(&r.text) == preferred && r.is_exact() {
+            // A saved word is an explicit preference, even inside a longer
+            // spelling. Credit the path once, regardless of repetitions.
+            if r.kind == "personal" || (Some(&r.text) == preferred && r.is_exact()) {
                 r.cost -= 10.;
             }
         }
         let mut rows = best(rows, usize::MAX, |p| p);
-        if letters.is_some() {
-            ranking::qualify(raw, context, &mut rows, self, |text| {
-                preferred.is_some_and(|p| text == p)
-                    || preferences
-                        .and_then(|p| p.frequencies.as_ref())
-                        .is_some_and(|s| s.selected(raw, text))
-            });
-        }
+        observe(Stage::Finalists(&rows));
         rows.truncate(options.limit);
         add_raw(&mut rows, raw);
         if options.all_singles && raw.len() == 2 {
             let tail = rows.len();
             if let Some(entries) = self.lex.cn.get(&k) {
                 let mut seen: HashSet<_> = rows.iter().map(|r| r.text.clone()).collect();
-                for (text, _) in entries {
-                    if seen.insert(text.clone()) {
+                for (text, _) in self.lex.words(entries) {
+                    if seen.insert(text.to_owned()) {
                         rows.push(Candidate {
-                            text: text.clone(),
+                            text: text.to_owned(),
                             parts: vec![raw.into()],
                             syllables: std::iter::once(0..raw.len()).collect(),
                             kind: "exact",
@@ -941,4 +1325,69 @@ fn add_raw(rows: &mut Vec<Candidate>, raw: &str) {
             cost: 999.,
         });
     }
+}
+
+#[test]
+fn empty_retrieval_keeps_literal_keys() {
+    let mut engine = Engine::load_for(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../model"),
+        Mode::Neural,
+    )
+    .unwrap();
+    engine.lex.en.shift_remove("q");
+    let rows = engine.query(
+        "q",
+        "",
+        QueryOptions {
+            partial: false,
+            ..QueryOptions::default()
+        },
+    );
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].kind, "raw");
+    assert_eq!(rows[0].text, "q");
+    assert_eq!(rows[0].parts, ["q"]);
+    assert!(rows[0].syllables.is_empty());
+}
+
+#[test]
+fn truncated_search_matches_observed_before_stage() {
+    let engine = Engine::load(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../model")).unwrap();
+    let mut saw_wide = false;
+    for raw in [
+        "m",
+        "ma",
+        "ni",
+        "code",
+        "AI12",
+        "ysgittijn",
+        "ysGitTiJn",
+        "aidamoxk",
+        "uiysgit",
+        "yjvgma",
+        "zjuibuysgd",
+        "uuru",
+        "qisiwola",
+    ] {
+        for context in ["", "我们", "TypeScript 与", "好。今天"] {
+            let rows = engine
+                .query_stages(raw, context, QueryOptions::default())
+                .unwrap()
+                .before;
+            assert!(!rows.is_empty());
+            saw_wide |= rows.len() > 32;
+            for limit in [0, 1, 24, 32] {
+                assert_eq!(
+                    engine.before_rerank(raw, context, limit),
+                    rows[..rows.len().min(limit)],
+                    "{raw} {context} {limit}"
+                );
+            }
+        }
+    }
+    assert!(saw_wide);
+    let rows = engine.before_rerank("ni,ha", "", 24);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].kind, "raw");
+    assert_eq!(rows[0].text, "ni,ha");
 }

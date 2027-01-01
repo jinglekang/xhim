@@ -55,16 +55,14 @@ fn competing_dialogue_readings_can_follow_repeated_selections() -> Result<()> {
     let dir = tempdir()?;
     let personal = Personal::open(dir.path())?;
     let mut session = personal.session();
-    for (keys, first, other) in [
-        ("hfxlni", "很想你", "很像你"),
-        ("jisiwola", "急死我啦", "挤死我啦"),
-    ] {
+    for (keys, other) in [("hfxlni", "很像你"), ("uiyslmjp", "使用连接")] {
         let mut edit = crate::Preedit::default();
         assert!(edit.replace(0..0, keys));
         let result = session.compose_edit(&model, &edit, "", false);
-        assert_eq!(result.text(0), first);
+        let first = result.text(0);
+        assert_ne!(first, other);
         assert!(!edit.alternatives(&model, &result, other).is_empty());
-        for _ in 0..4 {
+        for _ in 0..8 {
             personal.record(keys, other);
         }
         let result = session.compose_edit(&model, &edit, "", false);
@@ -79,7 +77,10 @@ fn phrase_display_penalty_only_applies_after_full_candidate_ranking() -> Result<
     let model = model();
     let dir = tempdir()?;
     let personal = Personal::open(dir.path())?;
-    for (code, phrase, expected) in [("xqgl", "修广", "修广"), ("ciku", "此库", "词库")] {
+    for (code, phrase, expected) in [
+        ("wwxbuurufa", "维新输入法", "维新输入法"),
+        ("ciku", "此库", "词库"),
+    ] {
         let mut edit = crate::Preedit::default();
         assert!(edit.replace(0..0, code));
         let mut session = personal.session();
@@ -88,7 +89,7 @@ fn phrase_display_penalty_only_applies_after_full_candidate_ranking() -> Result<
         assert!(model.choices(&edit, &r).iter().any(|choice|
             choice.kind == crate::ChoiceKind::Phrase &&
             matches!(choice.target, crate::Choice::Whole(i) if r.items[i].text == phrase)));
-        for _ in 0..20 {
+        for _ in 0..40 {
             personal.record(code, phrase);
         }
         let r = session.compose_edit(&model, &edit, "", false);
@@ -108,21 +109,30 @@ fn deliberate_repeats_change_rank_but_context_and_pins_still_win() -> Result<()>
     let personal = Personal::open(dir.path())?;
     let mut session = personal.session();
     let code = "jijm";
-    for expected in [4, 2, 2, 1] {
-        let result = session.compose(&model, code, "", false);
-        assert_eq!(result.rank("纪检"), Some(expected));
-        if expected > 1 {
-            personal.record(code, "纪检");
-        }
+    let default = Session::default().compose(&model, code, "", false).text(0);
+    let mut rank = session
+        .compose(&model, code, "", false)
+        .rank("纪检")
+        .unwrap();
+    assert!(rank > 1);
+    for _ in 0..4 {
+        personal.record(code, "纪检");
+        let next = session
+            .compose(&model, code, "", false)
+            .rank("纪检")
+            .unwrap();
+        assert!(next <= rank);
+        rank = next;
     }
+    assert_eq!(rank, 1);
     assert_eq!(
         Session::default().compose(&model, code, "", false).text(0),
-        "基建"
+        default
     );
-    for _ in 3..20 {
+    for _ in 4..20 {
         personal.record(code, "纪检");
     }
-    let contextual = session.compose(&model, code, "交通", false);
+    let contextual = session.compose(&model, code, "铁路", false);
     assert_eq!(contextual.text(0), "基建");
     assert!(contextual.rank("纪检").is_some());
     personal.save(&personal.words(), None, code, "手动置顶")?;

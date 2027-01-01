@@ -1,14 +1,7 @@
 mod collocations;
-mod compounds;
-mod continuation;
-mod dialogue;
-mod quality;
-pub(super) use collocations::Contexts;
-pub(super) use compounds::recover;
-pub(super) use quality::qualify;
-
 use super::{Candidate, Features, Model, Route};
 use anyhow::{Result, ensure};
+pub(super) use collocations::Contexts;
 use serde::Deserialize;
 use std::collections::HashMap;
 
@@ -16,11 +9,10 @@ use std::collections::HashMap;
 pub(super) struct Ranker {
     pub weights: Features,
     endings: HashMap<char, f64>,
-    dialogue: dialogue::Dialogue,
     #[serde(default)]
     contexts: collocations::Table,
     #[serde(skip)]
-    joins: collocations::Joins,
+    committed: collocations::Suffixes,
 }
 
 // Only called for an exact four-syllable dictionary edge. A repeated
@@ -57,8 +49,8 @@ impl Ranker {
                 .all(|(ch, v)| ('一'..='鿿').contains(ch) && (0.0..=5.0).contains(v)),
             "Invalid ending score"
         );
-        model.joins = collocations::index(&model.contexts)?;
-        dialogue::validate(&model.dialogue)?;
+        collocations::validate(&model.contexts)?;
+        model.committed = collocations::by_suffix(&model.contexts);
         Ok(model)
     }
 
@@ -175,136 +167,6 @@ impl Ranker {
         }
     }
 
-    // A late sentence reranker can displace the final particle, or pruning
-    // can remove it entirely. Reconsider only a completed single syllable,
-    // keeping the winning prefix, including its spelling and segmentation.
-    pub(super) fn finish_clause(
-        &self,
-        engine: &super::Engine,
-        raw: &str,
-        context: &str,
-        rows: &mut Vec<Candidate>,
-    ) {
-        joined_prefix(engine, raw, context, rows);
-        let Some(first) = rows.iter().min_by(|a, b| a.cost.total_cmp(&b.cost)) else {
-            return;
-        };
-        let Some(last) = first.syllables.last() else {
-            return;
-        };
-        if first.kind != "exact"
-            || last.end != raw.len()
-            || last.len() != 2
-            || !ends_in_single(first)
-        {
-            return;
-        }
-        let Some((at, ch)) = first.text.char_indices().next_back() else {
-            return;
-        };
-        if self.endings.contains_key(&ch) {
-            return;
-        }
-        let Some((particle, bonus)) = engine
-            .lex
-            .chinese_edges(&raw[last.clone()])
-            .iter()
-            .filter_map(|(s, _)| self.endings.get(&s.chars().next()?).map(|b| (s, *b)))
-            .max_by(|a, b| a.1.total_cmp(&b.1))
-        else {
-            return;
-        };
-        let (Some(language), Some(lm)) = (&engine.language, &engine.lm) else {
-            return;
-        };
-        // The LM may recognise a multi-syllable term even when the
-        // dictionary path ends in a single character.
-        for (i, (span, (start, _))) in first
-            .syllables
-            .iter()
-            .rev()
-            .zip(first.text.char_indices().rev())
-            .take(4)
-            .enumerate()
-        {
-            if raw.len() - span.start != 2 * (i + 1) {
-                break;
-            }
-            if i > 0
-                && lm
-                    .word_score(&raw[span.start..], &first.text[start..])
-                    .is_some_and(|s| s >= 6.)
-            {
-                return;
-            }
-        }
-        let prefix = &first.text[..at];
-        let prior = prefix.chars().rev().chain(context.chars().rev());
-        let mut tail: Vec<_> = prior.take(4).collect();
-        // With no prefix in this composition, a confident continuation
-        // of the committed text should outrank the isolated particle.
-        if tail.len() < 2 || (prefix.is_empty() && first.cost < 7.) {
-            return;
-        }
-        tail.reverse();
-        let mut text: String = tail.into_iter().collect();
-        text.push(ch);
-        let current = language.grammar.score(&text, true)[2];
-        text.pop();
-        text.push_str(particle);
-        let proposed = language.grammar.score(&text, true)[2];
-        // Require actual conversational support as well as the learned
-        // boundary odds. A name continued across commits can end here too.
-        if current - proposed + bonus < 6. {
-            return;
-        }
-        let mut replacement = first.clone();
-        replacement.text.truncate(at);
-        replacement.text.push_str(particle);
-        replacement.cost -= 1.;
-        if let Some(row) = rows.iter_mut().find(|r| r.text == replacement.text) {
-            if row.kind == "exact" {
-                *row = replacement;
-            }
-        } else {
-            rows.push(replacement);
-        }
-    }
-
-    // A short clause ending in a learned particle is already ranked for a
-    // pause. Keep its closest same-prefix alternative available until the
-    // next key provides context for the provisional last syllable.
-    pub(super) fn keep_short_particle(&self, raw: &str, rows: &mut [Candidate]) -> bool {
-        if raw.len() != 6 {
-            return false;
-        }
-        let Some(first) = best_chinese(rows, raw.len()) else {
-            return false;
-        };
-        let Some((at, last)) = first.text.char_indices().next_back() else {
-            return false;
-        };
-        if !ends_in_single(first) || !self.endings.contains_key(&last) {
-            return false;
-        }
-        let prefix = &first.text[..at];
-        let cost = first.cost;
-        if let Some((i, _)) = rows
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| {
-                is_full_chinese(r, raw.len())
-                    && r.cost < cost + 1.25
-                    && r.text != first.text
-                    && r.text.starts_with(prefix)
-            })
-            .min_by(|(_, a), (_, b)| a.cost.total_cmp(&b.cost))
-        {
-            rows[i].cost = rows[i].cost.min(cost + 0.5);
-        }
-        true
-    }
-
     fn score_boundary(&self, lm: &Model, raw: &str, rows: &mut [Candidate]) {
         let Some(first) = best_chinese(rows, raw.len()) else {
             return;
@@ -338,87 +200,6 @@ impl Ranker {
     }
 }
 
-// When two characters take the place of a single word after an
-// established boundary, compare that exact reading. Text-only evidence
-// can be for another pronunciation, or for two adjacent fragments.
-fn splits_pair(lm: &Model, first: &Candidate, other: &Candidate) -> bool {
-    if other.parts.len() != first.parts.len() + 1 {
-        return false;
-    }
-    let Some(i) = first
-        .parts
-        .iter()
-        .zip(&other.parts)
-        .position(|(a, b)| a != b)
-    else {
-        return false;
-    };
-    let code = &first.parts[i];
-    if i == 0
-        || first.parts[i - 1].len() < 4
-        || code.len() != 4
-        || other.parts[i].len() != 2
-        || other.parts[i + 1].len() != 2
-        || first.parts[i + 1..] != other.parts[i + 2..]
-    {
-        return false;
-    }
-    let start = first.parts[..i].iter().map(String::len).sum::<usize>() / 2;
-    let (prefix, rest) = split(&first.text, start);
-    let (word, suffix) = split(rest, 2);
-    let Some(alt) = other
-        .text
-        .strip_prefix(prefix)
-        .and_then(|s| s.strip_suffix(suffix))
-    else {
-        return false;
-    };
-    lm.word_score(code, word).is_some_and(|s| s >= 6.)
-        && lm.word_score(code, alt).is_some_and(|s| s < 5.)
-}
-
-// The sentence model can prefer a frequent character inside a rare name
-// or technical term. Guard a confident three- or four-syllable reading
-// when the competing spelling has little support at the same position.
-pub(super) fn breaks_word(lm: &Model, raw: &str, first: &Candidate, other: &Candidate) -> bool {
-    if is_full_chinese(first, raw.len())
-        && first.syllables == other.syllables
-        && splits_pair(lm, first, other)
-    {
-        return true;
-    }
-    // A different Latin suffix must not bypass protection of an earlier
-    // word. Byte offsets remain comparable only while syllables align.
-    let shared = first
-        .syllables
-        .iter()
-        .zip(&other.syllables)
-        .take_while(|(a, b)| a == b)
-        .count();
-    for n in [3, 4] {
-        for (i, span) in first.syllables[..shared].windows(n).enumerate() {
-            let start = span[0].start;
-            let end = span[n - 1].end;
-            if end - start != 2 * n {
-                continue;
-            }
-            // Each previous Han character occupies three UTF-8 bytes for
-            // two keys. Literal English and digits keep their byte length.
-            let bytes = start + i..end + i + n;
-            if let (Some(word), Some(alt)) = (first.text.get(bytes.clone()), other.text.get(bytes))
-                && word != alt
-                && lm
-                    .word_score(&raw[start..end], word)
-                    .is_some_and(|s| s >= 6.)
-                && lm.word_score(&raw[start..end], alt).unwrap_or_default() < 5.
-            {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 fn ends_in_single(row: &Candidate) -> bool {
     row.parts.last().is_some_and(|part| part.len() == 2)
 }
@@ -439,107 +220,6 @@ pub(super) fn retain_prefix(lm: &Model, keys: &str, paths: &mut [Route]) {
     }
 }
 
-fn split(s: &str, n: usize) -> (&str, &str) {
-    s.split_at(s.char_indices().nth(n).map_or(s.len(), |(i, _)| i))
-}
-
-// The sentence scorer can prefer two frequent characters over a word
-// that is clear in isolation. Compare just that boundary when both
-// readings lead to the same following dictionary word.
-fn joined_prefix(engine: &super::Engine, raw: &str, context: &str, rows: &mut [Candidate]) {
-    if raw.len() < 8 || !raw.is_ascii() {
-        return;
-    }
-    let (Some(first), Some(lm), Some(language)) = (
-        best_chinese(rows, raw.len()),
-        engine.lm.as_ref(),
-        engine.language.as_ref(),
-    ) else {
-        return;
-    };
-    if first.kind != "exact" {
-        return;
-    }
-    let Some(i) = first
-        .parts
-        .windows(3)
-        .rposition(|w| w[0].len() == 2 && w[1].len() == 2 && w[2].len() >= 4)
-    else {
-        return;
-    };
-    let start = first.parts[..i].iter().map(String::len).sum::<usize>();
-    let Some(code) = raw.get(start..start + 4) else {
-        return;
-    };
-    let (before, rest) = split(&first.text, start / 2);
-    let (current, after) = split(rest, 2);
-    if lm.word_score(code, current).is_some_and(|v| v >= 6.)
-        || language.grammar.observed(split(rest, 3).0) > 0.
-    {
-        return;
-    }
-    let tail_code = &first.parts[i + 2];
-    let tail = split(after, tail_code.len() / 2).0;
-    if !engine.has_direct_word(tail_code, tail) {
-        return;
-    }
-    let mut scorer = xhim_model::Scorer::default();
-    let state = if before.is_empty() {
-        lm.start(context)
-    } else {
-        lm.start(&format!("{context}{before}"))
-    };
-    let mut compare = |word: &str| {
-        let (right, cost) = scorer.advance(lm, state, word);
-        (cost, scorer.advance(lm, right, tail).1)
-    };
-    let mut reference = None;
-    let winner = rows
-        .iter()
-        .enumerate()
-        .filter_map(|(j, row)| {
-            if row.kind != "exact"
-                || !is_full_chinese(row, raw.len())
-                || row.parts.get(i)? != code
-                || row.parts[..i] != first.parts[..i]
-                || row.parts[i + 1..] != first.parts[i + 2..]
-            {
-                return None;
-            }
-            let word = row.text.strip_prefix(before)?.strip_suffix(after)?;
-            let strength = lm.word_score(code, word)?;
-            if strength < 10.
-                || language
-                    .topics
-                    .similarity(word, tail)
-                    .is_some_and(|s| s < 0.)
-            {
-                return None;
-            }
-            let (left, right) = *reference.get_or_insert_with(|| compare(current));
-            let (head, next) = compare(word);
-            // With left context, require a joint improvement larger than
-            // the promotion margin. At a fresh start the following word is
-            // the only contextual evidence; its fit must not get worse.
-            let gain = if context.is_empty() && before.is_empty() {
-                if next > right {
-                    return None;
-                }
-                strength - 6. + left - head
-            } else {
-                (left + right) - (head + next) - 1.
-            };
-            (gain > 0.).then_some((j, gain))
-        })
-        .max_by(|a, b| a.1.total_cmp(&b.1));
-    if let Some((j, gain)) = winner {
-        rows[j].cost = first.cost - gain.min(1.);
-    }
-}
-
-// A two-character fragment can obscure a complete dictionary entry.
-// Compare only a 1+2 or 2+1 split with the corresponding three-syllable
-// word, after longer words and pairs have been resolved.
 fn rerank_prefix(lm: &Model, raw: &str, rows: &mut [Candidate]) {
     let Some(first) = best_chinese(rows, raw.len()) else {
         return;
@@ -650,15 +330,11 @@ pub(super) fn correction_offset(
         }
         return 1.;
     }
-    if rank
-        .dialogue
-        .get(raw)
-        .is_some_and(|v| v.iter().any(|(word, _)| word == &first.text))
-        || first.text.ends_with(|ch| rank.endings.contains_key(&ch))
-            && engine
-                .language
-                .as_ref()
-                .is_some_and(|l| l.grammar.observed(&first.text) > 0.)
+    if first.text.ends_with(|ch| rank.endings.contains_key(&ch))
+        && engine
+            .language
+            .as_ref()
+            .is_some_and(|l| l.grammar.observed(&first.text) > 0.)
     {
         return 0.;
     }
@@ -803,8 +479,7 @@ mod tests {
 
     #[test]
     fn ranking_file_requires_valid_coefficients_and_ending_scores() {
-        let mut model =
-            serde_json::json!({"weights":vec![0.; 10], "endings":{"呀":4.8}, "dialogue":{}});
+        let mut model = serde_json::json!({"weights":vec![0.; 10], "endings":{"呀":4.8}});
         let valid = |v: &serde_json::Value| Ranker::read(&serde_json::to_vec(v).unwrap()).is_ok();
         assert!(valid(&model));
         for endings in [

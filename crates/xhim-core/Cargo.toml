@@ -4,7 +4,11 @@ version.workspace = true
 edition = "2024"
 publish = false
 
+[features]
+lexicon-build = []
+
 [dependencies]
+postcard = { version = "1", default-features = false, features = ["alloc"] }
 anyhow = "1"
 indexmap = { version = "2", features = ["serde"] }
 regex = "1"

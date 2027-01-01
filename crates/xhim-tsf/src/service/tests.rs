@@ -7,7 +7,7 @@ use crate::{CLASS, DllGetClassObject};
 use std::{ptr, sync::atomic::Ordering};
 use windows::{
     Win32::System::Com::*,
-    core::{HRESULT, IUnknown, PCWSTR, PWSTR},
+    core::{HRESULT, HSTRING, IUnknown, PCWSTR, PWSTR},
 };
 
 #[derive(Default)]
@@ -310,11 +310,11 @@ thread_local! {
 
 #[test]
 fn windows_tsf_composition_and_focus() -> Result<()> {
-    on_desktop("local", exercise_tsf)
+    on_desktop("composition", exercise_tsf)
 }
 
-fn on_desktop(name: &str, test: fn() -> Result<()>) -> Result<()> {
-    use windows::{Win32::System::StationsAndDesktops::*, core::HSTRING};
+fn on_desktop(name: &str, test: fn(&HSTRING) -> Result<()>) -> Result<()> {
+    use windows::Win32::System::StationsAndDesktops::*;
     // Give the hidden input child real focus without touching the user's desktop.
     let name = HSTRING::from(format!("XHIM.Tsf.{name}.{}", std::process::id()));
     let access = DESKTOP_CREATEWINDOW.0
@@ -325,7 +325,7 @@ fn on_desktop(name: &str, test: fn() -> Result<()>) -> Result<()> {
     let handle = desktop.0 as isize;
     let result = std::thread::spawn(move || {
         unsafe { SetThreadDesktop(HDESK(handle as _))? };
-        test()
+        test(&name)
     })
     .join();
     let closed = unsafe { CloseDesktop(desktop) };
@@ -333,15 +333,61 @@ fn on_desktop(name: &str, test: fn() -> Result<()>) -> Result<()> {
     closed
 }
 
-fn exercise_tsf() -> Result<()> {
+fn active_candidates(mgr: &ITfThreadMgr) -> Result<ITfCandidateListUIElementBehavior> {
+    let ui: ITfUIElementMgr = mgr.cast()?;
+    unsafe {
+        let mut active = [None];
+        let mut count = 0;
+        ui.EnumUIElements()?.Next(&mut active, &mut count)?;
+        active[0].as_ref().ok_or(E_FAIL)?.cast()
+    }
+}
+
+fn first_page(mgr: &ITfThreadMgr) -> Result<Vec<String>> {
+    let choices = active_candidates(mgr)?;
+    unsafe {
+        let count = choices.GetCount()?.min(xhim_ipc::DEFAULT_PAGE_SIZE as u32);
+        (0..count)
+            .map(|i| choices.GetString(i).map(|s| s.to_string()))
+            .collect()
+    }
+}
+
+#[cfg(target_arch = "x86")]
+fn exercise_tsf(desktop: &HSTRING) -> Result<()> {
+    let engine = wow64::Engine::new(desktop)?;
+    exercise_service(&engine.endpoint, &engine.preferences(), || engine.start())
+}
+
+#[cfg(not(target_arch = "x86"))]
+fn exercise_tsf(_: &HSTRING) -> Result<()> {
     let engine = Arc::new(
         xhim_core::Engine::load(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../model"),
         )
         .unwrap(),
     );
-    let server = xhim_engine::Server::local(engine.clone(), None, None, |_| {}).unwrap();
-    ENDPOINT.set(Some(server.endpoint()));
+    let endpoint = Endpoint::local().unwrap();
+    let preferences = tempfile::tempdir().unwrap();
+    exercise_service(&endpoint, preferences.path(), || {
+        Ok(xhim_engine::Server::start(
+            endpoint.clone(),
+            engine.clone(),
+            Err(xhim_core::words::PersonalError::DISABLED),
+            Some(preferences.path()),
+            |_| {},
+        )
+        .unwrap())
+    })
+}
+
+fn exercise_service<T>(
+    endpoint: &Endpoint,
+    preferences: &std::path::Path,
+    start: impl Fn() -> Result<T>,
+) -> Result<()> {
+    let server = start()?;
+    ENDPOINT.set(Some(endpoint.clone()));
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         {
@@ -416,15 +462,17 @@ fn exercise_tsf() -> Result<()> {
                     .to_string()
                     .contains("右键打开菜单")
             );
-            // The isolated service has no installed target. A right click
-            // must not open installed tools or change input mode.
-            assert_eq!(
-                button
-                    .OnClick(TF_LBI_CLK_RIGHT, POINT::default(), ptr::null())
-                    .unwrap_err()
-                    .code(),
-                E_ACCESSDENIED
-            );
+            // A local test editor must not open installed tools. An installed
+            // endpoint would display a modal menu on the test desktop.
+            if !endpoint.is_installed() {
+                assert_eq!(
+                    button
+                        .OnClick(TF_LBI_CLK_RIGHT, POINT::default(), ptr::null())
+                        .unwrap_err()
+                        .code(),
+                    E_ACCESSDENIED
+                );
+            }
             let check_mode = |label: &str| -> Result<()> {
                 assert_eq!(button.GetText()?.to_string(), label);
                 use windows::Win32::{
@@ -562,7 +610,6 @@ fn exercise_tsf() -> Result<()> {
             // Keep the same TSF hooks and document alive across engine replacement.
             type_letters("uurufa")?;
             assert_eq!(data.text(), "uu'ru'fa");
-            let endpoint = server.endpoint();
             drop(server);
             assert!(
                 !events
@@ -580,15 +627,7 @@ fn exercise_tsf() -> Result<()> {
                     .OnKeyDown(&ctx, WPARAM(VK_B.0.into()), LPARAM(1))?
                     .as_bool()
             );
-            let preferences = tempfile::tempdir().unwrap();
-            let _replacement = xhim_engine::Server::start(
-                endpoint,
-                engine,
-                Err(xhim_core::words::PersonalError::DISABLED),
-                Some(preferences.path()),
-                |_| {},
-            )
-            .unwrap();
+            let _replacement = start()?;
             type_letters("aidamoxk")?;
             assert_eq!(data.text(), "ai'da'mo'xk");
             press(VK_SPACE)?;
@@ -627,8 +666,23 @@ fn exercise_tsf() -> Result<()> {
             shift_up(false)?;
             check_mode("中")?;
             let sel = other.selection.get();
-            assert_eq!((sel.acpStart, sel.acpEnd), (6, 11));
-            press(VK_2)?;
+            let shown = other.text();
+            let code = shown
+                .strip_prefix("ni'hc,")
+                .and_then(|s| s.strip_suffix(",ai'da'mo'xk"))
+                .expect("selection must preserve both surrounding clauses");
+            assert!(matches!(code, "code" | "co'de"));
+            assert_eq!(
+                (sel.acpStart, sel.acpEnd),
+                (6, 6 + code.encode_utf16().count() as i32)
+            );
+            // Select the lowercase spelling by its visible number, preserving case.
+            let page = first_page(&mgr)?;
+            let index = page
+                .iter()
+                .position(|word| word == "code")
+                .unwrap_or_else(|| panic!("code missing from the first page: {page:?}"));
+            press(VIRTUAL_KEY(VK_1.0 + index as u16))?;
             assert_eq!(other.text(), "ni'hc,code,ai'da'mo'xk");
             press(VK_SPACE)?;
             assert_eq!(other.text(), "你好，code，AI大模型");
@@ -709,7 +763,7 @@ fn exercise_tsf() -> Result<()> {
             context::exercise(&mgr, tid, press)?;
             context::without_document_text(&mgr, tid, press, accepts)?;
             exercise_hidden_site(&mgr, tid, press)?;
-            candidates::exercise(&mgr, tid, &events, preferences.path())?;
+            candidates::exercise(&mgr, tid, &events, preferences)?;
             mgr.SetFocus(None)?;
             doc3.Pop(TF_POPF_ALL)?;
             doc2.Pop(TF_POPF_ALL)?;

@@ -1,4 +1,5 @@
 mod check;
+mod competition;
 mod corpus;
 mod eval;
 mod features;
@@ -17,20 +18,27 @@ use xhim_core::{Engine, Mode, QueryOptions};
 
 const HELP: &str = "\
 cargo xhim query [按键] [上文] [--correct] [--lexicon | --no-rank]
+cargo xhim compile-lexicon 训练词典.json 运行词典.bin
 cargo xhim corpus
 cargo xhim features [按键样本.json] [输出特征.json]
+cargo xhim mine-recall 训练样本.json 候选组.jsonl
+cargo xhim fusion-features 整句权重 候选组.jsonl 特征.jsonl [--width 24]
 cargo xhim eval dev|test [--sweep]
-cargo xhim eval words|frequent|context|continuation|daily
+cargo xhim eval words|frequent|context|continuation|paired|daily|colloquial
 cargo xhim replay
 cargo xhim check [--dev | --strict]
+cargo xhim baseline [--export]
+cargo xhim model-manifest
 cargo xhim fetch-model
 cargo xhim package  (Windows MSI / Ubuntu .deb / Arch Linux .pkg.tar.zst)";
 
-const MODEL_FILES: [&str; 3] = ["lm.int8.safetensors", "lexicon.json", "rank.json"];
+const MODEL_FILES: [&str; 3] = ["lm.int8.safetensors", "lexicon.bin", "rank.json"];
 
 fn check_model(root: &Path) -> Result<()> {
     let total = check_model_size(root)?;
-    Engine::load(root.join("model")).context("部署模型无法按原始格式加载")?;
+    let model = Engine::load(root.join("model")).context("部署模型无法按原始格式加载")?;
+    #[cfg(any(windows, target_os = "linux"))]
+    package::verify_manifest(&root.join("model"), &model.fingerprint)?;
     println!(
         "部署模型合计 {total} 字节（{:.2} MB，相对 50 MB 目标 {:+} 字节）",
         total as f64 / 1_000_000.,
@@ -66,9 +74,31 @@ fn main() -> Result<()> {
     let command = args.subcommand()?;
     match command.as_deref() {
         Some("query") => query(args),
+        Some("compile-lexicon") => {
+            let input = args.free_from_str::<PathBuf>()?;
+            let output = args.free_from_str::<PathBuf>()?;
+            finish(args)?;
+            let data = std::fs::read(&input).with_context(|| input.display().to_string())?;
+            let binary = xhim_core::compile_lexicon(&data)?;
+            std::fs::write(&output, binary).with_context(|| output.display().to_string())
+        }
         Some("corpus") => {
             finish(args)?;
             corpus::run()
+        }
+        Some("mine-recall") => {
+            let inputs = args.free_from_str::<PathBuf>()?;
+            let output = args.free_from_str::<PathBuf>()?;
+            finish(args)?;
+            competition::mine(&inputs, &output)
+        }
+        Some("fusion-features") => {
+            let width = args.opt_value_from_str("--width")?.unwrap_or(24);
+            let model = args.free_from_str::<PathBuf>()?;
+            let inputs = args.free_from_str::<PathBuf>()?;
+            let output = args.free_from_str::<PathBuf>()?;
+            finish(args)?;
+            competition::features(&model, &inputs, &output, width)
         }
         Some("features") => {
             let pairs = args
@@ -88,8 +118,12 @@ fn main() -> Result<()> {
                 eval::context_coverage()?;
             } else if split == "continuation" && !sweep {
                 eval::continuation_coverage()?;
+            } else if split == "paired" && !sweep {
+                eval::paired_coverage()?;
             } else if split == "daily" && !sweep {
                 eval::daily_coverage()?;
+            } else if split == "colloquial" && !sweep {
+                eval::colloquial_coverage()?;
             } else if split == "frequent" && !sweep {
                 eval::frequent_words()?;
             } else if split == "words" && !sweep {
@@ -100,10 +134,20 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        Some("baseline") => {
+            let export = args.contains("--export");
+            finish(args)?;
+            eval::baseline(export)
+        }
         Some("replay") => {
             finish(args)?;
             replay::run()?;
             Ok(())
+        }
+        #[cfg(any(windows, target_os = "linux"))]
+        Some("model-manifest") => {
+            finish(args)?;
+            package::write_manifest()
         }
         #[cfg(any(windows, target_os = "linux"))]
         Some("fetch-model") => {

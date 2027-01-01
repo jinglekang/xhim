@@ -2,33 +2,25 @@ from pathlib import Path
 import json
 import re
 import sys
+
 import numpy as np
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"training"))
-from paths import PROCESSED
-from dictionaries import (ANNOTATIONS, BASE, MIXED, PROFILES, entries, load_dictionary,
-                          frequent_words, held_out, merge, sample_domains)
-from contexts import CASES, EVAL, TRAIN, MIN_SUPPORT, readings
-from flypy import encode,syllable
-from adapt_terms import dictionary_examples, examples
-from prepare import document_split, finalize_training, sentence_key, tokenize
-from rank import ending_scores
-from export import deployment_rows, select_rows
-from recall import augment, index_phrases
-from train_words import reading_support
-from technical import useful_clue
-from train_grams import mark, associations, conversation_phrases, linked, ROW
 
-
-def check_spelling_clues():
-    from collections import Counter
-
-    forms = {"api": [("API", 95, 0), ("api", 5, 4)]}
-    assert not useful_clue("api:0用", Counter(API=18), forms)
-    assert not useful_clue("api:0用", Counter(api=2), forms)
-    assert useful_clue("api:0用", Counter(api=3), forms)
-    assert useful_clue("api:0用", Counter(api=5, API=2), forms)
-    assert not useful_clue("@0用", Counter(A=3), forms)
-    assert useful_clue("@0用", Counter(A=7, a=3), forms)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from training.corpus.contexts import CASES, EVAL, TRAIN, MIN_SUPPORT, readings
+from training.corpus.dictionaries import (
+    ANNOTATIONS, BASE, MIXED, PROFILES, entries, load_dictionary, frequent_words, held_out,
+    merge, sample_domains,
+)
+from training.corpus.flypy import encode, syllable
+from training.corpus.language_data import protected_text
+from training.corpus.prepare import document_split, finalize_training, sentence_key, tokenize
+from training.deployment.export import deployment_rows, select_rows
+from training.deployment.index import augment, calibrate_spoken, index_phrases
+from training.paths import PROCESSED, TEST_CASES
+from training.recall.adapt_terms import dictionary_examples, examples
+from training.recall.grams import mark, associations, conversation_phrases, linked, ROW
+from training.recall.rank import ending_scores
+from training.recall.words import reading_support
 
 
 def check_associations():
@@ -170,77 +162,25 @@ def check_phrase_index():
     assert original == {"wjuikdtznj": full}
 
 
-def check_reply_scores():
-    from dialogue import reply_scores, reply_support
+def check_english_neighbors():
+    from tempfile import TemporaryDirectory
+    from training.deployment.english_neighbors import enrich
 
-    # Repeating one document, prompt or numbered template cannot earn a boost.
-    prompts = [["进度如何？", "好的！", "还要多久", "好的，马上办。"],
-               ["换个问题，进度如何?", "好的。"]]
-    templates = [[f"第{i}项呢", f"好的，处理工单{i}。"] for i in range(100)]
-    assert reply_support((prompts + templates) * 3, {"好的"}, set()) == {"好的": 1.5}
-    assert reply_support([["好的", "他说，好的", "好的呀", "回答是好的"]], {"好的"}, set()) == {}
-    assert reply_support([["丢了吗", "好的"], ["丟了嗎", "好的"]], {"好的"}, set()) == {"好的": 1}
-    assert reply_support([["要改吗", "好的，稍等", "完成了吗", "好的"]], {"好的"}, set()) == {"好的": 1}
-
-    assert reply_support([["编号 AB12", "好的"], ["編號ab 34", "好的"]], {"好的"}, set()) == {"好的": 1}
-    assert reply_support([["甲", "好的"], ["乙", "好的，甲"]], {"好的"}, {"甲"}) == {}
-
-    cn = {"hcde": [("好的", 6.)], "uide": [("是的", 4.)]}
-    verified = ["好的", "是的", "是的"]
-    # Equal support from 24 different prompts or 48 different continuations.
-    contexts = [a + b for a in "东西南北" for b in "甲乙丙丁戊己庚辛壬癸子丑"]
-    documents = [[f"请看{key}", "好的"] for key in contexts[:24]]
-    documents += [["确定吗", f"是的，我看过{key}"] for key in contexts]
-    expected = {"hcde": [("好的", .693)], "uide": [("是的", .693)]}
-    assert reply_scores(documents, verified, cn, set()) == expected
-    assert reply_scores(reversed(documents * 3), verified, cn, set()) == expected
-    assert reply_scores(documents[1:-1], verified, cn, set()) == {}
-    assert reply_scores([[key, "OK"] for key in contexts], ["OK"], {"ookk": [("OK", 1.)]}, set()) == {}
-    assert reply_scores(documents, ["好的"], cn, {"好的"}) == {}
-    assert reply_scores(documents, verified, {**cn, "hcdi": [("好的", 4.)]}, {"是的"}) == {}
-
-
-def check_dialogue():
-    from io import StringIO
-    from collections import Counter
-    from dialogue import clause_endings, learn, object_forms
-
-    closers = clause_endings(["来了", "走了", "走了吗"], {"啦"})
-    assert closers == {"了", "吗", "啦"}
-
-    # Learn a shared suffix only with evidence from distinct objects,
-    # preserving its spelling and rejecting the same sound in other words.
-    examples = [
-        ("我们", "womf", Counter({("吧", "ba"): 80})),
-        ("你们", "nimf", Counter({("啦", "la"): 70})),
-        ("他们", "tamf", Counter({("吧", "ba"): 50})),
-    ]
-    def forms():
-        return object_forms({("们", "mf"): examples}, set("我你他"), {"们": .01})
-
-    assert forms()["我", "wo"] == [("们", "mf", {("吧", "ba"), ("啦", "la")})]
-    assert not forms().get(("我", "wa"))
-    examples.append(("人们", "rfmf", Counter({("呢", "ne"): 300})))
-    assert not forms()
-    del examples[2:]
-    assert not forms()
-
-    def estimate(extra="", blocked=frozenset()):
-        lines = StringIO("辛苦你了\txīn kǔ nǐ le\t50\n辛苦啦\txīn kǔ la\t90\n" + extra)
-        return learn(lines, blocked, closers, {"你": .01}, {"你": .0001})
-
-    base = estimate()
-    assert base["xbkuni"][0][0] == "辛苦你"
-    assert base["xbkunila"][0][0] == "辛苦你啦"
-    assert "xbkunima" not in base
-    assert "xbkunila" not in estimate("辛苦你拉\txīn kǔ nǐ lā\t120\n")
-    assert "xbkunila" not in estimate(blocked={"辛苦你啦"})
-    assert not estimate(blocked={"辛苦你了"})
-    assert base == estimate("辛苦你了\txīn kǔ nǐ le\t20\n辛苦你啦\txīn kǔ la\t90\n")
+    lex = {"en": {"docs": ["Docs", 40]}, "variants": {}, "pinned": [],
+           "technical": {"terms": {"notes": [2, 4, "Notes"]}}}
+    with TemporaryDirectory() as directory:
+        source = Path(directory) / "mixed.txt"
+        source.write_text(("HZT资料\n只有abc\n数据Notes\n最新Docs页面\n" * 8)
+                          + "本地Docs\n说明测试\n" * 16, encoding="utf8")
+        enrich(lex, [source], [])
+    assert lex["aliases"] == {"hzt": ["HZT", 8]}
+    assert lex["bridges"]["Docs"]["_页面"] > 0
+    assert "_说明" not in lex["bridges"]["Docs"]
+    assert set(lex["en"]) == {"docs"}
 
 
 def check_collocations():
-    from collocations import phrases, support
+    from training.recall.collocations import phrases, support
 
     lines = ["甲乙丙\ta b c\t90", "甲乙丙\ta b c\t50", "乙丙丁\tb c d\t60",
              "丁戊己\td e f\t0", "A乙丙\ta b c\t99"]
@@ -267,31 +207,8 @@ def check_collocations():
     assert estimate(False, blocked={"加": 4.})
 
 
-def check_topics():
-    from export import add_topics
-
-    words = ["甲" + chr(0x4e10+i) for i in range(56)]
-    cn = {f"jx{chr(97+i//26)}{chr(97+i%26)}": [(word, 7.)]
-          for i, word in enumerate(words)}
-    counts = {word + words[(i+step) % len(words)]: 100 + i*step
-              for i, word in enumerate(words) for step in (1, 3, 7)}
-    # Rare and out-of-index words, plus helper characters, stay out of the export.
-    cn["yibk"] = [("乙丙", 8.)]
-    counts["乙丙" + words[0]] = 2000
-    counts.update({"丁戊" + word: 500 for word in words})
-    counts.update({"甲" + word: 100 for word in words})
-    tensors, meta = {}, {}
-    add_topics(tensors, meta, cn, counts)
-    assert meta["topics"] == "".join(words)
-    weights = tensors["topic.weight"]
-    assert weights.shape == (len(words), 48) and weights.dtype == np.int8
-    assert np.allclose(np.linalg.norm(weights / 127., axis=1), 1, atol=.02)
-    add_topics(tensors, meta, cn, counts)
-    assert np.array_equal(weights, tensors["topic.weight"])
-
-
 def check_daily():
-    cases = json.loads(Path(__file__).with_name("daily.json").read_text(encoding="utf8"))
+    cases = json.loads((TEST_CASES / "daily.json").read_text(encoding="utf8"))
     assert {k: len(rows) for k, rows in cases.items()} == {
         "chat": 40, "office": 40, "online": 40, "punctuation": 30, "typo": 60,
         "mixChat": 20, "mixOffice": 20, "mixCode": 20, "mixMany": 20, "mixDigits": 20,
@@ -302,9 +219,11 @@ def check_daily():
         "pairFinance": 25, "pairWork": 25, "pairReading": 25, "pairGuard": 25}
     seen = set()
     codes = set()
+    blocked = protected_text()
     punctuation = {"，": ",", "。": ".", "\n": "\n"}
     for group, rows in cases.items():
         for keys, goal in rows:
+            assert sentence_key(goal) in blocked, (group, keys)
             assert goal.casefold() not in seen and keys.isascii() and keys
             seen.add(goal.casefold())
             assert keys not in codes, (group, keys)
@@ -332,17 +251,73 @@ def check_daily():
         assert sum(mark in goal for _, goal in cases["punctuation"]) == 10
 
 
+def check_colloquial():
+    cases = json.loads((TEST_CASES / "colloquial.json").read_text(encoding="utf8"))
+    daily = json.loads((TEST_CASES / "daily.json").read_text(encoding="utf8"))
+    daily_goals = {g.casefold() for rows in daily.values() for _, g in rows}
+    daily_keys = {k for rows in daily.values() for k, _ in rows}
+    seen = set()
+    codes = set()
+    for group, rows in cases.items():
+        assert rows, group
+        for keys, goal in rows:
+            assert keys.isascii() and keys.isalpha() and keys.islower()
+            assert keys == encode(goal), (group, goal, keys)
+            assert goal.casefold() not in seen and goal.casefold() not in daily_goals, (group, goal)
+            assert keys not in codes and keys not in daily_keys, (group, keys)
+            seen.add(goal.casefold())
+            codes.add(keys)
+
+
+def check_spoken_calibration():
+    cn = {
+        "ua": [["沙", 8.2], ["啥", 11.8]],
+        "za": [["杂", 8.7], ["咋", 13.3], ["咱", 15.7]],
+        "zj": [["咱", 9.0]],
+        "de": [["的", 3.5]],
+        "uiui": [["实施", 8.7], ["试试", 11.5]],
+        "dzhv": [["都会", 12.0]],
+        "duhv": [["都会", 12.0]],
+        "site": [["斯特", 14.0]],
+    }
+    words = [
+        ("试试", "uiui", 60000, [BASE]),
+        ("啥时候", "uauihz", 7000, [BASE, "essay.txt"]),
+        ("都会", "dzhv", 90000, [BASE]),
+        ("都会", "duhv", 10000, [BASE]),
+        ("斯特", "site", 20000, [BASE]),
+        ("好呀", "hcya", 20000, [BASE]),
+    ]
+    spoken = {
+        "total_han": 1_000_000,
+        "chars": {"的": 40000, "啥": 1500, "咋": 600, "咱": 8000},
+        "words": {"试试": 2500, "啥时候": 2000, "都会": 3000, "斯特": 5000, "好呀": 5000},
+    }
+    calibrate_spoken(cn, words, spoken, {"site"}, {"呀"})
+    # Primary readings receive spoken boosts; secondary reading 咱 under za stays unchanged.
+    assert dict(cn["ua"])["啥"] < 11.8
+    assert dict(cn["za"])["咋"] < 13.3
+    assert dict(cn["za"])["咱"] == 15.7
+    assert dict(cn["zj"])["咱"] < 9.0
+    # Attested spoken words are calibrated or added without overriding English or final particles.
+    assert dict(cn["uiui"])["试试"] < 11.5
+    assert "啥时候" in dict(cn["uauihz"])
+    # Polyphonic words split spoken mass proportionally instead of duplicating it onto rare readings.
+    assert dict(cn["dzhv"])["都会"] < dict(cn["duhv"])["都会"]
+    assert cn["site"] == [["斯特", 14.0]]
+    assert "hcya" not in cn
+
+
 check_endings()
 check_deployment_rows()
 check_direct_words()
-check_spelling_clues()
+check_spoken_calibration()
 check_associations()
 check_phrase_index()
 check_collocations()
-check_reply_scores()
-check_dialogue()
-check_topics()
+check_english_neighbors()
 check_daily()
+check_colloquial()
 
 for py,key in {"a":"aa","ang":"ah","an":"an","er":"er","eng":"eg","ai":"ai","e":"ee","xiao":"xn",
                "shi":"ui","shuang":"ul","liu":"lq","xiong":"xs","nv":"nv","lüe":"lt","zhui":"vv",
@@ -491,7 +466,7 @@ def check_contexts():
             assert len(k) == 4 and k == encode(x) == encode(y)
     held = {(ctx+w)[:-2][-4:] for rows in checks.values() for ctx, _, w in rows}
     blocked = held_out()
-    blocked.update(line.strip().replace(" ", "").casefold()
+    blocked.update(sentence_key(line)
                    for line in (PROCESSED / "dev.txt").read_text(encoding="utf8").splitlines())
     assert training
     for key, group in training.items():
@@ -503,3 +478,13 @@ def check_contexts():
     print("Homophone readings, paired examples and held-out context windows passed")
 
 check_contexts()
+
+
+def check_training_units():
+    import unittest
+    suite = unittest.defaultTestLoader.discover(str(Path(__file__).parent), pattern="test_*.py")
+    if not unittest.TextTestRunner().run(suite).wasSuccessful():
+        raise RuntimeError("Training unit tests failed")
+
+
+check_training_units()

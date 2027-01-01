@@ -1,17 +1,21 @@
+mod baseline;
+pub use baseline::baseline;
 mod context;
+mod continuation;
 mod frequent;
-pub use context::{context_coverage, continuation_coverage, daily_coverage};
+mod stages;
+pub use context::{colloquial_coverage, context_coverage, continuation_coverage, daily_coverage};
+pub use continuation::paired_coverage;
 pub use frequent::frequent_words;
 
 use crate::metrics::{
-    Comparison, Counts, Diagnostics, Mismatch, RUNTIME, Ranks, Reference, Scores, compare,
-    previous_run, validate,
+    Comparison, Counts, Diagnostics, Mismatch, RUNTIME, Ranks, Reference, Scores, compare, validate,
 };
 use anyhow::{Context, Result, ensure};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{fs, io::Write, path::Path, time::Instant};
+use std::{fs, path::Path, time::Instant};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use xhim_core::{Engine, Mode, QueryOptions};
 
@@ -20,6 +24,7 @@ type Samples = IndexMap<String, Vec<(Option<String>, String)>>;
 #[derive(Default)]
 struct Results {
     scores: IndexMap<String, Scores>,
+    stages: stages::Report,
     total: Counts,
     ranks: Ranks,
     diagnostics: IndexMap<String, Diagnostics>,
@@ -31,22 +36,22 @@ fn fingerprint() -> Result<String> {
     // Use the source compiled into this build. Normalize line endings across checkouts.
     for source in [
         include_str!("../../xhim-model/src/lib.rs"),
+        include_str!("../../xhim-model/src/transformer.rs"),
+        include_str!("../../xhim-model/src/transformer/cache.rs"),
+        include_str!("../../xhim-model/src/transformer/quantized.rs"),
+        include_str!("../../xhim-core/src/sentence.rs"),
         include_str!("../../xhim-model/src/phonetic.rs"),
         include_str!("../../xhim-model/src/grammar.rs"),
         include_str!("../../xhim-model/src/gru.rs"),
         include_str!("../../xhim-model/src/keys.rs"),
-        include_str!("../../xhim-model/src/topics.rs"),
         include_str!("../../xhim-model/src/review.rs"),
         include_str!("../../xhim-core/src/lib.rs"),
         include_str!("../../xhim-core/src/lexicon.rs"),
+        include_str!("../../xhim-core/src/lexicon/index.rs"),
         include_str!("../../xhim-core/src/language.rs"),
         include_str!("../../xhim-core/src/language/technical.rs"),
         include_str!("../../xhim-core/src/ranking.rs"),
         include_str!("../../xhim-core/src/ranking/collocations.rs"),
-        include_str!("../../xhim-core/src/ranking/compounds.rs"),
-        include_str!("../../xhim-core/src/ranking/continuation.rs"),
-        include_str!("../../xhim-core/src/ranking/dialogue.rs"),
-        include_str!("../../xhim-core/src/ranking/quality.rs"),
         include_str!("../../xhim-core/src/frequency.rs"),
         include_str!("../../xhim-core/src/compose.rs"),
         include_str!("../../xhim-core/src/compose/preedit.rs"),
@@ -56,7 +61,7 @@ fn fingerprint() -> Result<String> {
     }
     for file in [
         "model/lm.int8.safetensors",
-        "model/lexicon.json",
+        "model/lexicon.bin",
         "model/rank.json",
     ] {
         hash.update(file);
@@ -93,7 +98,16 @@ impl Results {
                     counts.unencoded += 1;
                     continue;
                 };
-                let candidates = engine.query(keys, "", options);
+                let trace = export_errors
+                    .then(|| engine.query_stages(keys, "", options))
+                    .flatten();
+                let (candidates, pool_hit) = if let Some(trace) = trace {
+                    out.stages.record(group, &trace, goal);
+                    let hit = trace.shortlist.iter().any(|t| t.eq_ignore_ascii_case(goal));
+                    (trace.output, Some(hit))
+                } else {
+                    (engine.query(keys, "", options), None)
+                };
                 validate(keys, &candidates).with_context(|| format!("{group}[{index}]"))?;
                 let hits: Vec<_> = candidates
                     .iter()
@@ -113,7 +127,7 @@ impl Results {
                 *diag.first.entry(mismatch).or_default() += 1;
                 let pruned = cause == "outside32"
                     && !keys.eq_ignore_ascii_case(goal)
-                    && !engine.in_shortlist(keys, goal, options);
+                    && !pool_hit.unwrap_or_else(|| engine.in_shortlist(keys, goal, options));
                 diag.pruned += usize::from(pruned);
                 if export_errors {
                     errors.push(json!({
@@ -148,17 +162,45 @@ impl Results {
     }
 }
 
-fn benchmark(engine: &Engine, data: &Samples) -> Result<Value> {
+fn benchmark(data: &Samples, query: impl Fn(&str) -> Vec<xhim_core::Candidate>) -> Result<Value> {
+    measure(data, |_, prefix| {
+        let timer = Instant::now();
+        let candidates = query(prefix);
+        let elapsed = timer.elapsed();
+        validate(prefix, &candidates)?;
+        Ok(elapsed)
+    })
+}
+
+fn interactive(engine: &Engine, data: &Samples) -> Result<Value> {
+    let mut session = xhim_core::Session::default();
+    let mut edit = xhim_core::Preedit::default();
+    measure(data, |i, prefix| {
+        if i == 0 {
+            session.clear_cache();
+            edit = xhim_core::Preedit::default();
+        }
+        let timer = Instant::now();
+        ensure!(edit.replace(i..i, &prefix[i..]), "Invalid benchmark edit");
+        let result = session.compose_edit(engine, &edit, "", true);
+        std::hint::black_box(engine.choices(&edit, &result));
+        let elapsed = timer.elapsed();
+        validate(prefix, &result.items)?;
+        Ok(elapsed)
+    })
+}
+
+fn measure(
+    data: &Samples,
+    mut query: impl FnMut(usize, &str) -> Result<std::time::Duration>,
+) -> Result<Value> {
     let mut times = Vec::new();
     for rows in data.values() {
         for (keys, _) in rows.iter().take(80) {
             let Some(keys) = keys else { continue };
             for (i, ch) in keys.char_indices() {
                 let prefix = &keys[..i + ch.len_utf8()];
-                let timer = Instant::now();
-                let candidates = engine.query(prefix, "", QueryOptions::default());
-                times.push(timer.elapsed().as_secs_f64() * 1000.);
-                validate(prefix, &candidates)?;
+                times.push(query(i, prefix)?.as_secs_f64() * 1000.);
             }
         }
     }
@@ -199,7 +241,7 @@ fn write_report(path: &Path, value: &impl serde::Serialize) -> Result<()> {
     Ok(())
 }
 
-/// Training-set coverage is separate from held-out accuracy and its fixed baseline.
+/// Training-set coverage is separate from held-out accuracy and the last published release.
 pub fn word_coverage(dataset: &str) -> Result<Value> {
     let title = match dataset {
         "word" => "短词",
@@ -251,14 +293,7 @@ pub fn evaluate(split: &str, sweep: bool, checks: Option<&Value>) -> Result<bool
     let version = fingerprint()?;
     let reports = Path::new("data/reports");
     fs::create_dir_all(reports)?;
-    let history = reports.join(format!("{split}-history.jsonl"));
-    let previous = if history.try_exists()? {
-        previous_run(&fs::read_to_string(&history)?, &keys_hash, &version)?
-    } else {
-        None
-    };
-    let base: Reference =
-        serde_json::from_slice(&fs::read(format!("docs/baseline/{split}.json"))?)?;
+    let base = baseline::Baseline::load(split)?;
     println!("{split} 版本 {}", &version[..12]);
     let mut summary = json!({"device":device(), "runtime":RUNTIME, "split":split,
         "created":OffsetDateTime::now_utc().format(&Rfc3339)?,
@@ -284,15 +319,26 @@ pub fn evaluate(split: &str, sweep: bool, checks: Option<&Value>) -> Result<bool
     summary["ranked"] = json!(result.scores);
     summary["overall"]["ranked"] = json!(overall);
     summary["diagnostics"] = json!(result.diagnostics);
+    if split == "dev" {
+        summary["stages"] = json!(result.stages);
+    }
     summary["ranks"] = json!(result.ranks);
-    summary["warmMs"] = benchmark(&engine, &data)?;
-    let record = serde_json::to_string(&summary)?;
-
+    summary["warmMs"] = benchmark(&data, |keys| {
+        engine.query(keys, "", QueryOptions::default())
+    })?;
+    summary["interactiveMs"] = interactive(&engine, &data)?;
+    println!(
+        "会话逐键耗时（含邻键纠错和候选菜单，ms） {}",
+        summary["interactiveMs"]
+    );
     println!("              样本     首选      前五      前十     忽略大小写   MRR@10");
     for (group, scores) in &result.scores {
         show_scores(group, scores);
     }
     show_scores("overall", &overall);
+    if split == "dev" {
+        result.stages.show();
+    }
 
     println!("首选错误      同音节   中英边界   大小写   非完整  │ 其中剪枝   无路径");
     for (group, diag) in &result.diagnostics {
@@ -308,37 +354,17 @@ pub fn evaluate(split: &str, sweep: bool, checks: Option<&Value>) -> Result<bool
         );
     }
 
-    let baseline = compare(&result.ranks, &keys_hash, &base)?;
-    summary["baseline"] = json!(baseline);
-    if let Some(diff) = &baseline {
-        show_changes("对比固定基线", diff);
-    } else {
-        eprintln!("固定基线缺少版本信息、评测引擎或样本指纹不匹配，无法比较");
-    }
-    if let Some(old) = &previous {
-        let diff = compare(&result.ranks, &keys_hash, old)?.context("历史样本不匹配")?;
-        show_changes(&format!("对比上一版本 {:.12}", old.version), &diff);
-        summary["previous"] = json!(diff);
-        summary["previous"]["version"] = json!(old.version);
-    }
+    let passed = base.report(&result.ranks, &mut summary)?;
     for (group, mut errors) in result.errors {
         for error in &mut errors {
             let i = error["index"].as_u64().context("缺少错例序号")? as usize;
-            if baseline.is_some() {
-                error["baselineRank"] = json!(base.ranks[&group][i]);
-            }
-            if let Some(old) = &previous {
-                error["previousRank"] = json!(old.ranks[&group][i]);
+            if let Some(rank) = base.rank(&keys_hash, &group, i) {
+                error["baselineRank"] = json!(rank);
             }
         }
         write_report(&reports.join(format!("errors-{group}.json")), &errors)?;
     }
     println!("预热逐键耗时（ms） {}", summary["warmMs"]);
     write_report(&reports.join(format!("{split}.json")), &summary)?;
-    let mut log = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(history)?;
-    writeln!(log, "{record}")?;
-    Ok(baseline.is_some_and(|d| d.regressions.is_empty()))
+    Ok(passed)
 }

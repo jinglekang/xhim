@@ -12,7 +12,62 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  verify:
+    name: Verify release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check tag, baseline and release status
+        id: check
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import json, os, subprocess
+          from pathlib import Path
+          from urllib.error import HTTPError
+          from urllib.request import Request, urlopen
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          package = subprocess.check_output(["cargo", "pkgid", "--locked", "-p", "xhim-engine"], text=True)
+          version = package.strip().split("#")[-1]
+          if tag != f"v{version}":
+              raise SystemExit(f"Tag {tag} does not match Cargo version v{version}")
+
+          rows = Path("docs/baseline.jsonl").read_text().splitlines()
+          previous, current = map(json.loads, rows[-2:])
+          model = json.loads(Path("model/manifest.json").read_text())["tag"]
+          if current["release"] != tag or "model-" + current["model"] != model:
+              raise SystemExit(f"Missing matching baseline for {tag} and {model}")
+          headings = Path("docs/BENCHMARKS.md").read_text().splitlines()
+          if not any({tag, previous["release"]} <= set(h.split()) for h in headings if h.startswith("## ")):
+              raise SystemExit("Update the comparison with the previous release in docs/BENCHMARKS.md")
+
+          url = f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}/releases/tags/{tag}"
+          request = Request(url, headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"]})
+          try:
+              with urlopen(request, timeout=30) as response:
+                  release = json.load(response)
+          except HTTPError as error:
+              if error.code != 404:
+                  raise
+              with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                  print("build=true", file=output)
+          else:
+              if release["draft"] or release["prerelease"] or release["tag_name"] != tag:
+                  raise SystemExit(f"Check the existing release for {tag}")
+              print(f"::notice::{tag} is already published. Keeping its original packages.")
+
   package:
+    needs: verify
+    if: needs.verify.outputs.build == 'true'
     name: Build (${{ matrix.platform }})
     strategy:
       fail-fast: false
@@ -40,16 +95,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Check tag against Cargo version
-        shell: bash
-        run: |
-          package=$(cargo pkgid --locked -p xhim-engine)
-          version=${package##*#}
-          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match Cargo version v$version"
-            exit 1
-          fi
 
       - name: Configure Windows targets
         if: matrix.platform == 'windows'
@@ -79,12 +124,12 @@ jobs:
         if: matrix.platform != 'arch'
         run: cargo run --locked --release -p xhim-tools -- package
 
-      - name: Test 32-bit TSF with the 64-bit engine
+      - name: Test TSF on Windows x64 and WOW64
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
           $env:XHIM_TEST_ENGINE_X64 = (Resolve-Path "$env:CARGO_TARGET_DIR/x86_64-pc-windows-msvc/release/xhim-engine.exe").Path
-          cargo test --locked --release -p xhim-tsf --bin xhim-setup
+          cargo test --locked --release -p xhim-tsf --lib --bin xhim-setup
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # Run COM profile activation and the direct WOW64 client in separate processes.
           cargo test --locked --release --target i686-pc-windows-msvc -p xhim-tsf --lib
@@ -153,7 +198,7 @@ jobs:
           mv "ubuntu/$ubuntu" "$ubuntu"
           mv "arch/$arch" "$arch"
           sha256sum "$windows" "$ubuntu" "$arch" > SHA256SUMS
-          docs="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs"
+          docs="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs"
           gh release create "$GITHUB_REF_NAME" --verify-tag \
             --title "XHIM $GITHUB_REF_NAME" \
             --notes "All packages include the offline model. Installation guides for [Windows x64]($docs/WINDOWS.md) and [Fcitx 5 on Ubuntu 24.04, Ubuntu 26.04 and Arch Linux]($docs/FCITX.md)." \

@@ -2,9 +2,12 @@
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+SOURCES = Path(__file__).with_name("sources.json")
+TEST_CASES = ROOT / "tests" / "cases"
 MODEL = ROOT / "model"
 RAW = ROOT / "data" / "raw"
 PROCESSED = ROOT / "data" / "processed"
+RETRIEVAL_LEXICON = PROCESSED / "retrieval_lexicon.json"
 CHECKPOINTS = ROOT / "data" / "checkpoints"
 REPORTS = ROOT / "data" / "reports"
 

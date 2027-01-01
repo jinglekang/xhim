@@ -5,7 +5,7 @@ use xhim_model::{Model, Scorer};
 // One hidden unit and five words keep the expected scores hand-checkable.
 fn weights(scale: f32) -> Vec<u8> {
     let meta = HashMap::from([
-        ("format".into(), "xhim-neural-5gram-v9".into()),
+        ("format".into(), "xhim-neural-5gram-v10".into()),
         ("homophones".into(), r#"["tsui同事","tsui同时"]"#.into()),
         ("readings".into(), r#"["ci词","ku库"]"#.into()),
         ("quantization".into(), "symmetric-int8-per-row".into()),

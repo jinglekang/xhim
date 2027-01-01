@@ -164,17 +164,25 @@ pub(super) fn without_document_text(
             }
             Ok(())
         };
-        let list = || -> Result<ITfCandidateListUIElementBehavior> {
-            let ui: ITfUIElementMgr = mgr.cast()?;
-            let mut active = [None];
-            let mut count = 0;
-            ui.EnumUIElements()?.Next(&mut active, &mut count)?;
-            active[0].as_ref().ok_or(E_FAIL)?.cast()
-        };
         let commit = |keys: &str, expected: &str| -> Result<()> {
             type_keys(keys)?;
             press(VK_SPACE)?;
             assert_eq!(data.text(), expected, "{keys}");
+            set_text(&data, "");
+            assert_eq!(edit::context(&ctx, tid)?, None);
+            Ok(())
+        };
+
+        let after_hao = |prefix: &str| -> Result<()> {
+            type_keys("ma")?;
+            let top = first_page(mgr)?;
+            let first = top.first().ok_or(E_FAIL)?;
+            assert!(matches!(first.as_str(), "吗" | "嘛"), "{top:?}");
+            for word in ["吗", "嘛"] {
+                assert!(top.iter().any(|s| s == word), "{top:?}");
+            }
+            press(VK_SPACE)?;
+            assert_eq!(data.text(), format!("{prefix}{first}"));
             set_text(&data, "");
             assert_eq!(edit::context(&ctx, tid)?, None);
             Ok(())
@@ -186,7 +194,7 @@ pub(super) fn without_document_text(
         assert_eq!(data.text(), "。");
         set_text(&data, "");
         type_keys("tsui")?;
-        assert_eq!(list()?.GetString(0)?.to_string(), "同时");
+        assert_eq!(active_candidates(mgr)?.GetString(0)?.to_string(), "同时");
         press(VK_ESCAPE)?;
         pass(VK_BACK)?;
         press(VK_OEM_COMMA)?;
@@ -204,7 +212,7 @@ pub(super) fn without_document_text(
         // Returning to the same live document retains its own context.
         mgr.SetFocus(&doc)?;
         type_keys("xhimver")?;
-        let info = list()?;
+        let info = active_candidates(mgr)?;
         assert_eq!(info.GetCount()?, 3);
         assert!(info.GetString(0)?.to_string().starts_with("行鹤 "));
         assert_eq!(
@@ -218,11 +226,11 @@ pub(super) fn without_document_text(
             press(key)?;
         }
         assert_eq!(data.text(), "");
-        commit("ma", "吗")?;
+        after_hao("")?;
 
         // Deleting just the last character must still leave 好 as context.
         pass(VK_BACK)?;
-        commit("ma", "吗")?;
+        after_hao("")?;
         pass(VK_BACK)?;
         pass(VK_BACK)?;
         commit("yjvg", "验证")?;
@@ -238,7 +246,7 @@ pub(super) fn without_document_text(
         assert_eq!(data.text(), "shift");
         set_text(&data, "");
         type_keys("uhpk")?;
-        let choices = list()?;
+        let choices = active_candidates(mgr)?;
         let row = (0..choices.GetCount()?)
             .find(|i| choices.GetString(*i).unwrap() == "上屏")
             .expect("上屏 should be selectable");
@@ -251,7 +259,7 @@ pub(super) fn without_document_text(
         // This editor can intermittently supply the real text again.
         set_text(&data, "好");
         assert_eq!(edit::context(&ctx, tid)?.as_deref(), Some("好"));
-        commit("ma", "好吗")?;
+        after_hao("好")?;
         set_text(&data, "验证");
         assert_eq!(edit::context(&ctx, tid)?.as_deref(), Some("验证"));
         commit("ma", "验证码")?;

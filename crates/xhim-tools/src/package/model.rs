@@ -1,13 +1,18 @@
 use crate::MODEL_FILES;
 use anyhow::{Context, Result, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, fs, io, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, Write},
+    path::Path,
+};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize, PartialEq)]
 struct Manifest {
     tag: String,
-    sha256: HashMap<String, String>,
+    sha256: BTreeMap<String, String>,
 }
 
 fn digest(path: &Path) -> Result<String> {
@@ -17,13 +22,28 @@ fn digest(path: &Path) -> Result<String> {
 }
 
 impl Manifest {
+    fn local(dir: &Path, fingerprint: &str) -> Result<Self> {
+        let mut sha256 = BTreeMap::new();
+        for name in MODEL_FILES {
+            sha256.insert(name.to_owned(), digest(&dir.join(name))?);
+        }
+        Ok(Self {
+            tag: format!("model-{fingerprint}"),
+            sha256,
+        })
+    }
+
     fn fetch(&self, dir: &Path, download: impl Fn(&str, &Path) -> Result<()>) -> Result<()> {
+        ensure!(
+            MODEL_FILES
+                .iter()
+                .all(|name| self.sha256.contains_key(*name)),
+            "{} 的文件清单与当前程序不匹配，请使用配套版本或按 docs/TRAINING.md 在本地导出模型",
+            self.tag
+        );
         let mut missing = Vec::new();
         for name in MODEL_FILES {
-            let hash = self
-                .sha256
-                .get(name)
-                .with_context(|| format!("清单缺少 {name}"))?;
+            let hash = &self.sha256[name];
             let target = dir.join(name);
             if target.try_exists()? {
                 ensure!(
@@ -57,6 +77,27 @@ impl Manifest {
     }
 }
 
+pub fn write_manifest() -> Result<()> {
+    let dir = Path::new("model");
+    let fingerprint = xhim_core::Engine::load(dir)?.fingerprint;
+    let manifest = Manifest::local(dir, &fingerprint)?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer_pretty(&mut file, &manifest)?;
+    writeln!(file)?;
+    file.persist(dir.join("manifest.json"))?;
+    println!("已生成 {} 的本地清单", manifest.tag);
+    Ok(())
+}
+
+pub fn verify_manifest(dir: &Path, fingerprint: &str) -> Result<()> {
+    let expected: Manifest = serde_json::from_slice(&fs::read(dir.join("manifest.json"))?)?;
+    ensure!(
+        expected == Manifest::local(dir, fingerprint)?,
+        "模型清单与部署文件不一致，请核对配套权重。重新导出模型后运行 cargo xhim model-manifest"
+    );
+    Ok(())
+}
+
 pub fn fetch_model() -> Result<()> {
     let manifest: Manifest = serde_json::from_slice(&fs::read("model/manifest.json")?)?;
     manifest.fetch(Path::new("model"), super::download)?;
@@ -77,6 +118,34 @@ mod tests {
                 .map(|name| (name.into(), format!("{:x}", Sha256::digest(name))))
                 .collect(),
         }
+    }
+
+    #[test]
+    fn manifest_tracks_fingerprint_names_and_contents() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        for name in MODEL_FILES {
+            fs::write(path.join(name), name)?;
+        }
+        fs::write(path.join("manifest.json"), serde_json::to_vec(&manifest())?)?;
+        verify_manifest(path, "test")?;
+        assert!(verify_manifest(path, "other").is_err());
+        fs::write(path.join("lexicon.bin"), b"new dictionary")?;
+        assert!(verify_manifest(path, "test").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn incomplete_manifest_is_rejected_before_touching_local_files() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut model = manifest();
+        model.sha256.remove(MODEL_FILES[1]);
+        let error = model
+            .fetch(dir.path(), |_, _| panic!("incomplete manifest"))
+            .unwrap_err();
+        assert!(error.to_string().contains(&model.tag));
+        assert_eq!(fs::read_dir(dir.path())?.count(), 0);
+        Ok(())
     }
 
     #[test]

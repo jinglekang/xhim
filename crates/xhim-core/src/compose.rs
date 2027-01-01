@@ -132,7 +132,7 @@ pub struct Composition {
 
 // Limit scoring to the current sentence. Keep the original editor history
 // intact so deleting a sentence mark restores the preceding context.
-fn context_tail(prefix: &str, context: &str) -> String {
+pub(super) fn context_tail(prefix: &str, context: &str) -> String {
     let mut chars = prefix
         .chars()
         .rev()
@@ -189,7 +189,7 @@ impl Engine {
                     .lex
                     .cn
                     .get(head)
-                    .is_some_and(|rows| rows.iter().any(|(w, _)| w.starts_with(ch)))
+                    .is_some_and(|rows| self.lex.words(rows).any(|(w, _)| w.starts_with(ch)))
                 {
                     return false;
                 }
@@ -258,7 +258,12 @@ impl Engine {
     /// clients use Session::compose to keep the editable segment and cached prefix.
     pub fn query(&self, raw: &str, context: &str, options: QueryOptions) -> Vec<Candidate> {
         if is_code(raw) {
-            return self.decode(raw, &context_tail("", context), options, None, None);
+            return self.decode(
+                raw,
+                &context_tail("", context),
+                options,
+                super::LiveInput::default(),
+            );
         }
         let c = Session::default().compose_with(self, raw, context, options, None);
         let mut rows = c
@@ -358,8 +363,10 @@ struct Decoded {
 
 #[derive(Default)]
 pub struct Session {
+    sentence: Option<super::SentenceSession>,
     cache: HashMap<(String, String, bool), Decoded>,
     version: String,
+    sentence_enabled: bool,
     preferences: crate::frequency::Preferences,
     dictionary: Dictionary,
 }
@@ -398,6 +405,7 @@ impl Session {
         }
     }
     pub fn clear_cache(&mut self) {
+        self.sentence = None;
         self.cache.clear();
     }
     pub fn compose(
@@ -428,7 +436,7 @@ impl Session {
 
     fn interactive(correct: bool) -> QueryOptions {
         QueryOptions {
-            limit: 19,
+            limit: super::SENTENCE_BEAM,
             all_singles: true,
             correct,
             ..Default::default()
@@ -449,9 +457,13 @@ impl Session {
             self.preferences.version = scores.version();
             self.cache.clear();
         }
-        if self.version != engine.fingerprint {
+        // Mining and production can load the exact same files but only
+        // production runs the sentence model. Never share results between them.
+        if self.version != engine.fingerprint || self.sentence_enabled != engine.sentence.is_some()
+        {
             self.version.clone_from(&engine.fingerprint);
-            self.cache.clear();
+            self.sentence_enabled = engine.sentence.is_some();
+            self.clear_cache();
         }
         let prev = std::mem::take(&mut self.cache);
         let (chunks, active) = preedit::chunks(raw, edit);
@@ -508,8 +520,11 @@ impl Session {
                         s,
                         &key.1,
                         options,
-                        Some(&self.preferences),
-                        (!pins.is_empty()).then_some(pins.as_ref()),
+                        super::LiveInput {
+                            preferences: Some(&self.preferences),
+                            pins: (!pins.is_empty()).then_some(pins.as_ref()),
+                            sentence: Some(&mut self.sentence),
+                        },
                     );
                     let promoted_pin = if let Some(pin) = pins.get(&lower) {
                         let promoted = items.first().is_some_and(|row| &row.text != pin);

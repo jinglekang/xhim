@@ -1,5 +1,5 @@
 use super::*;
-use serde_json::{Value, json};
+use serde_json::json;
 
 #[test]
 fn cutoffs_and_unencoded_examples() {
@@ -122,37 +122,24 @@ fn ties_show_churn_and_overall_gains_do_not_mask_group_regressions() {
 }
 
 #[test]
-fn history_skips_same_build_and_other_samples() {
-    let log = [("old", "x"), ("new", "x"), ("other", "y"), ("new", "x")]
-        .map(|(v, k)| json!({"runtime":"rust","version":v,"keysSha256":k,"ranks":{}}).to_string())
-        .join("\n");
-    assert_eq!(
-        previous_run(&log, "x", "new").unwrap().unwrap().version,
-        "old"
-    );
-    assert!(previous_run(&log, "z", "third").unwrap().is_none());
-}
-
-#[test]
 fn comparison_requires_a_versioned_rust_run() {
-    let mut log =
-        json!({"runtime":"rust","version":"first","keysSha256":"x","ranks":{}}).to_string();
     for entry in [
         json!({"version":"other","keysSha256":"x","ranks":{}}),
         json!({"runtime":"other","version":"other","keysSha256":"x","ranks":{}}),
         json!({"runtime":"rust","keysSha256":"x","ranks":{}}),
     ] {
-        let row = entry.to_string();
-        let reference: Reference = serde_json::from_str(&row).unwrap();
+        let reference: Reference = serde_json::from_value(entry).unwrap();
         assert!(compare(&Ranks::new(), "x", &reference).unwrap().is_none());
-        assert!(previous_run(&row, "x", "now").unwrap().is_none());
-        log.push('\n');
-        log.push_str(&row);
     }
-    assert_eq!(
-        previous_run(&log, "x", "now").unwrap().unwrap().version,
-        "first"
-    );
+}
+
+#[test]
+fn top_five_loss_includes_a_missing_word_but_not_an_existing_miss() {
+    let mut result = Comparison::default();
+    result
+        .add("words", &[6, 0, 5, 0, 0], &[5, 1, 1, 0, 6])
+        .unwrap();
+    assert_eq!(result.changes["words"]["top5"].lost, 2);
 }
 
 #[test]
@@ -190,56 +177,5 @@ fn malformed_candidates_are_rejected() {
         }],
     ] {
         assert!(validate("nihc", &rows).is_err());
-    }
-}
-
-#[test]
-fn baseline_ranks_reconstruct_published_metrics() {
-    let mut identity = None;
-    for split in ["dev", "test"] {
-        let src = std::fs::read(format!("../../docs/baseline/{split}.json")).unwrap();
-        let base: Reference = serde_json::from_slice(&src).unwrap();
-        let report: Value = serde_json::from_slice(&src).unwrap();
-        assert_eq!(report["split"], split);
-        assert_eq!(base.runtime, RUNTIME);
-        for hash in [&base.keys_sha256, &base.version] {
-            assert_eq!(hash.len(), 64);
-            assert!(hash.bytes().all(|b| b.is_ascii_hexdigit()));
-        }
-        let model = report["model"].as_str().unwrap();
-        assert!(!model.is_empty());
-        let id = (base.version, model.to_owned());
-        if let Some(previous) = identity {
-            assert_eq!(previous, id, "dev 和 test 需使用同一版解码器和模型");
-        }
-        identity = Some(id);
-        assert_eq!(
-            base.ranks.len(),
-            report["ranked"].as_object().unwrap().len()
-        );
-        let all = base.ranks.values().flatten().copied().collect();
-        for (name, ranks) in base.ranks.into_iter().chain([("overall".into(), all)]) {
-            assert!(ranks.iter().all(|&r| r <= 10));
-            let s = Counts {
-                ranks,
-                ..Default::default()
-            }
-            .scores()
-            .unwrap();
-            let expected = if name == "overall" {
-                &report["overall"]["ranked"]
-            } else {
-                &report["ranked"][&name]
-            };
-            assert_eq!(Some(s.n as u64), expected["n"].as_u64());
-            for (key, value) in [
-                ("top1", s.top1),
-                ("top5", s.top5),
-                ("top10", s.top10),
-                ("mrr10", s.mrr10),
-            ] {
-                assert_eq!(Some(value), expected[key].as_f64(), "{split} {name} {key}");
-            }
-        }
     }
 }

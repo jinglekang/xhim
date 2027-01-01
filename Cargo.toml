@@ -14,7 +14,7 @@ default-members = ["crates/xhim-model", "crates/xhim-core"]
 resolver = "3"
 
 [workspace.package]
-version = "0.2.3"
+version = "0.3.0"
 
 [workspace.dependencies]
 cpui = "=0.4.3"

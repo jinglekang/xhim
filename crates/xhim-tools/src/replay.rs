@@ -125,7 +125,8 @@ fn play(engine: &Engine, case: &Scenario, counts: &mut Counts) -> Result<()> {
 
 pub fn run() -> Result<Value> {
     let engine = Engine::load("model")?;
-    let cases: Vec<Scenario> = serde_json::from_str(include_str!("../../../tests/editing.json"))?;
+    let cases: Vec<Scenario> =
+        serde_json::from_str(include_str!("../../../tests/cases/editing.json"))?;
     ensure!(!cases.is_empty(), "缺少编辑场景");
     let mut counts = Counts::default();
     let mut correct = 0;
