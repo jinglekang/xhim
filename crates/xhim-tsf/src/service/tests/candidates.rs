@@ -193,6 +193,7 @@ pub(super) fn exercise(
         let prefix = data.text();
         press(VK_U)?;
         press(VK_I)?;
+        std::fs::create_dir_all(preferences).unwrap();
         std::fs::write(
             preferences.join("settings.json"),
             r#"{"page_size":10,"correct":true}"#,

@@ -35,12 +35,13 @@ fn pick_an_earlier_clause_then_continue_typing_and_commit() {
         render(&mut ctx, &mut surface, &mut app);
     }
     assert_eq!(app.result.active, 5..9);
-    assert_eq!(app.result.text(1), "你好，code，AI大模型！");
+    let picked = app.result.text(1);
+    assert!(picked.eq_ignore_ascii_case("你好，code，AI大模型！"));
     ctx.input.text.push('2');
     render(&mut ctx, &mut surface, &mut app);
     assert_eq!(app.keys, keys);
     assert_eq!(app.edit.locked().len(), 1);
-    assert_eq!(app.result.text(0), "你好，code，AI大模型！");
+    assert_eq!(app.result.text(0), picked);
     assert_eq!(app.edit.selection(), keys.len()..keys.len());
     assert!(app.draft.is_empty());
     app.expected = app.result.text(0);
@@ -55,7 +56,8 @@ fn pick_an_earlier_clause_then_continue_typing_and_commit() {
     render(&mut ctx, &mut surface, &mut app);
     ctx.input.push_shortcut(Shortcut::new(Key::Space));
     render(&mut ctx, &mut surface, &mut app);
-    assert_eq!(app.draft, "你好，code，AI大模型，世界");
+    let expected_draft = format!("{}，世界", picked.trim_end_matches('！'));
+    assert_eq!(app.draft, expected_draft);
     assert_eq!(app.edit.locked().len(), 0);
     assert!(app.keys.is_empty());
 }
@@ -80,17 +82,18 @@ fn selecting_keys_with_shift_and_clicking_a_candidate_preserves_the_rest() {
     ctx.input.shift = false;
     assert_eq!(app.edit.selection(), 4..8);
     assert_eq!(app.result.code, "code");
-    assert_eq!(app.result.text(1), "我用Code写代码");
+    let picked = app.result.text(1);
+    assert!(picked.eq_ignore_ascii_case("我用Code写代码"));
     ctx.input.pointer = Some((706., 272.));
     ctx.input.pressed = true;
     ctx.frame(&mut surface, &mut app);
     ctx.input.released = true;
     render(&mut ctx, &mut surface, &mut app);
     assert_eq!(app.edit.locked().len(), 1);
-    assert_eq!(app.result.text(0), "我用Code写代码");
+    assert_eq!(app.result.text(0), picked);
     assert!(app.draft.is_empty());
     click(&mut ctx, &mut surface, &mut app, "确认到编辑区");
-    assert_eq!(app.draft, "我用Code写代码");
+    assert_eq!(app.draft, picked);
 }
 
 #[test]

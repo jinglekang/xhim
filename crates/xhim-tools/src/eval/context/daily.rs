@@ -33,7 +33,7 @@ fn neighbor(keys: &str, sample: usize) -> Result<String> {
 }
 
 pub fn daily_coverage() -> Result<Value> {
-    let buf = fs::read("tests/daily.json")?;
+    let buf = fs::read("tests/cases/daily.json")?;
     let groups: IndexMap<String, Vec<[String; 2]>> = serde_json::from_slice(&buf)?;
     let mut cases = Cases::new();
     for (group, samples) in groups {

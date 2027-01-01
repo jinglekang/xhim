@@ -71,7 +71,7 @@
         <Shortcut Id="XhimSettings" Directory="ProgramMenuFolder" Name="行鹤设置"
                   Target="[XhimFolder]xhim-settings.exe" WorkingDirectory="XhimFolder" />
       </Component>
-      <?foreach Name in lm.int8.safetensors;lexicon.json;rank.json;jieba-LICENSE.txt;pypinyin-LICENSE.txt;wanxiang-LICENSE.txt ?>
+      <?foreach Name in lm.int8.safetensors;lexicon.bin;rank.json;jieba-LICENSE.txt;lccc-LICENSE.txt;pypinyin-LICENSE.txt;wanxiang-LICENSE.txt ?>
       <Component Directory="ModelFolder" Guid="*">
         <File Source="$(var.Model)\$(var.Name)" KeyPath="yes" />
       </Component>

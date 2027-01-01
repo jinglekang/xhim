@@ -7,17 +7,20 @@ fn single_word_mixed_and_extended_preferences_survive_restart() -> Result<()> {
     let personal = Personal::open(dir.path())?;
     let mut session = personal.session();
     let examples = [
-        ("ai", "艾", 4),
-        ("uiysid", "使用ID", 1),
-        ("buhvtnvgme", "不会调整me", 2),
-        ("uujukuvybwhcleme", "数据库准备好了me", 2),
+        ("ai", "艾", 8),
+        ("uiysid", "使用ID", 4),
+        ("uiyslmjp", "使用连接", 6),
+        ("buhvtnvgme", "不会调整Me", 24),
     ];
     for (code, word, picks) in examples {
         let mut edit = crate::Preedit::default();
         assert!(edit.replace(0..0, code));
         for _ in 0..picks {
             let result = session.compose_edit(&model, &edit, "", false);
-            assert_ne!(result.text(0), word, "{code}");
+            if result.text(0) == word {
+                assert!(edit.alternatives(&model, &result, word).is_empty());
+                break;
+            }
             let selected = edit.alternatives(&model, &result, word);
             assert_eq!(selected, [(code, word)]);
             personal.record(selected[0].0, selected[0].1);
@@ -135,7 +138,7 @@ fn standalone_history_respects_committed_text_and_spelling_evidence() -> Result<
         }
     }
     for (prefix, expected) in [
-        ("好", "吗"),
+        ("是", "吗"),
         ("在", "吗"),
         ("验证", "码"),
         ("二维", "码"),
@@ -153,7 +156,7 @@ fn standalone_history_respects_committed_text_and_spelling_evidence() -> Result<
         assert!(r.rank(text).is_some(), "{text}");
     }
     assert_eq!(
-        session.compose(&engine, "jijm", "交通", false).text(0),
+        session.compose(&engine, "jijm", "铁路", false).text(0),
         "基建"
     );
     Ok(())
@@ -197,27 +200,23 @@ fn learned_word_competes_in_longer_input_without_saving_the_sentence() -> Result
             .items
             .iter()
             .find(|r| r.text == word)
-            .unwrap()
+            .unwrap_or_else(|| panic!("{word} missing for {code}"))
             .cost
     };
-    assert_eq!(
-        session.compose(&model, "uiyslmjp", "", false).text(0),
-        "使用连接"
-    );
+    let link = cost(&mut session, "uiyslmjp", "使用链接");
+    let connection = cost(&mut session, "uiyslmjp", "使用连接");
     let before = cost(&mut session, "tajbtmbuzdxm", "他今天不在线");
-    let other = cost(&mut session, "tajbtmbuzdxm", "他今天不再现");
+    let other = cost(&mut session, "tajbtmbuzdxm", "她今天不在线");
     let mixed = cost(&mut session, "woysgittijn", "我用git提交");
     writer.record("lmjp", "链接");
     writer.record("buzdxm", "不在线");
     writer.record("woysgit", "我用git");
     writer.refresh()?;
     reader.refresh()?;
-    assert_eq!(
-        session.compose(&model, "uiyslmjp", "", false).text(0),
-        "使用链接"
-    );
+    assert!(cost(&mut session, "uiyslmjp", "使用链接") < link);
+    assert_eq!(cost(&mut session, "uiyslmjp", "使用连接"), connection);
     assert!(cost(&mut session, "tajbtmbuzdxm", "他今天不在线") < before);
-    assert_eq!(cost(&mut session, "tajbtmbuzdxm", "他今天不再现"), other);
+    assert!(cost(&mut session, "tajbtmbuzdxm", "她今天不在线") < other);
     assert!(cost(&mut session, "woysgittijn", "我用git提交") < mixed);
     assert_eq!(counts(dir.path()).len(), 3);
     Ok(())

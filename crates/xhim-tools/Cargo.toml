@@ -5,7 +5,8 @@ edition = "2024"
 publish = false
 
 [dependencies]
-xhim-core = { path = "../xhim-core" }
+xhim-model = { path = "../xhim-model" }
+xhim-core = { path = "../xhim-core", features = ["lexicon-build"] }
 anyhow = "1"
 indexmap = { version = "2", features = ["serde"] }
 pico-args = "0.5"

@@ -14,7 +14,7 @@ use std::{
     process::Command,
 };
 
-pub use model::fetch_model;
+pub use model::{fetch_model, verify_manifest, write_manifest};
 
 #[cfg(windows)]
 const TARGET: &str = "x86_64-pc-windows-msvc";
@@ -122,7 +122,7 @@ fn deployment_size_includes_all_files_even_above_target() {
         .unwrap()
         .set_len(49_999_989)
         .unwrap();
-    fs::write(model.join("lexicon.json"), [1; 8]).unwrap();
+    fs::write(model.join("lexicon.bin"), [1; 8]).unwrap();
     assert!(super::check_model_size(root.path()).is_err());
     let rank = model.join("rank.json");
     fs::write(&rank, []).unwrap();
@@ -144,6 +144,7 @@ fn deployment_rejects_compressed_data_under_raw_file_names() {
     for name in super::MODEL_FILES {
         fs::copy(source.join(name), model.join(name)).unwrap();
     }
+    fs::copy(source.join("manifest.json"), model.join("manifest.json")).unwrap();
     super::check_model(root.path()).unwrap();
     // A zlib stream encoding a valid ranker with empty lookup tables.
     let compressed = b"\x78\x9c\xab\x56\x2a\x4f\xcd\x4c\xcf\x28\x29\x56\xb2\x8a\x36\xd0\

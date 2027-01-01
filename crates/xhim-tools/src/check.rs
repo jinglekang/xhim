@@ -85,6 +85,7 @@ pub fn run(dev_only: bool, strict: bool) -> Result<()> {
     checks["editing"] = crate::replay::run()?;
     checks["context"] = crate::eval::context_coverage()?;
     checks["continuation"] = crate::eval::continuation_coverage()?;
+    checks["paired"] = crate::eval::paired_coverage()?;
     checks["daily"] = crate::eval::daily_coverage()?;
     checks["frequentWords"] = crate::eval::frequent_words()?;
     checks["wordCoverage"] = crate::eval::word_coverage("word")?;
@@ -94,7 +95,10 @@ pub fn run(dev_only: bool, strict: bool) -> Result<()> {
         passed_baseline &= evaluate("test", false, Some(&checks))?;
     }
     ensure!(success, "自动化测试未全部通过");
-    ensure!(!strict || passed_baseline, "未通过固定基线检查");
+    ensure!(
+        !strict || passed_baseline,
+        "未通过上一个正式发布版的基线检查"
+    );
     Ok(())
 }
 

@@ -79,12 +79,12 @@ jobs:
         if: matrix.platform != 'arch'
         run: cargo run --locked --release -p xhim-tools -- package
 
-      - name: Test 32-bit TSF with the 64-bit engine
+      - name: Test TSF on Windows x64 and WOW64
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
           $env:XHIM_TEST_ENGINE_X64 = (Resolve-Path "$env:CARGO_TARGET_DIR/x86_64-pc-windows-msvc/release/xhim-engine.exe").Path
-          cargo test --locked --release -p xhim-tsf --bin xhim-setup
+          cargo test --locked --release -p xhim-tsf --lib --bin xhim-setup
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # Run COM profile activation and the direct WOW64 client in separate processes.
           cargo test --locked --release --target i686-pc-windows-msvc -p xhim-tsf --lib

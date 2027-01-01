@@ -88,5 +88,17 @@
   "smol-rewrite-zh.parquet": {
     "url": "https://huggingface.co/datasets/SmallDoge/SmallTalks/resolve/86714624fdc6d17685003031124eec1ab04f382f/smol-rewrite-zh/train-00000-of-00001.parquet",
     "sha256": "b7e259c564e431edf649db11429e7ba5118c732e1d29e825c85874445413ca67"
+  },
+  "industry-news.parquet": {
+    "url": "https://huggingface.co/datasets/BAAI/IndustryCorpus2_news_media/resolve/e473f485e09e287cfafbe705440b2c3ac794355e/chinese/high/rank_00082.parquet",
+    "sha256": "a3cf5e7f890613ac38097bc6dfb0c3330036d6ca2f09513512121613c0075ef5"
+  },
+  "industry-code.parquet": {
+    "url": "https://huggingface.co/datasets/BAAI/IndustryCorpus2_computer_programming_code/resolve/2fa2b238d5d3abffa76c49fc2676eda0358df723/chinese/high/rank_00025.parquet",
+    "sha256": "8e4a78216fce0c2e06191638226b4f1ae94bc3efc96e2beea6f5924633536402"
+  },
+  "lccc-base.jsonl.gz": {
+    "url": "https://huggingface.co/datasets/silver/lccc/resolve/5bd582fa28cd7143f2f9c852e08e23089d677c44/lccc_base_train.jsonl.gz",
+    "sha256": "2162e0ed923fba62329cabf7e1493fbe59248afc94a62508e4abdea61e624627"
   }
 }

@@ -36,5 +36,8 @@ windows = { version = "0.62", features = [
 
 [target.'cfg(windows)'.dev-dependencies]
 tempfile = "3"
+windows = { version = "0.62", features = ["Win32_System_StationsAndDesktops", "Win32_UI_Controls"] }
+
+[target.'cfg(all(windows, not(target_arch = "x86")))'.dev-dependencies]
 xhim-engine = { path = "../xhim-engine" }
 xhim-core = { path = "../xhim-core" }

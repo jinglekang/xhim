@@ -2,21 +2,123 @@
 use super::*;
 use std::{
     fs,
-    path::Path,
-    process::{Child, Command},
+    os::windows::ffi::OsStrExt,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
-use windows::{
-    Win32::{Storage::FileSystem::GetBinaryTypeW, UI::Input::KeyboardAndMouse::*},
-    core::HSTRING,
+use windows::Win32::{
+    Storage::FileSystem::GetBinaryTypeW, System::Threading::*, UI::Input::KeyboardAndMouse::*,
 };
 use xhim_ipc::SettingAction;
 
-struct EngineProcess(Child);
-impl Drop for EngineProcess {
+pub(super) struct Engine<'a> {
+    root: tempfile::TempDir,
+    desktop: &'a HSTRING,
+    exe: HSTRING,
+    pub(super) endpoint: Endpoint,
+}
+
+impl<'a> Engine<'a> {
+    pub(super) fn new(desktop: &'a HSTRING) -> Result<Self> {
+        let root = tempfile::tempdir().unwrap();
+        let exe = root.path().join("xhim-engine.exe");
+        let source = std::env::var_os("XHIM_TEST_ENGINE_X64")
+            .expect("set XHIM_TEST_ENGINE_X64 to the built 64-bit xhim-engine.exe");
+        fs::copy(source, &exe).unwrap();
+        let endpoint = Endpoint::installed(exe.clone()).unwrap();
+        let exe = HSTRING::from(exe.as_path());
+        let mut kind = 0;
+        unsafe { GetBinaryTypeW(&exe, &mut kind)? };
+        assert_eq!(kind, 6); // SCS_64BIT_BINARY
+        let model = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../model");
+        let dest = root.path().join("model");
+        fs::create_dir(&dest).unwrap();
+        for name in ["lm.int8.safetensors", "lexicon.bin", "rank.json"] {
+            fs::copy(model.join(name), dest.join(name)).unwrap();
+        }
+        Ok(Self {
+            root,
+            desktop,
+            exe,
+            endpoint,
+        })
+    }
+
+    pub(super) fn preferences(&self) -> PathBuf {
+        self.root.path().join("xhim")
+    }
+
+    pub(super) fn start(&self) -> Result<EngineProcess<'_>> {
+        // Explicitly put the popup on the client's private desktop, including
+        // after a restart. The child gets a fresh settings and dictionary root.
+        let mut name = self.desktop.to_vec();
+        name.push(0);
+        let info = STARTUPINFOW {
+            cb: size_of::<STARTUPINFOW>() as u32,
+            lpDesktop: PWSTR(name.as_mut_ptr()),
+            ..Default::default()
+        };
+        let mut env = "LOCALAPPDATA=".encode_utf16().collect::<Vec<_>>();
+        env.extend(self.root.path().as_os_str().encode_wide());
+        env.extend("\0SystemRoot=".encode_utf16());
+        env.extend(std::env::var_os("SystemRoot").unwrap().encode_wide());
+        env.extend([0, 0]);
+        let mut process = PROCESS_INFORMATION::default();
+        unsafe {
+            CreateProcessW(
+                &self.exe,
+                None,
+                None,
+                None,
+                false,
+                CREATE_UNICODE_ENVIRONMENT,
+                Some(env.as_ptr().cast()),
+                &HSTRING::from(self.root.path()),
+                &info,
+                &mut process,
+            )?;
+            let child = EngineProcess {
+                handle: process.hProcess,
+                endpoint: &self.endpoint,
+            };
+            CloseHandle(process.hThread)?;
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while self.endpoint.connect().is_err() {
+                assert_eq!(
+                    WaitForSingleObject(child.handle, 10),
+                    WAIT_TIMEOUT,
+                    "64-bit engine exited"
+                );
+                assert!(Instant::now() < deadline, "64-bit engine unavailable");
+            }
+            Ok(child)
+        }
+    }
+}
+
+pub(super) struct EngineProcess<'a> {
+    handle: HANDLE,
+    endpoint: &'a Endpoint,
+}
+
+impl Drop for EngineProcess<'_> {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let stopped = self.endpoint.stop_installed();
+        unsafe {
+            let mut code = 1;
+            if WaitForSingleObject(self.handle, 3000) == WAIT_OBJECT_0 {
+                let _ = GetExitCodeProcess(self.handle, &mut code);
+            } else {
+                // Only our own child may be left behind by a failed test.
+                let _ = TerminateProcess(self.handle, 1);
+                let _ = WaitForSingleObject(self.handle, 3000);
+            }
+            let _ = CloseHandle(self.handle);
+            if !std::thread::panicking() {
+                stopped.unwrap();
+                assert_eq!(code, 0);
+            }
+        }
     }
 }
 
@@ -26,42 +128,22 @@ fn wow64_input() -> Result<()> {
     on_desktop("wow64", exercise)
 }
 
-fn exercise() -> Result<()> {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let exe = root.join("xhim-engine.exe");
-    fs::copy(std::env::var_os("XHIM_TEST_ENGINE_X64").unwrap(), &exe).unwrap();
-    let mut kind = 0;
-    unsafe { GetBinaryTypeW(&HSTRING::from(exe.as_path()), &mut kind)? };
-    assert_eq!(kind, 6); // SCS_64BIT_BINARY
-    let model = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../model");
-    fs::create_dir(root.join("model")).unwrap();
-    for name in ["lm.int8.safetensors", "lexicon.json", "rank.json"] {
-        fs::copy(model.join(name), root.join("model").join(name)).unwrap();
-    }
-    let endpoint = Endpoint::installed(exe.clone()).unwrap();
-    let mut child = EngineProcess(Command::new(exe).env("LOCALAPPDATA", root).spawn().unwrap());
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        if let Ok(mut pipe) = endpoint.connect() {
-            assert_eq!(
-                pipe.settings(SettingAction::PageSize(10))
-                    .unwrap()
-                    .page_size(),
-                10
-            );
-            break;
-        }
-        assert!(child.0.try_wait().unwrap().is_none());
-        assert!(Instant::now() < deadline, "64-bit engine unavailable");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-
+fn exercise(desktop: &HSTRING) -> Result<()> {
+    let engine = Engine::new(desktop)?;
+    let _child = engine.start()?;
+    assert_eq!(
+        engine
+            .endpoint
+            .connect()
+            .unwrap()
+            .settings(SettingAction::PageSize(10))
+            .unwrap()
+            .page_size(),
+        10
+    );
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
-    let result = type_chinese(&endpoint);
+    let result = type_chinese(&engine.endpoint);
     unsafe { CoUninitialize() };
-    endpoint.stop_installed().unwrap();
-    assert!(child.0.wait().unwrap().success());
     result
 }
 

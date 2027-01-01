@@ -66,7 +66,7 @@ pub struct Counts {
 
 impl Counts {
     // Preserve the full rank for diagnosis. Only the first ten count towards
-    // the published hit rates and per-example history.
+    // the published hit rates and per-example ranks.
     pub fn record(&mut self, hits: &[&str], goal: &str) -> (usize, usize) {
         let rank = hits
             .iter()
@@ -201,19 +201,9 @@ pub struct Reference {
 }
 
 impl Reference {
-    fn matches(&self, keys_hash: &str) -> bool {
+    pub(super) fn matches(&self, keys_hash: &str) -> bool {
         self.runtime == RUNTIME && self.keys_sha256 == keys_hash && !self.version.is_empty()
     }
-}
-
-pub fn previous_run(history: &str, keys_hash: &str, version: &str) -> Result<Option<Reference>> {
-    for line in history.lines().rev().filter(|s| !s.trim().is_empty()) {
-        let row: Reference = serde_json::from_str(line).context("无法读取评测历史")?;
-        if row.matches(keys_hash) && row.version != version {
-            return Ok(Some(row));
-        }
-    }
-    Ok(None)
 }
 
 #[derive(Debug, Serialize, PartialEq)]

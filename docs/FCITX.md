@@ -2,13 +2,9 @@
 
 行鹤作为 Fcitx 5 原生输入法插件运行。一个 Fcitx 进程加载一份模型，输入框分别维护组合状态。候选窗跟随 Fcitx 的主题和布局。插件在本机完成解码、选词和学习。
 
-GTK/Qt/Electron、X11/XWayland/原生 Wayland 的区别、光标单位及回归命令见[桌面兼容性审查与验证](FCITX-COMPATIBILITY.md)。
-
 ## 安装
 
 从[发布页](https://github.com/jinglekang/xhim/releases/latest)下载对应系统的 x86_64 安装包。包内已含插件、注册文件、图标、离线模型和数据许可。以下命令在下载目录执行，通配符只应匹配一个版本。
-
-如果曾手动解压旧包到系统目录，先退出 Fcitx 5，用 `tar -tzf 旧包.tar.gz` 核对清单，只移除先前解压的行鹤专属文件。保留共享目录和个人词库，避免用全局覆盖参数跳过 pacman 的文件冲突检查。
 
 ### Ubuntu 24.04 和 26.04
 
@@ -54,10 +50,9 @@ sudo apt install build-essential dpkg-dev pkg-config curl fcitx5 libfcitx5core-d
 sudo pacman -S --needed base-devel curl fcitx5
 ```
 
-在仓库根目录以普通用户执行。已有[自行训练的模型](TRAINING.md)时跳过下载。
+先准备当前源码对应的[三份模型文件](TRAINING.md#导出和部署)。0.3.0 开发分支需要带整句 Transformer 的本地模型。发布版源码可运行 `cargo xhim fetch-model` 获取对应版本的模型。在仓库根目录以普通用户执行打包命令。
 
 ```sh
-cargo xhim fetch-model
 cargo xhim package
 ```
 
@@ -118,7 +113,7 @@ cargo xhim package
 
 ## 连续输入
 
-先输入「好」或「能配置shift上屏」并确认，再输入 `ma`，首选应为「吗」。在「验证」后输入 `ma`，首选应为「码」。
+使用空白个人词库时，单独输入 `ma` 首选应为「马」。先上屏「好」再输入 `ma`，「吗」和「嘛」应同时出现在前五，任一字排第一都合理。按空格应上屏当前首选。「能配置shift上屏」后应首选「吗」，「验证」后应首选「码」。
 
 行鹤优先使用应用提供的真实前文，包括光标位于开头时的空前文。应用未提供周围文字，或上屏后尚未刷新旧内容时，行鹤会参考在同一输入框内由自己确认上屏的文字。停顿和取消未提交的拼音不影响这段前文。退格、Delete、左右键、Home 和 End 会在已知范围内更新光标和文字。
 
@@ -136,3 +131,16 @@ cargo xhim package
 - 个人词库和调频数据保存在 Fcitx 用户数据目录下的 `xhim/user.db`，默认是 `~/.local/share/fcitx5/xhim/user.db`。数据库打不开时仍可使用基础模型，可查看同目录下 `logs/xhim.log` 的诊断信息。
 - 应用提供周围文本时，行鹤只在组合开始或转换独立标点时读取选区前最多 128 个字符。自行维护的前文按输入框隔离，只留在内存中，长度受引擎的上下文窗口限制。切换到密码、敏感或禁用输入法的输入框时，行鹤立即取消组合、丢弃该输入框的前文并透传按键。
 - 输入法列表缺少行鹤时，检查 `/usr/share/fcitx5/addon/xhim.conf` 和 `/usr/share/fcitx5/inputmethod/xhim.conf`。可选中却无法输入时，检查 `/usr/share/fcitx5/xhim/` 的模型是否完整。Ubuntu 用 `dpkg -L fcitx5-xhim` 查看安装清单，Arch Linux 用 `pacman -Ql fcitx5-xhim`。
+
+## 桌面兼容性验证
+
+本地插件验证使用隔离的 HOME 和 XDG 目录。下面两项检查无需模型，分别覆盖引擎显示偏移和 Fcitx 客户端回调。
+
+```sh
+cargo test --locked -p xhim-engine display_offsets
+bash crates/xhim-fcitx/tests/run-contract.sh
+```
+
+- 行鹤的预编辑光标按显示文本的 UTF-8 字节定位。Fcitx 的 `SurroundingText` 选区按 Unicode 字符定位。用含汉字、扩展区汉字和表情的选区检查正反向移动。
+- 应用允许行内预编辑时，预编辑文字显示在输入框里，否则由面板显示。点击行内预编辑可能取消组合。移动组合光标请使用方向键。
+- 桌面问题需记录应用使用的 GTK、Qt 或 Electron 版本和实际输入路径。X11、XWayland 的输入法模块与原生 Wayland 的 `text-input` 协议分别验证，重点看焦点切换、候选定位、前文和敏感框保护。

@@ -17,10 +17,14 @@
 #include <fcitx/instance.h>
 #include <fcitx/surroundingtext.h>
 
+#include <algorithm>
 #include <cassert>
 #include <cstdlib>
 #include <iostream>
+#include <initializer_list>
 #include <source_location>
+#include <string_view>
+#include <vector>
 
 namespace {
 using namespace fcitx;
@@ -145,19 +149,36 @@ void checkRemoval(Editor &ic) {
 
 void fallback(Instance &instance) {
     Editor ic(instance);
-    auto first = [&](const std::string &word,
+    // Both 好吗 and 好嘛 are natural. Dropping the context would put 马 first.
+    const std::initializer_list<std::string_view> afterHao = {"吗", "嘛"};
+    auto first = [&](std::initializer_list<std::string_view> expected,
+                     KeySym key = FcitxKey_Escape,
                      std::source_location where = std::source_location::current()) {
         ic.type("ma");
-        const auto actual = ic.list()->candidate(0).text().toString();
-        if (actual != word) {
-            std::cerr << "XHIM tests.cpp:" << where.line() << " expected " << word
-                      << " got " << actual << std::endl;
+        const auto rows = ic.list();
+        assert(rows && rows->size() > 0);
+        auto *all = rows->toBulk();
+        assert(all && all->totalSize() > 0);
+        std::vector<std::string> top;
+        for (int i = 0; i < 5 && i < all->totalSize(); ++i) {
+            top.push_back(all->candidateFromAll(i).text().toString());
+        }
+        const auto visible = [&](auto word) {
+            return std::find(top.begin(), top.end(), word) != top.end();
+        };
+        if (std::find(expected.begin(), expected.end(), top.front()) == expected.end() ||
+            !std::all_of(expected.begin(), expected.end(), visible)) {
+            std::cerr << "XHIM tests.cpp:" << where.line() << " unexpected ma candidates";
+            for (const auto &word : top) {
+                std::cerr << " " << word;
+            }
+            std::cerr << std::endl;
             std::abort();
         }
-        assert(ic.send(FcitxKey_Escape));
-        ic.expect("");
+        assert(ic.send(key));
+        ic.expect(key == FcitxKey_space ? top.front() : "");
     };
-    first("马");
+    first({"马"});
     checkVersion(ic);
     assert(ic.send(FcitxKey_Return));
     ic.expect("xhimver");
@@ -166,41 +187,39 @@ void fallback(Instance &instance) {
     ic.expect("好");
     ic.type(".");
     ic.expect("。");
-    first("马");
+    first({"马"});
     assert(!ic.send(FcitxKey_BackSpace));
-    first("吗");
+    first(afterHao);
     checkVersion(ic);
     assert(ic.send(FcitxKey_Escape));
     ic.expect("");
     checkVersion(ic);
     ic.type(" ");
     ic.expect("");
-    first("吗"); // Cancelling a composition keeps the committed context.
-    ic.type("ma ");
-    ic.expect("吗");
+    first(afterHao, FcitxKey_space); // Cancelling a composition keeps the committed context.
     assert(!ic.send(FcitxKey_BackSpace));
-    first("吗");
+    first(afterHao);
     assert(!ic.send(FcitxKey_Left));
-    first("马");
+    first({"马"});
     assert(!ic.send(FcitxKey_Right));
-    first("吗");
+    first(afterHao);
     assert(!ic.send(FcitxKey_Home));
-    first("马");
+    first({"马"});
     assert(!ic.send(FcitxKey_End));
-    first("吗");
+    first(afterHao);
     assert(!ic.send(FcitxKey_BackSpace));
-    first("马");
+    first({"马"});
     ic.type("yjvg ");
     ic.expect("验证");
-    first("码");
+    first({"码"});
     ic.type(",");
     ic.expect("，");
     assert(!ic.send(FcitxKey_Left));
     assert(!ic.send(FcitxKey_Delete));
     assert(!ic.send(FcitxKey_End));
-    first("码");
+    first({"码"});
     assert(!ic.send(FcitxKey_Return));
-    first("马");
+    first({"马"});
     ic.type("ngpwvi ");
     ic.expect("能配置");
     ic.type("shift");
@@ -209,7 +228,7 @@ void fallback(Instance &instance) {
     ic.type("uhpk");
     ic.click("上屏");
     ic.expect("上屏");
-    first("吗");
+    first({"吗"});
     Editor other(instance);
     other.type("ma ");
     other.expect("马");
@@ -220,59 +239,59 @@ void fallback(Instance &instance) {
     checkVersion(ic);
     assert(ic.send(FcitxKey_Escape));
     ic.expect("");
-    first("码");
+    first({"码"});
     ic.surroundingText().setText("", 0, 0);
     ic.updateSurroundingText();
     checkVersion(ic);
     assert(ic.send(FcitxKey_Escape));
     ic.expect("");
-    first("马");
+    first({"马"});
     // A still-valid but outdated empty snapshot cannot override a later commit.
     ic.type("hc ");
     ic.expect("好");
-    first("吗");
+    first(afterHao);
     ic.surroundingText().setText("", 0, 0);
     ic.updateSurroundingText();
-    first("马");
+    first({"马"});
     // Fcitx may still cache text from a private field when the flag changes back.
     ic.setCapabilityFlags(CapabilityFlags(CapabilityFlag::Sensitive) |
                           CapabilityFlag::SurroundingText);
     ic.surroundingText().setText("验证", 2, 2);
     ic.updateSurroundingText();
     ic.setCapabilityFlags(CapabilityFlag::SurroundingText);
-    first("马");
+    first({"马"});
     ic.surroundingText().setText("好", 1, 1);
     ic.updateSurroundingText();
-    first("吗");
+    first(afterHao);
     ic.setCapabilityFlags(CapabilityFlags());
     ic.setCapabilityFlags(CapabilityFlag::SurroundingText);
-    first("马");
+    first({"马"});
     ic.updateSurroundingText();
-    first("吗");
+    first(afterHao);
     ic.focusOut();
     ic.focusIn();
-    first("马");
+    first({"马"});
     ic.setCapabilityFlags(CapabilityFlags());
-    first("马");
+    first({"马"});
     ic.type("hc ");
     ic.expect("好");
     ic.setCapabilityFlags(CapabilityFlag::Sensitive);
     assert(!ic.send(FcitxKey_m));
     ic.setCapabilityFlags(CapabilityFlags());
-    first("马");
+    first({"马"});
     ic.type("hc ");
     ic.expect("好");
     ic.focusOut();
     ic.focusIn();
-    first("马");
+    first({"马"});
     ic.type("hc ");
     ic.expect("好");
     assert(!ic.send(FcitxKey_v, KeyState::Ctrl));
-    first("马");
+    first({"马"});
     ic.type("hc ");
     ic.expect("好");
     ic.reset();
-    first("马");
+    first({"马"});
 }
 
 void shiftInput(Instance &instance) {

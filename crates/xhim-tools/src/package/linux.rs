@@ -66,6 +66,7 @@ pub(super) fn package(root: &Path, target: &Path, version: &str, build: &Path) -
     install(&src.join("xhim.conf"), &data.join("inputmethod/xhim.conf"))?;
     for file in crate::MODEL_FILES.into_iter().chain([
         "jieba-LICENSE.txt",
+        "lccc-LICENSE.txt",
         "pypinyin-LICENSE.txt",
         "wanxiang-LICENSE.txt",
     ]) {

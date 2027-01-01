@@ -95,16 +95,6 @@ impl Engine {
                 .unwrap_or_default();
             let kind = Self::choice_kind(row, word_score);
             let mut gap = (row.cost - first.cost).max(0.);
-            // After offering one spelling, let different readings compete
-            // with its case variants. Keep every variant selectable.
-            if prefixes
-                && kind == ChoiceKind::Mixed
-                && result.items[..i]
-                    .iter()
-                    .any(|prior| prior.text.eq_ignore_ascii_case(&row.text))
-            {
-                gap += OTHER_PREFIX_GAP;
-            }
             // Keep supported long words and pairs ahead of unrelated
             // initials without changing the winner or the matching prefix.
             if prefixes
@@ -144,7 +134,9 @@ impl Engine {
         }
         if prefixes {
             if let Some(prefix) = &result.personal_prefix {
-                actions.push((1., Choice::Prefix(prefix.clone()), ChoiceKind::Prefix));
+                // A user-defined prefix is an explicit editing action. It
+                // stays immediately after the default, even for tied scores.
+                actions.insert(1, (0., Choice::Prefix(prefix.clone()), ChoiceKind::Prefix));
             }
             let mut add = |len, text: &str, gap| {
                 if result
@@ -167,13 +159,16 @@ impl Engine {
                 };
                 // A rescored phrase can start with a less frequent homophone.
                 // Offer the actual word boundary as well as the standalone default.
-                let matched = entries
-                    .iter()
+                let matched = self
+                    .lex
+                    .words(entries)
                     .find(|(text, _)| first.text.starts_with(text));
-                for (text, _) in matched
-                    .into_iter()
-                    .chain(entries.first().filter(|item| Some(*item) != matched))
-                {
+                for (text, _) in matched.into_iter().chain(
+                    self.lex
+                        .words(entries)
+                        .next()
+                        .filter(|item| Some(*item) != matched),
+                ) {
                     add(
                         len,
                         text,
@@ -183,9 +178,9 @@ impl Engine {
                 break;
             }
             if let Some(entries) = self.lex.cn.get(&code[..2])
-                && let Some((_, min)) = entries.first()
+                && let Some((_, min)) = self.lex.words(entries).next()
             {
-                for (text, cost) in entries {
+                for (text, cost) in self.lex.words(entries) {
                     let gap = if first.text.starts_with(text) {
                         MATCHING_PREFIX_GAP
                     } else {

@@ -41,6 +41,10 @@ fn launch(exe: &Path, endpoint: &Endpoint) -> Process {
 }
 
 fn type_keys(endpoint: &Endpoint, keys: &str) -> Connection {
+    preview_keys(endpoint, keys).0
+}
+
+fn preview_keys(endpoint: &Endpoint, keys: &str) -> (Connection, xhim_ipc::Preview) {
     let mut pipe = endpoint.connect().unwrap();
     for (i, ch) in keys.char_indices() {
         let key = Key::Type(ch);
@@ -59,8 +63,11 @@ fn type_keys(endpoint: &Endpoint, keys: &str) -> Connection {
             panic!()
         };
         assert_eq!(preview.keys, &keys[..=i]);
+        if preview.keys == keys {
+            return (pipe, preview);
+        }
     }
-    pipe
+    panic!("missing composition")
 }
 
 fn first(endpoint: &Endpoint, keys: &str) -> String {
@@ -84,11 +91,20 @@ fn select_alternative(
     endpoint: &Endpoint,
     code: &str,
     goal: &str,
-    index: usize,
     via_arrows: bool,
     acknowledge: bool,
 ) {
-    let mut pipe = type_keys(endpoint, code);
+    let (mut pipe, preview) = preview_keys(endpoint, code);
+    let index = preview
+        .choices
+        .iter()
+        .position(|item| item == goal)
+        .unwrap_or_else(|| panic!("{code} missing {goal}"));
+    assert_ne!(index, 0, "{goal} must be an explicit alternative");
+    assert!(
+        index < preview.page_size * 2,
+        "{goal} left the first two pages"
+    );
     let key = if via_arrows {
         for _ in 0..index {
             pipe.send(&Request::Key(Key::Step(true))).unwrap();
@@ -96,7 +112,11 @@ fn select_alternative(
         }
         Key::Confirm
     } else {
-        Key::Pick(index)
+        for _ in 0..(index / preview.page_size) {
+            pipe.send(&Request::Key(Key::Page(true))).unwrap();
+            assert!(matches!(pipe.receive(None).unwrap(), Reply::Preview(_)));
+        }
+        Key::Pick(index % preview.page_size)
     };
     pipe.send(&Request::Key(key)).unwrap();
     let reply: Reply = pipe.receive(None).unwrap();
@@ -111,10 +131,10 @@ fn select_alternative(
     }
 }
 
-fn check_frequency(endpoint: &Endpoint) {
+fn check_frequency(endpoint: &Endpoint) -> &'static str {
     assert_eq!(first(endpoint, "jijm"), "基建");
     for _ in 0..3 {
-        select_alternative(endpoint, "jijm", "纪检", 3, false, false);
+        select_alternative(endpoint, "jijm", "纪检", false, false);
     }
     let mut cancelled = type_keys(endpoint, "jijm");
     cancelled.send(&Request::Key(Key::Cancel)).unwrap();
@@ -124,27 +144,34 @@ fn check_frequency(endpoint: &Endpoint) {
     assert!(
         matches!(literal.receive(None).unwrap(), Reply::Commit {text,learn:false} if text == "jijm")
     );
-    select_alternative(endpoint, "jijm", "纪检", 3, true, true);
-    select_alternative(endpoint, "jijm", "纪检", 1, false, true);
     assert_eq!(first(endpoint, "jijm"), "基建");
-    select_alternative(endpoint, "jijm", "纪检", 1, true, true);
-    assert_eq!(first(endpoint, "jijm"), "纪检");
-
-    assert_eq!(first(endpoint, "uiyslmjp"), "使用连接");
-    select_alternative(endpoint, "lmjp", "链接", 1, false, false);
-    assert_eq!(first(endpoint, "uiyslmjp"), "使用连接");
-    select_alternative(endpoint, "lmjp", "链接", 1, false, true);
+    // Follow the displayed order at every selection. Unacknowledged
+    // commits must not teach the engine, including across a restart.
+    let choose = |code: &str, goal: &str| {
+        let initial = first(endpoint, code);
+        assert_ne!(initial, goal);
+        select_alternative(endpoint, code, goal, false, false);
+        assert_eq!(first(endpoint, code), initial);
+        for attempt in 0..8 {
+            select_alternative(endpoint, code, goal, attempt % 2 == 0, true);
+            if first(endpoint, code) == goal {
+                return;
+            }
+        }
+        panic!("{goal} never promoted");
+    };
+    choose("jijm", "纪检");
+    assert_eq!(first(endpoint, "lmjp"), "连接");
+    choose("lmjp", "链接");
     assert_eq!(first(endpoint, "uiyslmjp"), "使用链接");
-
-    select_alternative(endpoint, "uiysid", "使用ID", 4, false, false);
-    assert_eq!(first(endpoint, "uiysid"), "使用id");
-    select_alternative(endpoint, "uiysid", "使用ID", 4, true, true);
-    assert_eq!(first(endpoint, "uiysid"), "使用ID");
-
-    for _ in 0..4 {
-        select_alternative(endpoint, "ai", "艾", 1, false, true);
-    }
-    assert_eq!(first(endpoint, "ai"), "艾");
+    let mixed = match first(endpoint, "uiysid").as_str() {
+        "使用ID" => "使用id",
+        "使用id" => "使用ID",
+        other => panic!("unexpected identifier: {other}"),
+    };
+    choose("uiysid", mixed);
+    choose("ai", "艾");
+    mixed
 }
 
 struct Installation {
@@ -164,7 +191,7 @@ fn install() -> Installation {
     let root = dir.path();
     let model = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../model");
     fs::create_dir(root.join("model")).unwrap();
-    for name in ["lm.int8.safetensors", "lexicon.json", "rank.json"] {
+    for name in ["lm.int8.safetensors", "lexicon.bin", "rank.json"] {
         fs::copy(model.join(name), root.join("model").join(name)).unwrap();
     }
     let exe = root.join("xhim-engine.exe");
@@ -237,7 +264,7 @@ fn setup_waits_for_a_blocked_final_frequency_write() {
     let file = install.exe.parent().unwrap().join("xhim/user.db");
     let db = rusqlite::Connection::open(file).unwrap();
     db.execute_batch("BEGIN IMMEDIATE").unwrap();
-    select_alternative(endpoint, "jijm", "纪检", 3, false, true);
+    select_alternative(endpoint, "jijm", "纪检", false, true);
     thread::scope(|scope| {
         let stop = scope.spawn(|| endpoint.pause_for_setup());
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -392,7 +419,7 @@ fn replace_engine_in_place_and_reconnect() {
     let mut invalid = begin();
     invalid.send(&Request::Shutdown).unwrap();
     assert!(invalid.receive::<Reply>(None).is_err());
-    check_frequency(&endpoint);
+    let mixed = check_frequency(&endpoint);
     let mut pending = begin();
     endpoint.stop_installed().unwrap();
     assert!(pending.receive::<Reply>(None).is_err());
@@ -403,8 +430,9 @@ fn replace_engine_in_place_and_reconnect() {
     fs::copy(build, exe).unwrap();
     let _replacement = launch(exe, &endpoint);
     assert_eq!(first(&endpoint, "jijm"), "纪检");
+    assert_eq!(first(&endpoint, "lmjp"), "链接");
     assert_eq!(first(&endpoint, "uiyslmjp"), "使用链接");
-    assert_eq!(first(&endpoint, "uiysid"), "使用ID");
+    assert_eq!(first(&endpoint, "uiysid"), mixed);
     assert_eq!(first(&endpoint, "ai"), "艾");
     assert_eq!(first(&endpoint, "xkhe"), "行鹤");
     assert_eq!(first(&endpoint, "woysxkheuurufa"), "我用行鹤输入法");

@@ -10,29 +10,52 @@ try {
         & $Program @Arguments
         if ($LASTEXITCODE -ne 0) { throw "Failed: $Program $Arguments" }
     }
+    function Invoke-XhimModule([string]$Module, [string[]]$Options = @()) {
+        Invoke-XhimStep $python (@("-u", "-m", "training.$Module") + $Options)
+    }
+
     # Check the native training tools before starting the long GPU run.
     Invoke-XhimStep "cargo" @("build","--locked","--profile","workbench","-p","xhim-tools")
-    $fetch = @("training/fetch.py")
+    $fetch = @()
     if ($NewTatoeba) { $fetch += "--new-tatoeba" }
-    Invoke-XhimStep $python $fetch
-    Invoke-XhimStep $python @("training/prepare.py")
-    Invoke-XhimStep $python @("training/lexicon.py")
-    Invoke-XhimStep $python @("training/dictionaries.py")
-    Invoke-XhimStep $python @("training/contexts.py")
+    Invoke-XhimModule "corpus.fetch" $fetch
+    Invoke-XhimModule "corpus.prepare"
+    Invoke-XhimModule "corpus.lexicon"
+    Invoke-XhimModule "corpus.dictionaries"
+    Invoke-XhimModule "corpus.contexts"
     Invoke-XhimStep $python @("tests/check_data.py")
-    Invoke-XhimStep $python @("-u","training/language_data.py")
+    Invoke-XhimModule "corpus.language_data"
     Invoke-XhimStep "cargo" @("xhim","corpus")
-    Invoke-XhimStep $python @("-u","training/train_grams.py")
-    Invoke-XhimStep $python @("-u","training/train_keys.py")
-    Invoke-XhimStep $python @("-u","training/train_review.py")
-    Invoke-XhimStep $python @("-u","training/train_phonetic.py")
-    Invoke-XhimStep $python @("-u","training/train_words.py")
-    Invoke-XhimStep $python @("-u","training/train.py")
-    Invoke-XhimStep $python @("-u","training/train_context.py")
-    Invoke-XhimStep $python @("-u","training/adapt_terms.py")
-    Invoke-XhimStep $python @("-u","training/adapt_terms.py","--dictionary")
+    Invoke-XhimModule "corpus.spoken"
+    Invoke-XhimModule "sentence.sequence_data"
+    Invoke-XhimModule "recall.grams"
+    Invoke-XhimModule "recall.keys"
+    Invoke-XhimModule "recall.phonetic"
+    Invoke-XhimModule "recall.words"
+    Invoke-XhimModule "recall.ngram"
+    Invoke-XhimModule "recall.homophones"
+    Invoke-XhimModule "recall.adapt_terms"
+    Invoke-XhimModule "recall.adapt_terms" @("--dictionary")
     # Mine ranking examples with exactly the weights deployed for inference.
-    Invoke-XhimStep $python @("training/export.py")
-    Invoke-XhimStep $python @("-u","training/rank.py")
+    Invoke-XhimModule "deployment.export"
+    Invoke-XhimModule "recall.rank"
+    Invoke-XhimModule "sentence.competition"
+    # Keep the segmentation corpus for mining distinct from the cased LM data.
+    $tokens = "data/processed/character"
+    $groups = "data/processed/competition.jsonl"
+    $lm = "data/checkpoints/character"
+    $features = "data/processed/fusion.jsonl"
+    $fusion = "data/checkpoints/fusion.json"
+    Invoke-XhimModule "sentence.sequence_data" @("--cased","--vocab-size","8192","--output",$tokens)
+    Invoke-XhimModule "sentence.packed" @($tokens,"$lm.pt","--dim","512","--layers","6","--expansion","3","--sampling","balanced","--budget","300000000","--fast")
+    Invoke-XhimModule "sentence.contrast" @("--candidates","8",
+        "--pool-size","24","--groups",$groups,"--checkpoint","$lm.pt","--output","$lm-mmi.pt",
+        "--batch","32","--microbatch","16","--steps","2500","--seed","165")
+    Invoke-XhimModule "sentence.rescore" @("$lm-mmi.pt","$lm.safetensors")
+    Invoke-XhimStep "cargo" @("xhim","fusion-features","$lm.safetensors",
+        $groups,$features,"--width","24")
+    Invoke-XhimModule "sentence.fusion" @($features,$fusion)
+    Invoke-XhimModule "deployment.export" @("--sentence","$lm.safetensors",$fusion)
+    Invoke-XhimStep "cargo" @("xhim","model-manifest")
     Invoke-XhimStep "cargo" @("xhim","check")
 } finally { Pop-Location }

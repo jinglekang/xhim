@@ -21,7 +21,7 @@ struct Associations {
 }
 
 fn contains(table: &[u8], mut x: u64) -> bool {
-    // Same unsigned mixing and multiply-high range reduction as train_grams.py.
+    // Same unsigned mixing and multiply-high range reduction as training/recall/grams.py.
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
     x ^= x >> 31;
@@ -342,6 +342,22 @@ impl Grammar {
         }
         n
     }
+    /// Forward surprise of the next boundary, separate from the text itself.
+    pub fn endpoint(&self, s: &str) -> [f64; 3] {
+        let mut words = [0u16; 64];
+        let n = self.tokens(s, &mut words);
+        std::array::from_fn(|i| {
+            let domain = &self.domains[i];
+            let mut state = History::start(domain);
+            for &token in &words[..n] {
+                state.append(domain, token);
+            }
+            let content = state.cost;
+            state.append(domain, 2);
+            f64::from(state.cost - content)
+        })
+    }
+
     pub fn score(&self, s: &str, complete: bool) -> [f64; 3] {
         let mut words = [0u16; 64];
         let n = self.tokens(s, &mut words);
