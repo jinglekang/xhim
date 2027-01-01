@@ -107,7 +107,7 @@ impl Workbench {
                     .text_color(if self.local_pick() { RED } else { MUTED });
                 ui.text("匹配").muted().text_sm().w(48);
                 ui.text("代价").muted().text_sm().w(58).tooltip(
-                    "同次排序的相对代价，越低越优。原文兜底、补列单字和整码置顶的自定义词不计。",
+                    "同次排序的相对代价，越低越优。原文兜底、补列单字、自定义词置顶和个人补全不计。",
                 );
             });
         let mut choice = None;
@@ -118,7 +118,9 @@ impl Workbench {
                 continue;
             };
             let highlighted = pos == 0;
-            let cost = if item.kind == "raw" || item.kind == "custom" || item.cost == 1000. {
+            let cost = if matches!(item.kind, "raw" | "custom" | "custom_completion")
+                || item.cost == 1000.
+            {
                 "—".into()
             } else {
                 format!("{:.2}", item.cost)

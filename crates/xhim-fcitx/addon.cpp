@@ -577,7 +577,8 @@ void Word::select(InputContext *ic) const {
     // Keep the clicked row alive through the panel update. Ignore stale clicks.
     const auto list = ic->inputPanel().candidateList();
     if (list.get() == &list_) {
-        engine_.process(*ic, " ", false, index_);
+        // A click on the first row explicitly chooses its spelling and case.
+        engine_.process(*ic, "XhimCandidate", false, index_);
     }
 }
 

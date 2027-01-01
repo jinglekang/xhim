@@ -32,7 +32,7 @@ impl Engine {
     fn choice_kind(row: &Candidate, word_score: f64) -> ChoiceKind {
         use ChoiceKind::*;
         match row.kind {
-            "custom" | "personal" => Personal,
+            "custom" | "custom_completion" | "personal" => Personal,
             "raw" | "literal" => Literal,
             "correct" => Correction,
             "predict" | "partial" | "short" => Completion,

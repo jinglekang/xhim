@@ -125,7 +125,7 @@ impl WordManager {
             let rows = book.find_words(&self.query);
             let total = book.words.entries.len();
             ui.row().w_fill().items_center().gap(12).children(|ui| {
-                ui.text("手动词条优先，分步选出的新词自动保存在本机。")
+                ui.text("手动词条优先，分步组词和英文词可自动保存在本机。")
                     .muted();
                 ui.spacer();
                 ui.text(if self.query.trim().is_empty() {

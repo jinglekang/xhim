@@ -420,6 +420,20 @@ fn replace_engine_in_place_and_reconnect() {
     invalid.send(&Request::Shutdown).unwrap();
     assert!(invalid.receive::<Reply>(None).is_err());
     let mixed = check_frequency(&endpoint);
+    // Disconnecting before the host acknowledges an English commit must
+    // leave the old ranking intact. Shift uses the same acknowledgement.
+    for key in [Key::Literal, Key::Toggle] {
+        assert_ne!(first(&endpoint, "gemini"), "Gemini");
+        let mut pipe = type_keys(&endpoint, "Gemini");
+        pipe.send(&Request::Key(key)).unwrap();
+        assert!(matches!(pipe.receive(None).unwrap(),
+            Reply::Commit { text, learn: true } if text == "Gemini"));
+        if key == Key::Toggle {
+            pipe.send(&Request::Learn).unwrap();
+            assert!(matches!(pipe.receive(None).unwrap(), Reply::Saved));
+        }
+    }
+    assert_eq!(first(&endpoint, "gemini"), "Gemini");
     let mut pending = begin();
     endpoint.stop_installed().unwrap();
     assert!(pending.receive::<Reply>(None).is_err());
@@ -436,9 +450,11 @@ fn replace_engine_in_place_and_reconnect() {
     assert_eq!(first(&endpoint, "ai"), "艾");
     assert_eq!(first(&endpoint, "xkhe"), "行鹤");
     assert_eq!(first(&endpoint, "woysxkheuurufa"), "我用行鹤输入法");
+    assert_eq!(first(&endpoint, "gemini"), "Gemini");
     let words = personal.refresh().unwrap();
     assert!(words.is_learned("xkhe"));
-    assert_eq!(words.entries.len(), 1);
+    assert!(words.is_learned("gemini"));
+    assert_eq!(words.entries.len(), 2);
     personal.remove(&words, "xkhe").unwrap();
     await_first(&endpoint, "xkheuurufa", &original);
     assert_eq!(first(&endpoint, "aidamoxk"), "AI大模型");

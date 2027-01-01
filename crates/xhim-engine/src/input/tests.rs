@@ -1,8 +1,14 @@
 use super::*;
 use crate::shared_model;
 
+mod english;
+
 fn type_keys(engine: &Engine, keys: &str) -> Input {
-    let mut input = Input::default();
+    type_in(engine, Session::default(), keys)
+}
+
+fn type_in(engine: &Engine, session: Session, keys: &str) -> Input {
+    let mut input = Input::new(session, String::new());
     for ch in keys.chars() {
         assert!(matches!(
             input.apply(Key::Type(ch), engine),

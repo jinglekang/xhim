@@ -72,9 +72,9 @@ struct View {
     digits: bool,
 }
 
-// Fcitx supplies printable ASCII or the canonical key name. The addon only
-// forwards Shift for an isolated tap during an active composition.
-fn translate(symbol: &str, shift: bool, input: Option<&Input>) -> Option<Key> {
+// Fcitx supplies printable ASCII or the canonical key name. The addon marks
+// explicit clicks separately from accepting the highlighted row with Space.
+fn translate(symbol: &str, shift: bool, input: Option<&Input>, selected: i32) -> Option<Key> {
     use Key::*;
     if let [b] = symbol.as_bytes() {
         let ch = *b as char;
@@ -97,6 +97,10 @@ fn translate(symbol: &str, shift: bool, input: Option<&Input>) -> Option<Key> {
     }
     input?;
     Some(match symbol {
+        "XhimCandidate" => Candidate {
+            index: usize::try_from(selected).ok()?,
+            confirm: true,
+        },
         "Escape" => Cancel,
         "Return" | "KP_Enter" | "Shift_L" | "Shift_R" => Literal,
         "Up" | "Down" if !shift => Step(symbol == "Down"),
@@ -283,7 +287,7 @@ unsafe extern "C" fn xhim_key(
         let symbol = unsafe { CStr::from_ptr(symbol) }
             .to_str()
             .unwrap_or_default();
-        let Some(key) = translate(symbol, shift, state.input.as_ref()) else {
+        let Some(key) = translate(symbol, shift, state.input.as_ref(), selected) else {
             return false;
         };
         *view = state.step(

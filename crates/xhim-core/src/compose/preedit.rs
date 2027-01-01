@@ -204,6 +204,37 @@ impl Preedit {
         selected
     }
 
+    /// Learn a single English word under its full spelling. An explicit pick
+    /// can teach a model completion, but a shortcut must stay a shortcut.
+    pub fn english_word(
+        &self,
+        engine: &Engine,
+        result: &Composition,
+        text: &str,
+        picked: bool,
+    ) -> bool {
+        if !self.locks.is_empty()
+            || !is_code(text)
+            || !text.bytes().all(|b| b.is_ascii_alphabetic())
+        {
+            return false;
+        }
+        if !picked {
+            // Enter on "nihc" must not displace 你好. Accepting a contextual
+            // default such as "AI" for "ai" also leaves the spelling alone.
+            return self.keys == text
+                && (text.bytes().any(|b| b.is_ascii_uppercase()) || !engine.lex.chinese_run(text));
+        }
+        self.keys.eq_ignore_ascii_case(text)
+            || (text
+                .get(..self.keys.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(&self.keys))
+                && result
+                    .items
+                    .iter()
+                    .any(|row| row.kind == "predict" && row.text == text))
+    }
+
     /// A whole word deliberately assembled from a locked start and a final pick.
     /// The surrounding document and any default-converted clauses are excluded.
     pub fn assembled_word(&self, engine: &Engine, result: &Composition, text: &str) -> bool {

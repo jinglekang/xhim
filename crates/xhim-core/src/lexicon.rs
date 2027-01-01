@@ -213,7 +213,7 @@ impl Lexicon {
                         || !self.cn.contains_key(&keys[start-2..start+2])))
     }
 
-    fn chinese_run(&self, s: &str) -> bool {
+    pub(super) fn chinese_run(&self, s: &str) -> bool {
         s.len().is_multiple_of(2)
             && (0..s.len())
                 .step_by(2)

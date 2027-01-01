@@ -150,9 +150,19 @@ fn verify(build: &Path, src: &Path, addons: &Path, data: &Path, prefix: &Path) -
     );
     let personal = xhim_core::words::Personal::open(&home.join(".local/share/fcitx5/xhim"))?;
     let words = personal.words();
+    let expected = [
+        ("xkhe", "行鹤"),
+        ("ai", "AI"),
+        ("gemini", "Gemini"),
+        ("hello", "Hello"),
+        ("shift", "shift"),
+    ];
     ensure!(
-        words.entries.len() == 1 && words.is_learned("xkhe") && words.entries["xkhe"] == "行鹤",
-        "Fcitx 5 分步造词持久化或敏感输入隔离检查失败"
+        words.entries.len() == expected.len()
+            && expected
+                .iter()
+                .all(|&(code, word)| words.is_learned(code) && words.entries[code] == word),
+        "Fcitx 5 分步造词、英文记忆持久化或敏感输入隔离检查失败"
     );
     println!("Fcitx 5 插件加载、逐键输入和个人词库验证通过");
     Ok(())

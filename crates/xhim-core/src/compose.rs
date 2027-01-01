@@ -5,7 +5,7 @@ pub use preedit::{Preedit, WordPrefix};
 
 use super::{Candidate, Engine, QueryOptions, add_raw, is_code, words::Dictionary};
 use regex::Regex;
-use std::ops::Range;
+use std::ops::{Bound, Range};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, LazyLock},
@@ -288,7 +288,12 @@ impl Composition {
         match choice {
             Choice::Whole(i) => {
                 let row = self.items.get(*i)?;
-                (row.kind == "custom").then_some((&self.code, &row.text))
+                match row.kind {
+                    "custom" => Some((&self.code, &row.text)),
+                    // The dictionary key is the full spelling, never the typed prefix.
+                    "custom_completion" => Some((&row.text, &row.text)),
+                    _ => None,
+                }
             }
             Choice::Prefix(prefix) => {
                 let saved = self.personal_prefix.as_ref()?;
@@ -359,6 +364,51 @@ struct Decoded {
     rows: Arc<[Candidate]>,
     // A pin equal to the original first choice replaces it without shifting the others.
     promoted_pin: bool,
+}
+
+// Match only whole English spellings. A shortcut such as "gh" -> "GitHub"
+// must not expand while entering another word. Keep the original default
+// (and its position behind an exact pin) for confirmation and frequency learning.
+fn complete_english(
+    pins: &BTreeMap<String, String>,
+    raw: &str,
+    lower: &str,
+    items: &mut Vec<Candidate>,
+    promoted_pin: bool,
+) {
+    if pins.is_empty() || lower.len() < 3 || !lower.bytes().all(|b| b.is_ascii_lowercase()) {
+        return;
+    }
+    let mut pos = 1 + usize::from(promoted_pin);
+    for (_, word) in pins
+        .range::<str, _>((Bound::Excluded(lower), Bound::Unbounded))
+        .take_while(|(key, _)| key.starts_with(lower))
+        .filter(|(key, text)| {
+            key.eq_ignore_ascii_case(text) && text.bytes().all(|b| b.is_ascii_alphabetic())
+        })
+        .take(4)
+    {
+        if let Some(i) = items.iter().position(|row| row.text == *word) {
+            if i < pos {
+                if items[i].kind != "custom" {
+                    items[i].kind = "custom_completion";
+                }
+                continue;
+            }
+            items.remove(i);
+        }
+        items.insert(
+            pos,
+            Candidate {
+                text: word.clone(),
+                kind: "custom_completion",
+                parts: vec![raw.into()],
+                syllables: vec![],
+                cost: items[0].cost,
+            },
+        );
+        pos += 1;
+    }
 }
 
 #[derive(Default)]
@@ -547,6 +597,7 @@ impl Session {
                     } else {
                         initial.is_some_and(|ch| engine.repeat_character(s, ch, &mut items))
                     };
+                    complete_english(pins, s, &lower, &mut items, promoted_pin);
                     Decoded {
                         rows: items.into(),
                         promoted_pin,

@@ -125,7 +125,7 @@ pub fn punctuation(context: &str, ch: char) -> Option<&'static str> {
 }
 
 pub enum Learning {
-    Assembled { code: String, text: String },
+    CustomWord { code: String, text: String },
     Alternatives(Vec<(String, String)>),
 }
 
@@ -133,7 +133,7 @@ impl Learning {
     /// Only changes to the custom dictionary require a UI refresh.
     pub fn save(self, personal: &Personal) -> Option<bool> {
         match self {
-            Self::Assembled { code, text } => match personal.learn(&code, &text) {
+            Self::CustomWord { code, text } => match personal.learn(&code, &text) {
                 Ok(false) => None,
                 result => Some(result.is_ok()),
             },
@@ -149,17 +149,34 @@ impl Learning {
 
 impl Input {
     pub fn learning(&self, key: Key, engine: &Engine, text: &str) -> Option<Learning> {
-        if !matches!(
-            key,
-            Key::Pick(_) | Key::Confirm | Key::Candidate { confirm: true, .. }
-        ) {
+        let picked = match key {
+            Key::Pick(_) | Key::Candidate { confirm: true, .. } => true,
+            Key::Confirm => self.highlighted != 0,
+            Key::Literal | Key::Toggle => false,
+            _ => return None,
+        };
+        let literal = matches!(key, Key::Literal | Key::Toggle);
+        if self.is_info() {
             return None;
         }
-        if self.edit.assembled_word(engine, &self.candidates, text) {
-            return Some(Learning::Assembled {
-                code: self.edit.keys().into(),
+        let english = self
+            .edit
+            .english_word(engine, &self.candidates, text, picked);
+        if english || (!literal && self.edit.assembled_word(engine, &self.candidates, text)) {
+            let code = if english { text } else { self.edit.keys() }.to_ascii_lowercase();
+            let words = self.session.dictionary();
+            if let Some(saved) = words.entries.get(&code)
+                && (saved == text || !words.is_learned(&code))
+            {
+                return None;
+            }
+            return Some(Learning::CustomWord {
+                code,
                 text: text.into(),
             });
+        }
+        if literal {
+            return None;
         }
         let choices = self.edit.alternatives(engine, &self.candidates, text);
         (!choices.is_empty()).then(|| {

@@ -51,6 +51,7 @@ fn kind(label: &str) -> &'static str {
         "predict" => "补全",
         "partial" => "半码",
         "custom" => "自定义",
+        "custom_completion" => "个人补全",
         "personal" => "个人词",
         "correct" => "纠错",
         _ => "精确",
@@ -186,7 +187,7 @@ impl Workbench {
                             MUTED
                         });
                     } else if self.tab == Tab::Typing {
-                        ui.text("改选短词会调整本机排序，分步组词会存入自定义词")
+                        ui.text("改选会调频，分步组词和英文词可自动保存到本机")
                             .muted()
                             .text_sm();
                     } else {

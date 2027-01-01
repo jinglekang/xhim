@@ -730,6 +730,51 @@ fn personal_words_preserve_english_segments_and_raw_spelling() {
 }
 
 #[test]
+fn personal_english_completions_merge_predictions_without_expanding_aliases() {
+    let mut session = Session::default();
+    session.set_dictionary([
+        ("python".into(), "Python".into()),
+        ("pythia".into(), "Pythia".into()),
+        ("pythalias".into(), "Another".into()),
+        ("pythcn".into(), "中文".into()),
+    ]);
+    let mut plain = Session::default();
+    for keys in ["py", "pyth.com", "a@pyth.cn"] {
+        assert_eq!(
+            session.compose(&ENGINE, keys, "", true),
+            plain.compose(&ENGINE, keys, "", true)
+        );
+    }
+    let baseline = plain.compose(&ENGINE, "pyth", "", true);
+    assert!(baseline.rank("Python").is_some());
+    let result = session.compose(&ENGINE, "pyth", "", true);
+    assert_eq!(result.text(0), baseline.text(0));
+    for word in ["Pythia", "Python"] {
+        let i = result.rank(word).unwrap() - 1;
+        assert!(i < 3);
+        assert_eq!(result.items[i].kind, "custom_completion");
+        assert_eq!(result.parts(i).concat(), "pyth");
+        assert_eq!(result.items.iter().filter(|r| r.text == word).count(), 1);
+    }
+    assert!(result.rank("Another").is_none() && result.rank("中文").is_none());
+
+    // An exact shortcut takes precedence even if it has the same output.
+    session.set_dictionary([
+        ("pyth".into(), "Python".into()),
+        ("python".into(), "Python".into()),
+    ]);
+    let result = session.compose(&ENGINE, "pyth", "", true);
+    assert_eq!(
+        result.custom_word(&xhim_core::Choice::Whole(0)),
+        Some(("pyth", "Python"))
+    );
+    assert_eq!(
+        result.items.iter().filter(|r| r.text == "Python").count(),
+        1
+    );
+}
+
+#[test]
 fn chinese_punctuation_and_quotes_follow_the_current_document() {
     use xhim_core::ChinesePunctuation;
     let mut marks = ChinesePunctuation::default();

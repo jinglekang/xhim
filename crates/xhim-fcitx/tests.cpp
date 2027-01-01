@@ -331,6 +331,16 @@ void shiftInput(Instance &instance) {
     ic.type("nihc ");
     ic.expect("你好");
 
+    ic.type("Gemini");
+    tap(FcitxKey_Shift_L);
+    ic.expect("Gemini");
+    ic.type("gem");
+    assert(ic.list()->candidate(1).text().toString() == "Gemini");
+    ic.click("Gemini");
+    ic.expect("Gemini");
+    ic.type("gemini ");
+    ic.expect("Gemini");
+
     // The tap must also work without a global Shift binding.
     RawConfig shortcuts;
     shortcuts["Hotkey/AltTriggerKeys"] = "";
@@ -725,6 +735,8 @@ void test(Instance &instance) {
     ic.type("ello");
     assert(ic.send(FcitxKey_Return));
     ic.expect("Hello");
+    ic.type("hello ");
+    ic.expect("Hello");
     ic.type(",!");
     ic.expect("，！");
     ic.setCapabilityFlags(CapabilityFlag::SurroundingText);
@@ -733,6 +745,22 @@ void test(Instance &instance) {
     ic.type(".");
     ic.expect(".");
     ic.surroundingText().setText("生成式", 3, 3);
+    ic.updateSurroundingText();
+    ic.type("ai ");
+    ic.expect("AI");
+    // Accepting a contextual default must not permanently pin "AI".
+    ic.surroundingText().setText("", 0, 0);
+    ic.updateSurroundingText();
+    ic.type("ai");
+    assert(ic.list()->candidate(0).text().toString() != "AI");
+    assert(ic.send(FcitxKey_Escape));
+    ic.surroundingText().setText("生成式", 3, 3);
+    ic.updateSurroundingText();
+    ic.type("ai");
+    assert(ic.list()->candidate(0).text().toString() == "AI");
+    ic.click("AI");
+    ic.expect("AI");
+    ic.surroundingText().setText("", 0, 0);
     ic.updateSurroundingText();
     ic.type("ai ");
     ic.expect("AI");
