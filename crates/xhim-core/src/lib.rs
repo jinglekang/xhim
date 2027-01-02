@@ -20,7 +20,7 @@ use ranking::Ranker;
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::HashSet,
     fs,
     path::Path,
     sync::{Arc, LazyLock},
@@ -99,7 +99,7 @@ pub struct QueryStages {
 #[derive(Default)]
 struct LiveInput<'a> {
     preferences: Option<&'a frequency::Preferences>,
-    pins: Option<&'a BTreeMap<String, String>>,
+    pins: Option<&'a words::Dictionary>,
     sentence: Option<&'a mut Option<SentenceSession>>,
 }
 
@@ -704,7 +704,7 @@ impl Engine {
         raw: &str,
         context: &str,
         options: QueryOptions,
-        pins: Option<&BTreeMap<String, String>>,
+        pins: Option<&words::Dictionary>,
         analysis: Option<&Analysis>,
         completions: &[lexicon::Completion<'_>],
     ) -> Vec<Route> {

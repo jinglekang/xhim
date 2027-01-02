@@ -296,6 +296,7 @@ fn right_click_exposes_a_separate_removal_button_without_taking_focus() -> Resul
     let popup = Popup::new(move |k| key.set(Some(k)), move |w| word.set(Some(w)))?;
     let saved = CustomWord {
         code: "abc".into(),
+        text: "示例".into(),
         snapshot: Default::default(),
     };
     for dpi in [96, 120, 144, 192] {
@@ -373,6 +374,7 @@ fn cancelling_a_removal_never_picks_or_deletes_a_replacement_candidate() -> Resu
         let mut panel = sample(96);
         panel.rows[0].removable = Some(CustomWord {
             code: "abc".into(),
+            text: "示例".into(),
             snapshot: Default::default(),
         });
         panel

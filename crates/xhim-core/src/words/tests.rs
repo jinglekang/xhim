@@ -44,7 +44,7 @@ fn frequency_compares_with_the_unpinned_first_choice_even_on_cache_hits() -> Res
             );
             assert!(!edit.alternatives(&model, &r, "不再见").is_empty());
         }
-        personal.remove(&personal.words(), code)?;
+        personal.remove(&personal.words(), code, pin)?;
     }
     Ok(())
 }
@@ -140,11 +140,11 @@ fn deliberate_repeats_change_rank_but_context_and_pins_still_win() -> Result<()>
         personal.session().compose(&model, code, "", false).text(0),
         "手动置顶"
     );
-    personal.remove(&personal.words(), code)?;
+    personal.remove(&personal.words(), code, "手动置顶")?;
     drop(personal);
     assert_eq!(counts(dir.path()), [("纪检".into(), 20)]);
     let reopened = Personal::open(dir.path())?;
-    assert!(reopened.words().entries.is_empty());
+    assert!(reopened.words().is_empty());
     assert_eq!(
         reopened.session().compose(&model, code, "", false).text(0),
         "纪检"
@@ -202,15 +202,15 @@ fn externally_written_mixed_case_codes_can_be_found_edited_and_deleted() -> Resu
          COMMIT;",
     )?;
     assert!(
-        db.execute("INSERT INTO custom_words VALUES ('xkhe','重码',0,2)", [])
+        db.execute("INSERT INTO custom_words VALUES ('xkhe','行鹤',0,2)", [])
             .is_err()
     );
     let words = client.refresh()?;
-    assert_eq!(words.entries["xkhe"], "行鹤");
-    client.save(&words, Some("xkhe"), "XKHE", "星河")?;
-    assert_eq!(client.words().entries["xkhe"], "星河");
-    client.remove(&client.words(), "xkhe")?;
-    assert!(Personal::open(dir.path())?.words().entries.is_empty());
+    assert_eq!(words.get("xkhe")[0].text, "行鹤");
+    client.save(&words, Some(("xkhe", "行鹤")), "XKHE", "星河")?;
+    assert_eq!(client.words().get("xkhe")[0].text, "星河");
+    client.remove(&client.words(), "xkhe", "星河")?;
+    assert!(Personal::open(dir.path())?.words().is_empty());
     Ok(())
 }
 
@@ -286,7 +286,11 @@ fn failed_edits_are_atomic_and_damaged_databases_are_not_replaced() -> Result<()
         "CREATE TRIGGER fail BEFORE INSERT ON custom_words
         BEGIN SELECT RAISE(ABORT,'write rejected'); END;",
     )?;
-    assert!(client.save(&old, Some("xkhe"), "xh", "改名").is_err());
+    assert!(
+        client
+            .save(&old, Some(("xkhe", "行鹤")), "xh", "改名")
+            .is_err()
+    );
     assert_eq!(client.words(), old);
     assert_eq!(Personal::open(dir.path())?.words(), old);
     Ok(())
@@ -341,17 +345,17 @@ fn candidate_deletion_waits_off_the_typing_thread_and_preserves_frequency() -> R
     let db = Connection::open(dir.path().join("user.db"))?;
     db.execute_batch("BEGIN IMMEDIATE")?;
     let (tx, rx) = mpsc::channel();
-    personal.remove_async(&snapshot, "xkhe", move |ok| {
+    personal.remove_async(&snapshot, "xkhe", "行鹤", move |ok| {
         let _ = tx.send(ok);
     })?;
     assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
     assert_eq!(personal.session().dictionary(), &snapshot);
     db.execute_batch("ROLLBACK")?;
     assert!(rx.recv_timeout(Duration::from_secs(5))?);
-    assert!(personal.words().entries.is_empty());
+    assert!(personal.words().is_empty());
     assert_eq!(counts(dir.path()), [("行鹤".into(), 1)]);
     drop(personal);
-    assert!(Personal::open(dir.path())?.words().entries.is_empty());
+    assert!(Personal::open(dir.path())?.words().is_empty());
     Ok(())
 }
 
@@ -367,14 +371,16 @@ fn external_rename_delete_and_newer_edits_leave_no_stale_shortcuts() -> Result<(
     editor.learn("xkhe", "行鹤")?;
     editor.learn("ciku", "词库")?;
     let old = ime.refresh()?;
-    assert_eq!(old.entries.len(), 2);
-    editor.save(&old, Some("xkhe"), "xh", "行鹤")?;
-    editor.remove(&editor.words(), "ciku")?;
+    assert_eq!(old.iter().count(), 2);
+    editor.save(&old, Some(("xkhe", "行鹤")), "xh", "行鹤")?;
+    editor.remove(&editor.words(), "ciku", "词库")?;
     editor.learn("uurufa", "输入法")?;
     assert_eq!(ime.refresh()?, editor.words());
-    assert_eq!(old.entries["ciku"], "词库");
+    assert_eq!(old.get("ciku")[0].text, "词库");
     editor.learn("uurufa", "输入发")?;
-    assert_eq!(ime.refresh()?.entries["uurufa"], "输入发");
+    let updated = ime.refresh()?;
+    assert_eq!(updated.get("uurufa")[0].text, "输入法");
+    assert_eq!(updated.get("uurufa")[1].text, "输入发");
     assert_eq!(Personal::open(dir.path())?.words(), editor.words());
     Ok(())
 }
@@ -433,15 +439,15 @@ fn rejected_selections_do_not_hide_external_edits() -> Result<()> {
     editor.record("ciku", "词库");
     editor.refresh()?;
     let snapshot = client.refresh()?;
-    assert_eq!(snapshot.entries["xkhe"], "行鹤");
+    assert_eq!(snapshot.get("xkhe")[0].text, "行鹤");
     let pair = Pair::new("ciku", "词库").unwrap();
     assert_eq!(
         client.index.scores.counts.read().unwrap().entries[&pair].mass,
         1.
     );
-    editor.remove(&editor.words(), "xkhe")?;
+    editor.remove(&editor.words(), "xkhe", "行鹤")?;
     // Idle polling must also see the deletion with the write fault still active.
-    wait_until(|| client.words().entries.is_empty());
+    wait_until(|| client.words().is_empty());
     assert_eq!(counts(dir.path()), [("词库".into(), 1)]);
     Ok(())
 }
@@ -492,7 +498,7 @@ fn refresh_reports_word_read_errors_independently() -> Result<()> {
     db.execute_batch("ALTER TABLE frequency RENAME TO unavailable")?;
     editor.learn("ciku", "词库")?;
     drop(editor);
-    assert_eq!(client.refresh()?.entries["ciku"], "词库");
+    assert_eq!(client.refresh()?.get("ciku")[0].text, "词库");
     db.execute_batch("ALTER TABLE dictionary_revision RENAME TO unreadable")?;
     assert!(client.refresh().is_err());
     assert!(client.refresh().is_err());
@@ -509,5 +515,42 @@ fn refresh_reports_word_read_errors_independently() -> Result<()> {
     }
     assert_eq!(log.matches("同步自定义词 ").count(), 2);
     assert!(!log.contains("unreadable"));
+    Ok(())
+}
+
+#[test]
+fn custom_frequencies_share_history_and_cover_shortcuts_without_spilling_into_normal_rows()
+-> Result<()> {
+    let model = model();
+    let dir = tempdir()?;
+    let p = Personal::open(dir.path())?;
+    let reader = Personal::open(dir.path())?;
+    p.record("jijm", "纪检");
+    p.learn("jijm", "基建")?;
+    p.learn("jijm", "纪检")?;
+    assert_eq!(
+        p.session().compose(&model, "jijm", "铁路", false).text(0),
+        "纪检"
+    );
+    for code in ["a", "a1", "lina", "abcdefghijklmnopqrstuvwxyz"] {
+        p.save(&p.words(), None, code, "短语甲")?;
+        p.save(&p.words(), None, code, "短语乙")?;
+        let mut session = p.session();
+        assert_eq!(session.compose(&model, code, "", false).text(0), "短语甲");
+        p.record(code, "短语乙");
+        assert_eq!(session.compose(&model, code, "", false).text(0), "短语乙");
+    }
+    wait_for_writes(&p);
+    reader.refresh()?;
+    drop(p);
+    let reopened = Personal::open(dir.path())?;
+    for code in ["a", "a1", "lina", "abcdefghijklmnopqrstuvwxyz"] {
+        for client in [&reader, &reopened] {
+            assert_eq!(
+                client.session().compose(&model, code, "", false).text(0),
+                "短语乙"
+            );
+        }
+    }
     Ok(())
 }

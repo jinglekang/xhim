@@ -24,9 +24,9 @@ fn literal_words_survive_restart_and_complete_without_replacing_the_default() {
         let learning = commit(&mut input, &engine, key, word).unwrap();
         let code = word.to_ascii_lowercase();
         // The frontend may drop a pending commit without acknowledging it.
-        assert!(!personal.words().entries.contains_key(&code));
+        assert!(personal.words().get(&code).is_empty());
         assert_eq!(learning.save(&personal), Some(true));
-        assert!(personal.words().is_learned(&code));
+        assert!(personal.words().get(&code)[0].learned);
         let mut next = type_in(&engine, personal.session(), &code);
         assert_eq!(next.custom_word(0), Some((code.as_str(), word)));
         assert!(commit(&mut next, &engine, Key::Confirm, word).is_none());
@@ -44,14 +44,15 @@ fn literal_words_survive_restart_and_complete_without_replacing_the_default() {
         type_keys(&engine, "gem").choice_text(0)
     );
     assert_eq!(input.custom_word(1), Some(("gemini", "Gemini")));
-    assert!(commit(&mut input, &engine, Key::Pick(1), "Gemini").is_none());
-    assert!(!personal.words().entries.contains_key("gem"));
+    let selected = commit(&mut input, &engine, Key::Pick(1), "Gemini").unwrap();
+    assert_eq!(selected.save(&personal), None);
+    assert!(personal.words().get("gem").is_empty());
     let mut other = type_in(&engine, personal.session(), "GeM");
     assert!(other.remove_custom_word(1, &personal, &engine));
     assert!(other.custom_word(1).is_none());
     drop(personal);
     let reopened = Personal::open(dir.path()).unwrap();
-    assert!(!reopened.words().entries.contains_key("gemini"));
+    assert!(reopened.words().get("gemini").is_empty());
     assert_eq!(
         type_in(&engine, reopened.session(), "gemini").choice_text(0),
         type_keys(&engine, "gemini").choice_text(0)
@@ -88,15 +89,21 @@ fn deliberate_english_picks_keep_the_selected_case_and_respect_manual_entries() 
         }
         let learning = commit(&mut input, &engine, key, "Gemini").unwrap();
         assert_eq!(learning.save(&personal), Some(true));
-        assert_eq!(personal.words().entries["gemini"], "Gemini");
-        personal.remove(&personal.words(), "gemini").unwrap();
+        assert_eq!(personal.words().get("gemini")[0].text, "Gemini");
+        personal
+            .remove(&personal.words(), "gemini", "Gemini")
+            .unwrap();
     }
     personal
         .save(&personal.words(), None, "gemini", "双子座")
         .unwrap();
     let mut input = type_in(&engine, personal.session(), "Gemini");
-    assert!(commit(&mut input, &engine, Key::Literal, "Gemini").is_none());
-    assert_eq!(personal.words().entries["gemini"], "双子座");
+    let learned = commit(&mut input, &engine, Key::Literal, "Gemini").unwrap();
+    assert_eq!(learned.save(&personal), Some(true));
+    let saved = personal.words();
+    assert_eq!(saved.get("gemini").len(), 2);
+    assert!(!saved.find("gemini", "双子座").unwrap().1.learned);
+    assert!(saved.find("gemini", "Gemini").unwrap().1.learned);
 }
 
 #[test]
@@ -115,8 +122,8 @@ fn picking_a_model_completion_learns_the_full_spelling_only() {
     let learning = commit(&mut input, &engine, key, "Python").unwrap();
     assert_eq!(learning.save(&personal), Some(true));
     let words = personal.words();
-    assert_eq!(words.entries.len(), 1);
-    assert_eq!(words.entries["python"], "Python");
+    assert_eq!(words.iter().count(), 1);
+    assert_eq!(words.get("python")[0].text, "Python");
     assert_eq!(
         type_in(&engine, personal.session(), "pyth").choice_text(0),
         type_keys(&engine, "pyth").choice_text(0)
@@ -150,4 +157,110 @@ fn raw_chinese_codes_commands_and_nonwords_do_not_become_english_pins() {
     let input = type_keys(&engine, "Gemini");
     assert!(input.learning(Key::Cancel, &engine, "Gemini").is_none());
     assert!(input.learning(Key::Confirm, &engine, "GeMini").is_none());
+}
+
+#[test]
+fn exact_group_tracks_picks_across_sources_restart_and_single_deletion() {
+    let engine = shared_model();
+    let dir = tempfile::tempdir().unwrap();
+    let personal = Personal::open(dir.path()).unwrap();
+    let mut input = type_in(&engine, personal.session(), "lina");
+    assert!(matches!(pick(&mut input, &engine, "丽"), Outcome::Preview));
+    let index = (0..input.choice_count())
+        .find(|&i| input.choice_text(i) == Some("娜"))
+        .unwrap();
+    let last = Key::Candidate {
+        index,
+        confirm: true,
+    };
+    let add = commit(&mut input, &engine, last, "丽娜").unwrap();
+    assert_eq!(add.save(&personal), Some(true));
+    let mut input = type_in(&engine, personal.session(), "Lina");
+    let add = commit(&mut input, &engine, Key::Literal, "Lina").unwrap();
+    assert_eq!(add.save(&personal), Some(true));
+    personal
+        .save(&personal.words(), None, "LiNa", "莉娜")
+        .unwrap();
+    let check = |p: &Personal, expected: &[&str]| {
+        let i = type_in(&engine, p.session(), "lina");
+        for (n, &text) in expected.iter().enumerate() {
+            assert_eq!(i.custom_word(n), Some(("lina", text)));
+            assert_eq!(
+                (0..i.choice_count())
+                    .filter(|&j| i.choice_text(j) == Some(text))
+                    .count(),
+                1
+            );
+        }
+        assert!(i.custom_word(expected.len()).is_none());
+        i
+    };
+    let mut input = check(&personal, &["丽娜", "Lina", "莉娜"]);
+    // A pending choice with no application acknowledgement does not count.
+    let _ = commit(&mut input, &engine, Key::Pick(1), "Lina").unwrap();
+    let mut input = check(&personal, &["丽娜", "Lina", "莉娜"]);
+    let selected = commit(&mut input, &engine, Key::Pick(1), "Lina").unwrap();
+    assert_eq!(selected.save(&personal), None);
+    let mut input = check(&personal, &["Lina", "丽娜", "莉娜"]);
+    input.apply(Key::Step(true), &engine);
+    input.apply(Key::Step(true), &engine);
+    commit(&mut input, &engine, Key::Confirm, "莉娜")
+        .unwrap()
+        .save(&personal);
+    let mut input = type_in(&engine, personal.session(), "lina");
+    let index = (0..3)
+        .find(|&i| input.choice_text(i) == Some("莉娜"))
+        .unwrap();
+    commit(
+        &mut input,
+        &engine,
+        Key::Candidate {
+            index,
+            confirm: true,
+        },
+        "莉娜",
+    )
+    .unwrap()
+    .save(&personal);
+    check(&personal, &["莉娜", "Lina", "丽娜"]);
+    drop(personal);
+    let reopened = Personal::open(dir.path()).unwrap();
+    let mut input = check(&reopened, &["莉娜", "Lina", "丽娜"]);
+    assert!(input.remove_custom_word(1, &reopened, &engine));
+    check(&reopened, &["莉娜", "丽娜"]);
+    assert!(input.remove_custom_word(0, &reopened, &engine));
+    check(&reopened, &["丽娜"]);
+}
+
+#[test]
+fn completion_selects_and_removes_the_full_case_sensitive_entry_only() {
+    let engine = shared_model();
+    let dir = tempfile::tempdir().unwrap();
+    let p = Personal::open(dir.path()).unwrap();
+    p.learn("gemini", "Gemini").unwrap();
+    p.learn("gemini", "GEMINI").unwrap();
+    p.learn("gem", "甲").unwrap();
+    p.learn("gem", "乙").unwrap();
+    let mut i = type_in(&engine, p.session(), "gem");
+    assert_eq!(i.choice_text(0), Some("甲"));
+    assert_eq!(i.choice_text(1), Some("乙"));
+    let index = (2..i.choice_count())
+        .find(|&j| i.choice_text(j) == Some("GEMINI"))
+        .unwrap();
+    let pick = Key::Candidate {
+        index,
+        confirm: true,
+    };
+    commit(&mut i, &engine, pick, "GEMINI").unwrap().save(&p);
+    let next = type_in(&engine, p.session(), "gemini");
+    assert_eq!(next.choice_text(0), Some("GEMINI"));
+    let mut i = type_in(&engine, p.session(), "gem");
+    assert_eq!(i.choice_text(0), Some("甲"));
+    let index = (2..i.choice_count())
+        .find(|&j| i.choice_text(j) == Some("GEMINI"))
+        .unwrap();
+    assert!(i.remove_custom_word(index, &p, &engine));
+    assert_eq!(p.words().get("gem").len(), 2);
+    assert_eq!(p.words().get("gemini").len(), 1);
+    assert_eq!(p.words().get("gemini")[0].text, "Gemini");
 }

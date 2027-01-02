@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const SCHEMA_VERSION: i32 = 1;
+const SCHEMA_VERSION: i32 = 2;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
@@ -67,7 +67,7 @@ impl Database {
         let version: i32 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         match version {
             SCHEMA_VERSION => Ok(true),
-            0 => Ok(false),
+            0 | 1 => Ok(false),
             _ => Err(PersonalError("不支持的个人词库版本").into()),
         }
     }
@@ -95,11 +95,16 @@ impl Database {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // Another process may have initialized the file while we waited for the writer.
         if !Self::schema_ready(&tx)? {
+            // Upgrade the released single-word schema in the same transaction as
+            // the version change. A failed copy leaves the old dictionary intact.
+            let existing = tx.table_exists(None, "custom_words")?;
+            if existing {
+                tx.execute_batch("ALTER TABLE custom_words RENAME TO previous_custom_words")?;
+            }
             tx.execute_batch(
-                "
-                CREATE TABLE IF NOT EXISTS custom_words (
-                    code TEXT PRIMARY KEY COLLATE NOCASE, word TEXT NOT NULL, learned INTEGER NOT NULL,
-                    revision INTEGER NOT NULL UNIQUE
+                "CREATE TABLE custom_words (
+                    code TEXT NOT NULL COLLATE NOCASE, word TEXT NOT NULL, learned INTEGER NOT NULL,
+                    revision INTEGER NOT NULL UNIQUE, PRIMARY KEY(code,word)
                 ) WITHOUT ROWID;
                 CREATE TABLE IF NOT EXISTS dictionary_revision (
                     id INTEGER PRIMARY KEY CHECK (id=1), revision INTEGER NOT NULL, last_removal INTEGER NOT NULL
@@ -111,6 +116,12 @@ impl Database {
                     PRIMARY KEY(code,word)
                 ) WITHOUT ROWID;",
             )?;
+            if existing {
+                tx.execute_batch(
+                    "INSERT INTO custom_words SELECT code,word,learned,revision FROM previous_custom_words;
+                     DROP TABLE previous_custom_words",
+                )?;
+            }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         tx.commit()?;
@@ -121,7 +132,7 @@ impl Database {
     // still references an old snapshot, copy it without blocking a new one.
     fn update_words(index: &Index, change: impl FnOnce(&mut Dictionary)) {
         let mut current = index.words.write().unwrap();
-        if Arc::strong_count(&current.entries) == 1 && Arc::strong_count(&current.learned) == 1 {
+        if Arc::strong_count(&current.entries) == 1 {
             change(&mut current);
         } else {
             let mut copy = current.clone();
@@ -143,8 +154,9 @@ impl Database {
             return Ok(());
         }
         let reset = *seen < removed;
-        let mut stmt =
-            db.prepare_cached("SELECT code,word,learned FROM custom_words WHERE revision>?")?;
+        let mut stmt = db.prepare_cached(
+            "SELECT code,word,learned FROM custom_words WHERE revision>? ORDER BY revision",
+        )?;
         let mut rows = stmt.query([if reset { 0 } else { *seen }])?;
         let mut words = Dictionary::default();
         let mut delta = Vec::new();
@@ -194,22 +206,16 @@ impl Database {
         if let Some(word) = &new {
             let changed = tx.execute(
                 "INSERT INTO custom_words VALUES (?1,?2,?3,?4)
-                ON CONFLICT(code) DO UPDATE SET word=excluded.word, revision=excluded.revision
-                WHERE ?3 AND learned AND word!=excluded.word",
+                ON CONFLICT(code,word) DO NOTHING",
                 params![word.code, word.text, word.learned, revision],
             )?;
             if changed == 0 {
-                ensure!(
-                    word.learned,
-                    "按键 {} 已有首选词，请在自定义词列表中编辑",
-                    word.code
-                );
+                ensure!(word.learned, "相同按键和内容的词条已存在");
                 return Ok(false);
             }
         }
-        let removed = old
-            .as_ref()
-            .is_some_and(|w| new.as_ref().is_none_or(|n| n.code != w.code));
+        // This includes renames within one bucket and changes of source.
+        let removed = old.is_some();
         tx.execute(
             "UPDATE dictionary_revision SET revision=?1,
             last_removal=CASE WHEN ?2 THEN ?1 ELSE last_removal END WHERE id=1",
@@ -219,8 +225,7 @@ impl Database {
         self.words_revision = revision;
         Self::update_words(&self.index, |snapshot| {
             if let Some(old) = old {
-                Arc::make_mut(&mut snapshot.entries).remove(&old.code);
-                Arc::make_mut(&mut snapshot.learned).remove(&old.code);
+                snapshot.remove(&old);
             }
             if let Some(word) = new {
                 snapshot.insert(word);
@@ -328,7 +333,8 @@ impl Database {
         };
         while let Some(row) = rows.next()? {
             let code = row.get_ref(0)?.as_str()?;
-            let pair = Pair::new(code, row.get_ref(1)?.as_str()?);
+            let text = row.get_ref(1)?.as_str()?;
+            let pair = Pair::stored(code, text);
             let weight = Weight {
                 mass: row.get(2)?,
                 last: row.get(3)?,

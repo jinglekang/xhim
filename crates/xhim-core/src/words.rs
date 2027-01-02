@@ -11,7 +11,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use database::Database;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{
         Arc, RwLock,
@@ -34,40 +34,90 @@ pub fn user_dir() -> Result<PathBuf, PersonalError> {
 
 pub fn validate(code: &str, text: &str) -> Result<()> {
     ensure!(super::is_code(code), "请输入 1–64 个字母或数字");
-    ensure!(!text.trim().is_empty(), "请输入首选词");
+    ensure!(!text.trim().is_empty(), "请输入词条内容");
     ensure!(
         !text.contains(['\r', '\n', '\t', '\0']) && text.chars().count() <= 128,
-        "首选词应为单行，最多 128 个字"
+        "词条内容应为单行，最多 128 个字"
     );
     Ok(())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub text: String,
+    pub learned: bool,
+}
+
+/// Each bucket keeps insertion order as the stable tie break for equal scores.
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct Dictionary {
-    pub entries: Arc<BTreeMap<String, String>>,
-    learned: Arc<BTreeSet<String>>,
+    pub(super) entries: Arc<BTreeMap<String, Vec<Entry>>>,
 }
 
 impl Dictionary {
-    pub fn is_learned(&self, key: &str) -> bool {
-        self.learned.contains(key)
+    pub fn get(&self, code: &str) -> &[Entry] {
+        self.entries.get(code).map_or(&[], Vec::as_slice)
     }
 
-    fn original(&self, code: &str) -> Result<Word> {
+    pub fn find(&self, code: &str, text: &str) -> Option<(&str, &Entry)> {
+        let (code, group) = self.entries.get_key_value(code)?;
+        Some((code, group.iter().find(|item| item.text == text)?))
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Entry)> {
+        self.entries
+            .iter()
+            .flat_map(|(key, group)| group.iter().map(move |entry| (key.as_str(), entry)))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    fn original(&self, code: &str, text: &str) -> Result<Word> {
+        let (code, entry) = self.find(code, text).context("原词条不存在")?;
         Ok(Word {
             code: code.into(),
-            text: self.entries.get(code).context("原词条不存在")?.clone(),
-            learned: self.is_learned(code),
+            text: entry.text.clone(),
+            learned: entry.learned,
         })
     }
 
     fn insert(&mut self, word: Word) {
-        if word.learned {
-            Arc::make_mut(&mut self.learned).insert(word.code.clone());
-        } else {
-            Arc::make_mut(&mut self.learned).remove(&word.code);
+        Arc::make_mut(&mut self.entries)
+            .entry(word.code)
+            .or_default()
+            .push(Entry {
+                text: word.text,
+                learned: word.learned,
+            });
+    }
+
+    fn remove(&mut self, word: &Word) {
+        let entries = Arc::make_mut(&mut self.entries);
+        if let Some(group) = entries.get_mut(&word.code) {
+            group.retain(|item| item.text != word.text);
+            if group.is_empty() {
+                entries.remove(&word.code);
+            }
         }
-        Arc::make_mut(&mut self.entries).insert(word.code, word.text);
+    }
+}
+
+impl FromIterator<(String, String)> for Dictionary {
+    fn from_iter<T: IntoIterator<Item = (String, String)>>(words: T) -> Self {
+        let mut dictionary = Self::default();
+        for (mut code, text) in words {
+            code.make_ascii_lowercase();
+            if dictionary.find(&code, &text).is_none() {
+                dictionary.insert(Word {
+                    code,
+                    text,
+                    learned: false,
+                });
+            }
+        }
+        dictionary
     }
 }
 
@@ -172,12 +222,14 @@ impl Personal {
     pub fn save(
         &self,
         snapshot: &Dictionary,
-        original: Option<&str>,
+        original: Option<(&str, &str)>,
         code: &str,
         text: &str,
     ) -> Result<()> {
         validate(code, text)?;
-        let old = original.map(|key| snapshot.original(key)).transpose()?;
+        let old = original
+            .map(|(key, word)| snapshot.original(key, word))
+            .transpose()?;
         self.edit(
             old,
             Some(Word {
@@ -196,17 +248,18 @@ impl Personal {
         &self,
         snapshot: &Dictionary,
         code: &str,
+        text: &str,
         done: impl FnOnce(bool) + Send + 'static,
     ) -> Result<()> {
         self.queue_edit(
-            Some(snapshot.original(code)?),
+            Some(snapshot.original(code, text)?),
             None,
             Box::new(move |result| done(result.is_ok())),
         )
     }
 
-    pub fn remove(&self, snapshot: &Dictionary, code: &str) -> Result<()> {
-        self.edit(Some(snapshot.original(code)?), None)?;
+    pub fn remove(&self, snapshot: &Dictionary, code: &str, text: &str) -> Result<()> {
+        self.edit(Some(snapshot.original(code, text)?), None)?;
         Ok(())
     }
 
@@ -224,7 +277,12 @@ impl Personal {
 
     /// Called only after the host acknowledged an explicit alternative.
     pub fn record(&self, code: &str, text: &str) {
-        let Some(pair) = Pair::new(code, text) else {
+        // Only saved entries may use arbitrary shortcuts, long codes or pure English.
+        let pair = Pair::new(code, text).or_else(|| {
+            self.index.words.read().unwrap().find(code, text)?;
+            Pair::custom(code, text)
+        });
+        let Some(pair) = pair else {
             return;
         };
         // Reserve space before allocating or changing the local ranking. The worker

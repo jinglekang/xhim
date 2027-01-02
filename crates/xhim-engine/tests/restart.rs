@@ -452,10 +452,10 @@ fn replace_engine_in_place_and_reconnect() {
     assert_eq!(first(&endpoint, "woysxkheuurufa"), "我用行鹤输入法");
     assert_eq!(first(&endpoint, "gemini"), "Gemini");
     let words = personal.refresh().unwrap();
-    assert!(words.is_learned("xkhe"));
-    assert!(words.is_learned("gemini"));
-    assert_eq!(words.entries.len(), 2);
-    personal.remove(&words, "xkhe").unwrap();
+    assert!(words.get("xkhe")[0].learned);
+    assert!(words.get("gemini")[0].learned);
+    assert_eq!(words.iter().count(), 2);
+    personal.remove(&words, "xkhe", "行鹤").unwrap();
     await_first(&endpoint, "xkheuurufa", &original);
     assert_eq!(first(&endpoint, "aidamoxk"), "AI大模型");
 }

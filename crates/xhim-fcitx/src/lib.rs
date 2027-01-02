@@ -153,6 +153,8 @@ impl State {
             Outcome::Cancel => View::default(),
             Outcome::Commit(text) => {
                 self.learning = input.learning(key, &model.engine, &text);
+                // Release the dictionary snapshot before the worker edits its index.
+                self.input = None;
                 self.commit = text;
                 View {
                     commit: self.commit.as_str().into(),

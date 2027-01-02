@@ -67,19 +67,19 @@ fn edit_a_learned_word_search_and_cancel_before_removing() {
     }
     ime.learn("xkhe", "行鹤").unwrap();
     let mut window = Screen::open(dir.path());
-    window.click("搜索按键或首选词");
+    window.click("搜索按键或词条内容");
     window.ctx.input.text.push_str("XKHE");
     window.draw();
     window.click("编辑");
-    window.click("首选词");
+    window.click("词条内容");
     window.ctx.input.push_shortcut(cpui::Shortcut::command('a'));
     window.draw();
     window.ctx.input.text.push_str("行鹤输入法");
     window.draw();
     window.click("保存");
     let words = ime.refresh().unwrap();
-    assert_eq!(words.entries["xkhe"], "行鹤输入法");
-    assert!(!words.is_learned("xkhe"));
+    assert_eq!(words.get("xkhe")[0].text, "行鹤输入法");
+    assert!(!words.get("xkhe")[0].learned);
     window.click("删除词条");
     window.ctx.input.push_key(Key::Escape);
     window.draw();
@@ -87,8 +87,8 @@ fn edit_a_learned_word_search_and_cancel_before_removing() {
     window.click("删除词条");
     window.click("删除");
     let after = ime.refresh().unwrap();
-    assert_eq!(after.entries.len(), 100);
-    assert!(!after.entries.contains_key("xkhe"));
+    assert_eq!(after.iter().count(), 100);
+    assert!(after.get("xkhe").is_empty());
     window.click("清空搜索");
     assert!(
         window
@@ -108,6 +108,36 @@ fn edit_a_learned_word_search_and_cancel_before_removing() {
 }
 
 #[test]
+fn editing_and_deleting_a_filtered_row_leave_same_code_siblings_intact() {
+    let dir = tempfile::tempdir().unwrap();
+    let ime = Personal::open(dir.path()).unwrap();
+    ime.learn("lina", "丽娜").unwrap();
+    ime.learn("lina", "Lina").unwrap();
+    ime.learn("lina", "莉娜").unwrap();
+    let mut window = Screen::open(dir.path());
+    window.click("搜索按键或词条内容");
+    window.ctx.input.text.push('莉');
+    window.draw();
+    window.click("编辑");
+    window.click("词条内容");
+    window.ctx.input.push_shortcut(cpui::Shortcut::command('a'));
+    window.draw();
+    window.ctx.input.text.push_str("莉纳");
+    window.draw();
+    window.click("保存");
+    let words = ime.refresh().unwrap();
+    assert_eq!(words.get("lina").len(), 3);
+    assert!(words.find("lina", "莉娜").is_none());
+    assert!(!words.find("lina", "莉纳").unwrap().1.learned);
+    window.click("删除词条");
+    window.click("删除");
+    let words = ime.refresh().unwrap();
+    assert_eq!(words.get("lina").len(), 2);
+    assert!(words.find("lina", "丽娜").unwrap().1.learned);
+    assert!(words.find("lina", "Lina").unwrap().1.learned);
+}
+
+#[test]
 fn add_and_reject_a_stale_edit() {
     let dir = tempfile::tempdir().unwrap();
     let ime = Personal::open(dir.path()).unwrap();
@@ -121,14 +151,18 @@ fn add_and_reject_a_stale_edit() {
     window.draw();
     window.click("保存");
     let words = ime.refresh().unwrap();
-    assert_eq!(words.entries["xh"], "行鹤");
+    assert_eq!(words.get("xh")[0].text, "行鹤");
     window.click("编辑");
-    ime.save(&words, Some("xh"), "xh", "行鹤双拼").unwrap();
+    ime.save(&words, Some(("xh", "行鹤")), "xh", "行鹤双拼")
+        .unwrap();
     let book = window.app.book.as_ref().unwrap();
-    assert_eq!(book.personal.refresh().unwrap().entries["xh"], "行鹤双拼");
+    assert_eq!(
+        book.personal.refresh().unwrap().get("xh")[0].text,
+        "行鹤双拼"
+    );
     window.draw();
     window.click("保存");
-    assert_eq!(ime.refresh().unwrap().entries["xh"], "行鹤双拼");
+    assert_eq!(ime.refresh().unwrap().get("xh")[0].text, "行鹤双拼");
     window.click("取消");
 }
 
@@ -157,19 +191,27 @@ fn learning_across_clients_respects_pins_and_detects_stale_edits() {
     assert!(!other.learn("xkhe", "行鹤").unwrap());
     // The editor was open before the IME created the first entry.
     editor.save_word(None, "ai", "AI").unwrap();
-    assert!(editor.words.is_learned("xkhe"));
-    assert!(!other.learn("ai", "爱").unwrap());
+    assert!(editor.words.get("xkhe")[0].learned);
+    assert!(other.learn("ai", "爱").unwrap());
     assert!(other.learn("xkhe", "星鹤").unwrap());
-    assert!(editor.remove_word("xkhe").is_err());
     editor.words = editor.personal.refresh().unwrap();
-    assert_eq!(editor.words.entries["xkhe"], "星鹤");
-    editor.save_word(Some("xkhe"), "xkhe", "行鹤").unwrap();
-    assert!(!editor.words.is_learned("xkhe"));
-    assert!(!other.learn("xkhe", "星鹤").unwrap());
+    assert_eq!(
+        editor.find_words("xkhe"),
+        [("xkhe", "行鹤"), ("xkhe", "星鹤")]
+    );
+    let stale = editor.words.clone();
+    editor
+        .save_word(Some(("xkhe", "行鹤")), "xkhe", "行鹤")
+        .unwrap();
+    assert!(other.remove(&stale, "xkhe", "行鹤").is_err());
+    assert!(!other.learn("xkhe", "行鹤").unwrap());
+    editor.remove_word("xkhe", "星鹤").unwrap();
     let words = other.refresh().unwrap();
-    assert_eq!(words.entries["ai"], "AI");
-    assert_eq!(words.entries["xkhe"], "行鹤");
-    assert!(!words.is_learned("xkhe"));
+    assert_eq!(words.get("ai").len(), 2);
+    assert!(!words.find("ai", "AI").unwrap().1.learned);
+    assert!(words.find("ai", "爱").unwrap().1.learned);
+    assert_eq!(words.get("xkhe").len(), 1);
+    assert!(!words.find("xkhe", "行鹤").unwrap().1.learned);
 }
 
 #[test]
@@ -189,20 +231,38 @@ fn existing_words_can_be_found_renamed_and_removed() {
     assert!(store.find_words("不存在").is_empty());
     assert_eq!(store.find_words("").len(), 3);
     let before = load().words;
-    assert!(store.save_word(None, "xh", "重复").is_err());
-    assert!(store.save_word(Some("ml"), "Xh", "冲突").is_err());
-    assert!(store.save_word(Some("ml"), "ml", " ").is_err());
-    assert!(store.save_word(Some("ml"), "x,h", "标点").is_err());
-    assert!(store.save_word(Some("ml"), "x", "换\n行").is_err());
-    assert!(store.remove_word("missing").is_err());
+    assert!(store.save_word(None, "xh", "行鹤").is_err());
+    assert!(
+        store
+            .save_word(Some(("ml", "Machine Learning")), "Xh", "行鹤")
+            .is_err()
+    );
+    assert!(
+        store
+            .save_word(Some(("ml", "Machine Learning")), "ml", " ")
+            .is_err()
+    );
+    assert!(
+        store
+            .save_word(Some(("ml", "Machine Learning")), "x,h", "标点")
+            .is_err()
+    );
+    assert!(
+        store
+            .save_word(Some(("ml", "Machine Learning")), "x", "换\n行")
+            .is_err()
+    );
+    assert!(store.remove_word("missing", "不存在").is_err());
     assert_eq!(before, load().words);
     assert_eq!(store.words, load().words);
-    store.save_word(Some("xh"), "XH2", "行鹤双拼").unwrap();
+    store
+        .save_word(Some(("xh", "行鹤")), "XH2", "行鹤双拼")
+        .unwrap();
     assert_eq!(
         load().find_words("xh"),
         [("xh2", "行鹤双拼"), ("xhim", "行鹤输入法")]
     );
-    store.remove_word("xh2").unwrap();
+    store.remove_word("xh2", "行鹤双拼").unwrap();
     assert_eq!(load().find_words("xh"), [("xhim", "行鹤输入法")]);
 }
 

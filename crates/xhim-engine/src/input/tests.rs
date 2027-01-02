@@ -555,17 +555,22 @@ fn removal_matches_the_displayed_entry_and_keeps_an_identical_model_candidate() 
     assert!(!input.remove_custom_word(1, &personal, &model));
     // Same spelling, but another client upgraded the entry from learned to manual.
     editor
-        .save(&editor.refresh().unwrap(), Some("ciku"), "ciku", "词库")
+        .save(
+            &editor.refresh().unwrap(),
+            Some(("ciku", "词库")),
+            "ciku",
+            "词库",
+        )
         .unwrap();
     assert!(!input.remove_custom_word(0, &personal, &model));
     assert_eq!(input.custom_word(0), Some(("ciku", "词库")));
-    assert!(!personal.words().is_learned("ciku"));
+    assert!(!personal.words().get("ciku")[0].learned);
     assert!(input.remove_custom_word(0, &personal, &model));
     assert_eq!(input.custom_word(0), None);
     assert_eq!(input.choice_text(0), Some("词库"));
     assert_eq!(input.edit.keys(), "ciku");
     assert_eq!(input.edit.selection(), 4..4);
-    assert!(!editor.refresh().unwrap().entries.contains_key("ciku"));
+    assert!(editor.refresh().unwrap().get("ciku").is_empty());
     assert!(matches!(input.apply(Key::Confirm, &model), Outcome::Commit(s) if s == "词库"));
 }
 
@@ -595,8 +600,8 @@ fn removing_the_active_word_preserves_context_and_locked_prefixes() {
     assert_eq!(input.custom_word(0), None);
     input.apply(Key::Erase(true), &model);
     assert_eq!(input.candidates.code, "xkheuurufa");
-    assert_eq!(personal.words().entries.len(), 1);
-    assert_eq!(personal.words().entries["xkhe"], "行鹤");
+    assert_eq!(personal.words().iter().count(), 1);
+    assert_eq!(personal.words().get("xkhe")[0].text, "行鹤");
 }
 
 #[test]
@@ -669,7 +674,7 @@ fn alternate_menu_choices_follow_the_live_order_and_survive_restart() {
     }
     drop(personal);
     let reopened = Personal::open(dir.path()).unwrap();
-    assert!(reopened.words().entries.is_empty());
+    assert!(reopened.words().is_empty());
     for (code, word, original) in saved {
         assert_eq!(
             type_with(code, reopened.session()).choice_text(0),
@@ -733,7 +738,7 @@ fn repeated_explicit_picks_reach_the_first_page_then_become_the_default() {
 
         drop(personal);
         let reopened = Personal::open(dir.path()).unwrap();
-        assert!(reopened.words().entries.is_empty());
+        assert!(reopened.words().is_empty());
         let mut input = compose(reopened.session());
         assert_eq!(input.choice_text(0), Some(word));
         assert!(matches!(input.apply(Key::Confirm, &engine), Outcome::Commit(s) if s == word));

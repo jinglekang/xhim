@@ -1,4 +1,4 @@
-//! Personal scores only apply to exact, already recalled candidates.
+//! Scores for recalled model candidates and exact custom words.
 use crate::{Candidate, Engine};
 use std::{
     collections::HashMap,
@@ -127,6 +127,10 @@ pub(crate) fn width(ch: char) -> Option<usize> {
 pub(crate) enum Pair {
     Short([u8; INLINE]),
     Long(Box<[u8; EXTENDED]>),
+    // A zero tag separates full custom keys from both compact encodings.
+    // A thin pointer keeps the hot key layout at 16 bytes. Pending and
+    // recorded selections can share a long spelling.
+    Custom(Arc<String>),
 }
 
 impl std::borrow::Borrow<[u8]> for Pair {
@@ -134,6 +138,7 @@ impl std::borrow::Borrow<[u8]> for Pair {
         match self {
             Self::Short(bytes) => bytes,
             Self::Long(bytes) => bytes.as_slice(),
+            Self::Custom(text) => text.as_bytes(),
         }
     }
 }
@@ -146,6 +151,22 @@ impl std::hash::Hash for Pair {
 }
 
 impl Pair {
+    pub fn custom(code: &str, word: &str) -> Option<Self> {
+        crate::words::validate(code, word).ok()?;
+        let end = 2 + code.len() + word.len();
+        if end <= INLINE {
+            let mut bytes = [0; INLINE];
+            bytes[1..1 + code.len()].copy_from_slice(code.as_bytes());
+            bytes[2 + code.len()..end].copy_from_slice(word.as_bytes());
+            return Some(Self::Short(bytes));
+        }
+        Some(Self::Custom(Arc::new(format!("\0{code}\0{word}"))))
+    }
+
+    pub fn stored(code: &str, word: &str) -> Option<Self> {
+        Self::new(code, word).or_else(|| Self::custom(code, word))
+    }
+
     pub fn new(code: &str, word: &str) -> Option<Self> {
         let mut bytes = [0; EXTENDED];
         let key = encode(code, word, &mut bytes)?;
@@ -205,6 +226,10 @@ impl Lengths {
     }
 
     pub fn insert(&mut self, code: &str) {
+        // Arbitrary custom spellings do not participate in substring scoring.
+        if !(2..=MAX_KEYS).contains(&code.len()) || !code.bytes().all(|b| b.is_ascii_lowercase()) {
+            return;
+        }
         self.0[Self::index(code)] |= 1 << (code.len() - 1);
     }
 
@@ -235,6 +260,23 @@ impl Frequencies {
 
     pub fn changed(&self) {
         self.revision.fetch_add(1, Ordering::Release);
+    }
+
+    /// A custom group has no model cost gap. Use the same decayed mass
+    /// as ordinary selections, including any history from before it was saved.
+    pub fn rank_custom(&self, code: &str, words: &mut [&str]) {
+        if words.len() < 2 {
+            return;
+        }
+        let counts = self.counts.read().unwrap();
+        let time = now();
+        words.sort_by_cached_key(|word| {
+            let weight = Pair::stored(code, word)
+                .and_then(|pair| counts.entries.get(&pair))
+                .map_or(0., |weight| weight.at(time));
+            // Non-negative finite floats have the same order as their bit patterns.
+            std::cmp::Reverse(weight.to_bits())
+        });
     }
 
     pub fn adjust(&self, engine: &Engine, code: &str, window: &str, rows: &mut [Candidate]) {
@@ -403,6 +445,20 @@ pub(crate) struct Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_keys_keep_the_frequency_budget_and_exact_identity() {
+        assert!(size_of::<Pair>() <= 16);
+        assert!(size_of::<(Pair, Weight)>() <= 32);
+        assert_ne!(Pair::stored("lina", "Lina"), Pair::stored("lina", "lina"));
+        assert_ne!(Pair::stored("ab", "c"), Pair::stored("a", "bc"));
+        assert_ne!(Pair::stored("lina", "Lina"), Pair::stored("lina", "丽娜"));
+        assert_ne!(
+            Pair::stored("xh", "行鹤自定义短语甲"),
+            Pair::stored("xh", "行鹤自定义短语乙")
+        );
+        assert_eq!(Pair::stored("lina", "丽娜"), Pair::new("lina", "丽娜"));
+    }
 
     #[test]
     fn clock_rollback_restarts_decay_but_short_reordering_is_harmless() {

@@ -11,9 +11,9 @@ pub mod palette;
 #[cfg(windows)]
 mod panel;
 pub mod window;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod word_list;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod words;
 
 #[cfg(windows)]

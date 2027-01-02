@@ -221,7 +221,7 @@ fn exercise(frame: HWND) -> Result<()> {
         thread::sleep(std::time::Duration::from_millis(1));
     }
     assert_eq!(changes.try_recv(), Ok(true));
-    assert!(!personal.words().entries.contains_key("ciku"));
+    assert!(personal.words().get("ciku").is_empty());
     assert!(unsafe { IsWindowVisible(popup) }.as_bool());
     assert_eq!(unsafe { GetFocus() }, edit);
     assert_eq!(text(edit), "ci'ku");
@@ -251,7 +251,7 @@ fn exercise(frame: HWND) -> Result<()> {
         assert!(attempt < 7, "纪检 never promoted");
     }
     assert!(changes.try_recv().is_err());
-    assert!(personal.words().entries.is_empty());
+    assert!(personal.words().is_empty());
     type_keys("ciku")?;
     tap(VK_DOWN)?;
     assert_eq!(text(edit), "ci'ku");
@@ -280,7 +280,7 @@ fn exercise(frame: HWND) -> Result<()> {
     tap(VK_ESCAPE)?;
     assert_eq!(text(edit), "");
     assert!(changes.try_recv().is_err());
-    assert!(personal.words().entries.is_empty());
+    assert!(personal.words().is_empty());
     type_keys("xkhe")?;
     for choice in [first, last] {
         let key = page_to(choice)?;
@@ -292,8 +292,8 @@ fn exercise(frame: HWND) -> Result<()> {
     assert_eq!(text(edit), "行鹤");
     assert_eq!(changes.try_recv(), Ok(true));
     let saved = personal.words();
-    assert!(saved.is_learned("xkhe"));
-    assert_eq!(saved.entries["xkhe"], "行鹤");
+    assert!(saved.get("xkhe")[0].learned);
+    assert_eq!(saved.get("xkhe")[0].text, "行鹤");
     type_keys("xkhe")?;
     assert!(text(edit).ends_with("xk'he"));
     tap(VK_SPACE)?;
@@ -345,17 +345,24 @@ fn exercise(frame: HWND) -> Result<()> {
     tap(VK_1)?;
     assert!(text(edit).ends_with("输入法"));
     // Dictionary changes take effect on the next composition only.
-    assert_eq!(personal.words().entries["xkhe"], "行鹤");
+    assert_eq!(personal.words().get("xkhe")[0].text, "行鹤");
     type_keys("xkhe")?;
     personal
-        .save(&personal.words(), Some("xkhe"), "xkhe", "行鹤输入法")
+        .save(
+            &personal.words(),
+            Some(("xkhe", "行鹤")),
+            "xkhe",
+            "行鹤输入法",
+        )
         .unwrap();
     tap(VK_SPACE)?;
     assert!(text(edit).ends_with("行鹤"));
     type_keys("xkhe")?;
     tap(VK_SPACE)?;
     assert!(text(edit).ends_with("行鹤输入法"));
-    personal.remove(&personal.words(), "xkhe").unwrap();
+    personal
+        .remove(&personal.words(), "xkhe", "行鹤输入法")
+        .unwrap();
     type_keys("xkhe")?;
     tap(VK_SPACE)?;
     assert!(!text(edit).ends_with("行鹤输入法"));

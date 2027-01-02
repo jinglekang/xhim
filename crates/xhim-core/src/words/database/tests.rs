@@ -34,7 +34,7 @@ fn initialization_commits_the_version_with_the_schema() -> Result<()> {
     let store = Database::open(dir.path(), Arc::default())?;
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))?,
-        1
+        SCHEMA_VERSION
     );
     assert_eq!(
         store
@@ -62,9 +62,77 @@ fn initializing_an_unversioned_dictionary_keeps_saved_entries() -> Result<()> {
          PRAGMA user_version=0",
     )?;
     let store = Database::open(dir.path(), Arc::default())?;
-    assert_eq!(store.index.words.read().unwrap().entries["xkhe"], "行鹤");
+    assert_eq!(
+        store.index.words.read().unwrap().get("xkhe")[0].text,
+        "行鹤"
+    );
     assert_eq!(store.frequency_revision, 1);
     assert!(Database::schema_ready(&store.db)?);
+    Ok(())
+}
+
+#[test]
+fn upgrade_from_single_word_schema_preserves_sources_and_frequency() -> Result<()> {
+    let dir = tempdir()?;
+    let db = Connection::open(dir.path().join("user.db"))?;
+    db.execute_batch(
+        "CREATE TABLE custom_words (
+            code TEXT PRIMARY KEY COLLATE NOCASE, word TEXT NOT NULL, learned INTEGER NOT NULL,
+            revision INTEGER NOT NULL UNIQUE
+         ) WITHOUT ROWID;
+         CREATE TABLE dictionary_revision (
+            id INTEGER PRIMARY KEY CHECK (id=1), revision INTEGER NOT NULL, last_removal INTEGER NOT NULL
+         );
+         INSERT INTO dictionary_revision VALUES(1,2,0);
+         INSERT INTO custom_words VALUES('LiNa','丽娜',1,1),('xh','行鹤',0,2);
+         CREATE TABLE frequency (
+            code TEXT NOT NULL, word TEXT NOT NULL, uses INTEGER NOT NULL,
+            mass REAL NOT NULL, last_used INTEGER NOT NULL, revision INTEGER NOT NULL UNIQUE,
+            PRIMARY KEY(code,word)
+         ) WITHOUT ROWID;
+         INSERT INTO frequency VALUES('lina','丽娜',3,3,42,1);
+         PRAGMA user_version=1",
+    )?;
+    let client = crate::words::Personal::open(dir.path())?;
+    assert!(client.words().find("lina", "丽娜").unwrap().1.learned);
+    assert!(!client.words().find("xh", "行鹤").unwrap().1.learned);
+    assert!(client.learn("lina", "Lina")?);
+    assert!(!client.learn("LINA", "Lina")?);
+    assert_eq!(client.words().get("lina").len(), 2);
+    assert_eq!(
+        db.query_row("SELECT uses FROM frequency WHERE word='丽娜'", [], |r| {
+            r.get::<_, i64>(0)
+        })?,
+        3
+    );
+    drop(client);
+    let reopened = crate::words::Personal::open(dir.path())?;
+    reopened.remove(&reopened.words(), "lina", "Lina")?;
+    assert_eq!(reopened.words().get("lina")[0].text, "丽娜");
+    assert!(Database::schema_ready(&db)?);
+    Ok(())
+}
+
+#[test]
+fn failed_upgrade_rolls_back_the_table_and_version() -> Result<()> {
+    let dir = tempdir()?;
+    let db = Connection::open(dir.path().join("user.db"))?;
+    db.execute_batch(
+        "CREATE TABLE custom_words (code TEXT PRIMARY KEY, word TEXT, revision INTEGER);
+         INSERT INTO custom_words VALUES('xh','行鹤',1);
+         PRAGMA user_version=1",
+    )?;
+    assert!(Database::open(dir.path(), Arc::default()).is_err());
+    assert_eq!(
+        db.query_row("PRAGMA user_version", [], |row| row.get::<_, i32>(0))?,
+        1
+    );
+    assert_eq!(
+        db.query_row("SELECT word FROM custom_words", [], |row| row
+            .get::<_, String>(0))?,
+        "行鹤"
+    );
+    assert!(!db.table_exists(None, "previous_custom_words")?);
     Ok(())
 }
 
@@ -228,7 +296,10 @@ fn a_commit_between_the_word_and_frequency_reads_is_seen_on_the_next_poll() -> R
     assert_eq!(store.frequency_revision, 1);
     assert_eq!(store.words_revision, 0);
     store.sync(true)?;
-    assert_eq!(store.index.words.read().unwrap().entries["xkhe"], "行鹤");
+    assert_eq!(
+        store.index.words.read().unwrap().get("xkhe")[0].text,
+        "行鹤"
+    );
     Ok(())
 }
 

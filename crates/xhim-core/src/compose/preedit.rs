@@ -132,7 +132,7 @@ impl Preedit {
         {
             return false;
         }
-        let alternative = index > usize::from(result.promoted_pin)
+        let alternative = index > result.model_default
             && row.kind == "exact"
             && range.len() <= frequency::MAX_KEYS;
         self.insert_lock(range, row.clone(), alternative);
@@ -181,7 +181,7 @@ impl Preedit {
         if self.keys.get(result.active.clone()) != Some(&result.code) {
             return selected;
         }
-        let first = usize::from(result.promoted_pin);
+        let first = result.model_default;
         let Some(chosen) = result
             .items
             .iter()

@@ -18,7 +18,9 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
-[target.'cfg(windows)'.dev-dependencies]
+[dev-dependencies]
+anyhow = "1"
+xhim-core = { path = "../xhim-core" }
 tempfile = "3"
 
 [target.'cfg(windows)'.build-dependencies]

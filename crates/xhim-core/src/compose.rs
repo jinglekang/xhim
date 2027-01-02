@@ -3,11 +3,16 @@ mod preedit;
 pub use choices::{Choice, ChoiceKind, RankedChoice};
 pub use preedit::{Preedit, WordPrefix};
 
-use super::{Candidate, Engine, QueryOptions, add_raw, is_code, words::Dictionary};
+use super::{
+    Candidate, Engine, QueryOptions, add_raw,
+    frequency::Frequencies,
+    is_code,
+    words::{Dictionary, Entry},
+};
 use regex::Regex;
 use std::ops::{Bound, Range};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{HashMap, HashSet},
     sync::{Arc, LazyLock},
 };
 
@@ -126,8 +131,8 @@ pub struct Composition {
     prefix_syllables: Vec<Range<usize>>,
     suffix_syllables: Vec<Range<usize>>,
     pub prefix_cost: f64,
-    personal_prefix: Option<WordPrefix>,
-    promoted_pin: bool,
+    personal_prefixes: Vec<WordPrefix>,
+    model_default: usize,
 }
 
 // Limit scoring to the current sentence. Keep the original editor history
@@ -205,14 +210,15 @@ impl Engine {
     pub(super) fn personal_words<'a>(
         &'a self,
         raw: &'a str,
-        pins: &'a BTreeMap<String, String>,
+        pins: &'a Dictionary,
     ) -> impl DoubleEndedIterator<Item = (usize, &'a str)> {
         let len = if pins.is_empty() { 0 } else { raw.len() };
-        (4..len + 1).step_by(2).filter_map(move |end| {
+        (4..len + 1).step_by(2).flat_map(move |end| {
             let code = &raw[..end];
-            let text = pins.get(code)?;
-            self.matches_word(code, text)
-                .then_some((end, text.as_str()))
+            pins.get(code).iter().filter_map(move |entry| {
+                self.matches_word(code, &entry.text)
+                    .then_some((end, entry.text.as_str()))
+            })
         })
     }
 
@@ -296,8 +302,8 @@ impl Composition {
                 }
             }
             Choice::Prefix(prefix) => {
-                let saved = self.personal_prefix.as_ref()?;
-                (prefix == saved).then_some((&saved.code, &saved.text))
+                let saved = self.personal_prefixes.iter().find(|p| *p == prefix)?;
+                Some((&saved.code, &saved.text))
             }
         }
     }
@@ -362,33 +368,84 @@ impl Composition {
 #[derive(Clone)]
 struct Decoded {
     rows: Arc<[Candidate]>,
-    // A pin equal to the original first choice replaces it without shifting the others.
-    promoted_pin: bool,
+    // Keep track of the model winner even when several exact entries precede it.
+    model_default: usize,
 }
 
-// Match only whole English spellings. A shortcut such as "gh" -> "GitHub"
-// must not expand while entering another word. Keep the original default
-// (and its position behind an exact pin) for confirmation and frequency learning.
-fn complete_english(
-    pins: &BTreeMap<String, String>,
+fn ranked_words<'a>(
+    entries: &'a [Entry],
+    code: &str,
+    scores: Option<&Frequencies>,
+    include: impl Fn(&str) -> bool,
+) -> Vec<&'a str> {
+    let mut words: Vec<_> = entries
+        .iter()
+        .map(|entry| entry.text.as_str())
+        .filter(|text| include(text))
+        .collect();
+    if let Some(scores) = scores {
+        scores.rank_custom(code, &mut words);
+    }
+    words
+}
+
+/// Return the new position of the original winner, so selecting it does not
+/// become an alternative just because custom entries moved in front of it.
+fn promote_words(
+    engine: &Engine,
     raw: &str,
     lower: &str,
     items: &mut Vec<Candidate>,
-    promoted_pin: bool,
+    words: &[&str],
+) -> usize {
+    let baseline = words
+        .iter()
+        .position(|word| items[0].text == *word)
+        .unwrap_or(words.len());
+    let texts: HashSet<_> = words.iter().copied().collect();
+    items.retain(|row| !texts.contains(row.text.as_str()));
+    items.splice(
+        ..0,
+        words.iter().map(|&text| Candidate {
+            text: text.into(),
+            kind: "custom",
+            parts: vec![raw.into()],
+            syllables: if engine.matches_word(lower, text) {
+                (0..raw.len()).step_by(2).map(|i| i..i + 2).collect()
+            } else {
+                vec![]
+            },
+            cost: 0.,
+        }),
+    );
+    baseline
+}
+
+// Only complete full spellings, not aliases. Keep both the entire custom
+// group and the original default ahead of completions.
+fn complete_english(
+    pins: &Dictionary,
+    scores: Option<&Frequencies>,
+    raw: &str,
+    lower: &str,
+    items: &mut Vec<Candidate>,
+    mut pos: usize,
 ) {
     if pins.is_empty() || lower.len() < 3 || !lower.bytes().all(|b| b.is_ascii_lowercase()) {
         return;
     }
-    let mut pos = 1 + usize::from(promoted_pin);
-    for (_, word) in pins
+    for word in pins
+        .entries
         .range::<str, _>((Bound::Excluded(lower), Bound::Unbounded))
         .take_while(|(key, _)| key.starts_with(lower))
-        .filter(|(key, text)| {
-            key.eq_ignore_ascii_case(text) && text.bytes().all(|b| b.is_ascii_alphabetic())
+        .flat_map(|(key, group)| {
+            ranked_words(group, key, scores, |text| {
+                key.eq_ignore_ascii_case(text) && text.bytes().all(|b| b.is_ascii_alphabetic())
+            })
         })
         .take(4)
     {
-        if let Some(i) = items.iter().position(|row| row.text == *word) {
+        if let Some(i) = items.iter().position(|row| row.text == word) {
             if i < pos {
                 if items[i].kind != "custom" {
                     items[i].kind = "custom_completion";
@@ -400,7 +457,7 @@ fn complete_english(
         items.insert(
             pos,
             Candidate {
-                text: word.clone(),
+                text: word.into(),
                 kind: "custom_completion",
                 parts: vec![raw.into()],
                 syllables: vec![],
@@ -437,14 +494,7 @@ impl Session {
     }
 
     pub fn set_dictionary(&mut self, words: impl IntoIterator<Item = (String, String)>) {
-        let mut dictionary = Dictionary::default();
-        dictionary.entries = Arc::new(
-            words
-                .into_iter()
-                .map(|(k, v)| (k.to_ascii_lowercase(), v))
-                .collect(),
-        );
-        self.set_words(dictionary);
+        self.set_words(words.into_iter().collect());
     }
     pub fn remember(&mut self, code: &str, text: &str) {
         if !code.is_empty() {
@@ -549,15 +599,16 @@ impl Session {
                 },
                 options.correct,
             );
-            let pins = &self.dictionary.entries;
-            let initial =
+            let pins = &self.dictionary;
+            let scores = self.preferences.frequencies.as_deref();
+            let initials =
                 if !pins.is_empty() && s.len() >= 4 && s.bytes().all(|b| b.is_ascii_lowercase()) {
-                    pins.get(&s[..2]).filter(|text| {
+                    ranked_words(pins.get(&s[..2]), &s[..2], scores, |text| {
                         let mut chars = text.chars();
                         matches!((chars.next(), chars.next()), (Some('一'..='鿿'), None))
                     })
                 } else {
-                    None
+                    Vec::new()
                 };
             let decoded = self
                 .cache
@@ -572,52 +623,62 @@ impl Session {
                         options,
                         super::LiveInput {
                             preferences: Some(&self.preferences),
-                            pins: (!pins.is_empty()).then_some(pins.as_ref()),
+                            pins: (!pins.is_empty()).then_some(pins),
                             sentence: Some(&mut self.sentence),
                         },
                     );
-                    let promoted_pin = if let Some(pin) = pins.get(&lower) {
-                        let promoted = items.first().is_some_and(|row| &row.text != pin);
-                        items.retain(|r| &r.text != pin);
-                        items.insert(
-                            0,
-                            Candidate {
-                                text: pin.clone(),
-                                kind: "custom",
-                                parts: vec![s.into()],
-                                syllables: if engine.matches_word(&lower, pin) {
-                                    (0..s.len()).step_by(2).map(|i| i..i + 2).collect()
-                                } else {
-                                    vec![]
-                                },
-                                cost: 0.,
-                            },
-                        );
-                        promoted
+                    let words = ranked_words(pins.get(&lower), &lower, scores, |_| true);
+                    let model_default = if words.is_empty() {
+                        usize::from(
+                            initials
+                                .first()
+                                .is_some_and(|ch| engine.repeat_character(s, ch, &mut items)),
+                        )
                     } else {
-                        initial.is_some_and(|ch| engine.repeat_character(s, ch, &mut items))
+                        promote_words(engine, s, &lower, &mut items, &words)
                     };
-                    complete_english(pins, s, &lower, &mut items, promoted_pin);
+                    complete_english(
+                        pins,
+                        scores,
+                        s,
+                        &lower,
+                        &mut items,
+                        words.len().max(model_default + 1),
+                    );
                     Decoded {
                         rows: items.into(),
-                        promoted_pin,
+                        model_default,
                     }
                 });
             self.cache.insert(key, decoded.clone());
-            let Decoded { rows, promoted_pin } = decoded;
+            let Decoded {
+                rows,
+                model_default,
+            } = decoded;
             if Some(i) == active {
-                result.promoted_pin = promoted_pin;
+                result.model_default = model_default;
                 before = false;
                 result.active = chunk.range;
                 result.code = s.into();
-                result.personal_prefix = engine
+                let (end, prefixes) = if let Some((end, _)) = engine
                     .personal_words(s, pins)
                     .rfind(|(end, _)| *end < s.len())
-                    .or_else(|| initial.map(|ch| (2, ch.as_str())))
-                    .map(|(end, text)| WordPrefix {
+                {
+                    let code = &s[..end];
+                    let words = ranked_words(pins.get(code), code, scores, |word| {
+                        engine.matches_word(code, word)
+                    });
+                    (end, words)
+                } else {
+                    (2, initials)
+                };
+                result.personal_prefixes = prefixes
+                    .into_iter()
+                    .map(|text| WordPrefix {
                         code: s[..end].into(),
                         text: text.into(),
-                    });
+                    })
+                    .collect();
                 result.items = if let Some(chosen) = chunk.locked {
                     std::iter::once(chosen.clone())
                         .chain(rows.iter().filter(|row| row.text != chosen.text).cloned())

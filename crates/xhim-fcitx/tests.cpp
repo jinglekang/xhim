@@ -95,6 +95,34 @@ public:
     }
 };
 
+void sameCodeWords(Instance &instance) {
+    Editor ic(instance);
+    ic.type("lina");
+    ic.click("丽");
+    ic.click("娜");
+    ic.expect("丽娜");
+    ic.type("Lina");
+    assert(ic.send(FcitxKey_Return));
+    ic.expect("Lina");
+    ic.type("lina");
+    assert(ic.list()->candidate(0).text().toString() == "丽娜");
+    assert(ic.list()->candidate(1).text().toString() == "Lina");
+    ic.click("Lina");
+    ic.expect("Lina");
+    ic.type("lina");
+    assert(ic.list()->candidate(0).text().toString() == "Lina");
+    assert(ic.list()->candidate(1).text().toString() == "丽娜");
+    ic.click("莉");
+    ic.click("娜");
+    ic.expect("莉娜");
+    ic.type("lina");
+    assert(ic.list()->candidate(0).text().toString() == "Lina");
+    assert(ic.list()->candidate(1).text().toString() == "丽娜");
+    assert(ic.list()->candidate(2).text().toString() == "莉娜");
+    assert(ic.send(FcitxKey_Escape));
+    ic.expect("");
+}
+
 void checkVersion(Editor &ic) {
     ic.type("xhimver");
     const auto list = ic.list();
@@ -797,6 +825,7 @@ void test(Instance &instance) {
 #if __has_include(<fcitx/candidateaction.h>)
     checkRemoval(other);
 #endif
+    sameCodeWords(instance);
     fallback(instance);
     settings(instance);
     shiftInput(instance);

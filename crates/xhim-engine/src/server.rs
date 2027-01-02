@@ -337,7 +337,7 @@ fn candidate_window(
             let updated = update.clone();
             // Only the local popup can enqueue a deletion. The editor receives
             // a read-only refresh, discarded when a different revision is visible.
-            let _ = personal.remove_async(&word.snapshot, &word.code, move |saved| {
+            let _ = personal.remove_async(&word.snapshot, &word.code, &word.text, move |saved| {
                 updated(saved);
                 let mut pid = 0;
                 unsafe {

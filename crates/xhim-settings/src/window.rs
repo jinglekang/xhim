@@ -16,13 +16,13 @@ pub fn options(title: &'static str, (width, height): (u32, u32)) -> Options {
         .theme(palette::theme())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub(crate) struct Page {
     pub title: &'static str,
     pub content: Box<dyn cpui::App>,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 impl cpui::App for Page {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         frame(ui, |ui| {

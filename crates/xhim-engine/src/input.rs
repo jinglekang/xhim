@@ -19,6 +19,7 @@ const MAX_KEYS: usize = 256;
 pub(crate) struct CustomWord {
     pub snapshot: xhim_core::words::Dictionary,
     pub code: String,
+    pub text: String,
 }
 
 pub enum Outcome {
@@ -159,15 +160,27 @@ impl Input {
         if self.is_info() {
             return None;
         }
+        // A deliberate selection counts under the exact stored key, including
+        // English completions and aliases. Neither Space on the default nor
+        // literal commits should reinforce a spelling without a choice.
+        if picked {
+            let index = match key {
+                Key::Pick(row) => self.page() * self.page_size() + row,
+                Key::Candidate { index, .. } => index,
+                _ => self.highlighted,
+            };
+            if let Some((code, saved)) = self.custom_word(index)
+                && saved == text
+            {
+                return Some(Learning::Alternatives(vec![(code.into(), saved.into())]));
+            }
+        }
         let english = self
             .edit
             .english_word(engine, &self.candidates, text, picked);
         if english || (!literal && self.edit.assembled_word(engine, &self.candidates, text)) {
             let code = if english { text } else { self.edit.keys() }.to_ascii_lowercase();
-            let words = self.session.dictionary();
-            if let Some(saved) = words.entries.get(&code)
-                && (saved == text || !words.is_learned(&code))
-            {
+            if self.session.dictionary().find(&code, text).is_some() {
                 return None;
             }
             return Some(Learning::CustomWord {
@@ -248,17 +261,17 @@ impl Input {
         let (key, saved) = self
             .session
             .dictionary()
-            .entries
-            .get_key_value(&code.to_ascii_lowercase())?;
-        (saved == text).then_some((key, saved))
+            .find(&code.to_ascii_lowercase(), text)?;
+        Some((key, &saved.text))
     }
 
     #[cfg(windows)]
     pub(crate) fn custom_word_snapshot(&self, index: usize) -> Option<CustomWord> {
-        let (code, _) = self.custom_word(index)?;
+        let (code, text) = self.custom_word(index)?;
         Some(CustomWord {
             snapshot: self.session.dictionary().clone(),
             code: code.into(),
+            text: text.into(),
         })
     }
 
@@ -268,10 +281,12 @@ impl Input {
         personal: &Personal,
         engine: &Engine,
     ) -> bool {
-        let Some((code, _)) = self.custom_word(index) else {
+        let Some((code, text)) = self.custom_word(index) else {
             return false;
         };
-        let removed = personal.remove(self.session.dictionary(), code).is_ok();
+        let removed = personal
+            .remove(self.session.dictionary(), code, text)
+            .is_ok();
         self.reload_words(personal);
         self.recompute(engine);
         removed

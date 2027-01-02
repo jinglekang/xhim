@@ -84,7 +84,7 @@ impl Engine {
         let prefixes = code.len() >= 4
             && code.bytes().all(|b| b.is_ascii_lowercase())
             && edit.can_lock_prefix(result)
-            && (result.personal_prefix.is_some() || self.lex.cn.contains_key(&code[..2]));
+            && (!result.personal_prefixes.is_empty() || self.lex.cn.contains_key(&code[..2]));
         let standalone = prefixes && code.len() == 4 && !self.lex.en.contains_key(code);
         let mut actions = Vec::new();
         for (i, row) in result.items.iter().enumerate() {
@@ -133,16 +133,25 @@ impl Engine {
             actions.push((gap, Choice::Whole(i), kind));
         }
         if prefixes {
-            if let Some(prefix) = &result.personal_prefix {
-                // A user-defined prefix is an explicit editing action. It
-                // stays immediately after the default, even for tied scores.
-                actions.insert(1, (0., Choice::Prefix(prefix.clone()), ChoiceKind::Prefix));
-            }
+            // Prefix actions never split an exact custom group.
+            let pos = result
+                .items
+                .iter()
+                .take_while(|row| row.kind == "custom")
+                .count()
+                .max(1);
+            actions.splice(
+                pos..pos,
+                result
+                    .personal_prefixes
+                    .iter()
+                    .map(|prefix| (0., Choice::Prefix(prefix.clone()), ChoiceKind::Prefix)),
+            );
             let mut add = |len, text: &str, gap| {
                 if result
-                    .personal_prefix
-                    .as_ref()
-                    .is_some_and(|p| p.code.len() == len && p.text == text)
+                    .personal_prefixes
+                    .iter()
+                    .any(|p| p.code.len() == len && p.text == text)
                 {
                     return;
                 }

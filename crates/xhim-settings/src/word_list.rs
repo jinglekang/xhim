@@ -21,23 +21,27 @@ impl WordBook {
     pub fn find_words(&self, query: &str) -> Vec<(&str, &str)> {
         let query = query.trim().to_ascii_lowercase();
         self.words
-            .entries
             .iter()
-            .filter(|(key, text)| {
+            .filter(|(key, entry)| {
                 query.is_empty()
                     || key.contains(&query)
-                    || text.to_ascii_lowercase().contains(&query)
+                    || entry.text.to_ascii_lowercase().contains(&query)
             })
-            .map(|(key, text)| (key.as_str(), text.as_str()))
+            .map(|(key, entry)| (key, entry.text.as_str()))
             .collect()
     }
-    pub fn save_word(&mut self, original: Option<&str>, code: &str, text: &str) -> Result<()> {
+    pub fn save_word(
+        &mut self,
+        original: Option<(&str, &str)>,
+        code: &str,
+        text: &str,
+    ) -> Result<()> {
         self.personal.save(&self.words, original, code, text)?;
         self.words = self.personal.words();
         Ok(())
     }
-    pub fn remove_word(&mut self, key: &str) -> Result<()> {
-        self.personal.remove(&self.words, key)?;
+    pub fn remove_word(&mut self, key: &str, text: &str) -> Result<()> {
+        self.personal.remove(&self.words, key, text)?;
         self.words = self.personal.words();
         Ok(())
     }
@@ -47,13 +51,13 @@ impl WordBook {
 pub(crate) struct WordManager {
     query: String,
     form: WordForm,
-    deleting: Option<String>,
-    reveal: Option<String>,
+    deleting: Option<(String, String)>,
+    reveal: Option<(String, String)>,
 }
 
 #[derive(Default)]
 struct WordForm {
-    original: Option<String>,
+    original: Option<(String, String)>,
     key: String,
     text: String,
     error: String,
@@ -83,11 +87,11 @@ impl WordManager {
                         .w(54)
                         .text_sm()
                         .muted();
-                    match list::actions(ui, "编辑", "编辑按键和首选词", "删除词条", true)
+                    match list::actions(ui, "编辑", "编辑按键和词条内容", "删除词条", true)
                     {
                         Some(Action::Open) => {
                             self.form = WordForm {
-                                original: Some(key.into()),
+                                original: Some((key.into(), text.into())),
                                 key: key.into(),
                                 text: text.into(),
                                 error: String::new(),
@@ -95,7 +99,7 @@ impl WordManager {
                             ui.open_dialog("word");
                         }
                         Some(Action::Delete) => {
-                            self.deleting = Some(key.into());
+                            self.deleting = Some((key.into(), text.into()));
                             ui.open_dialog("delete-word");
                         }
                         None => {}
@@ -114,8 +118,8 @@ impl WordManager {
                     .w_fill()
                     .icon(Icon::Search)
                     .clearable()
-                    .aria_label("搜索按键或首选词")
-                    .placeholder("搜索按键或首选词")
+                    .aria_label("搜索按键或词条内容")
+                    .placeholder("搜索按键或词条内容")
                     .changed();
                 if ui.button("新增词条").icon(Icon::Plus).primary().clicked() {
                     self.form = WordForm::default();
@@ -123,9 +127,9 @@ impl WordManager {
                 }
             });
             let rows = book.find_words(&self.query);
-            let total = book.words.entries.len();
+            let total = book.words.iter().count();
             ui.row().w_fill().items_center().gap(12).children(|ui| {
-                ui.text("手动词条优先，分步组词和英文词可自动保存在本机。")
+                ui.text("同一组按键可保存多个词，完整匹配时按词频优先显示。")
                     .muted();
                 ui.spacer();
                 ui.text(if self.query.trim().is_empty() {
@@ -164,7 +168,7 @@ impl WordManager {
                     .bg(SOFT)
                     .children(|ui| {
                         ui.text("按键").w(CODE_WIDTH).text_sm().muted();
-                        ui.text("首选词").w_fill().text_sm().muted();
+                        ui.text("词条内容").w_fill().text_sm().muted();
                         ui.text("来源").w(54).text_sm().muted();
                         list::heading(ui);
                     });
@@ -172,15 +176,18 @@ impl WordManager {
                     .list(rows.len())
                     .row_height(ROW_HEIGHT)
                     .fill()
-                    .row_key(|i| rows[i].0)
+                    .row_key(|i| rows[i])
                     .show(|ui, i| {
                         let (key, text) = rows[i];
-                        self.row(ui, key, text, book.words.is_learned(key));
+                        let (_, entry) = book.words.find(key, text).unwrap();
+                        self.row(ui, key, text, entry.learned);
                     });
                 if changed {
                     ui.scroll_to_row(&list, 0);
-                } else if let Some(key) = self.reveal.take()
-                    && let Some(i) = rows.iter().position(|row| row.0 == key)
+                } else if let Some((key, text)) = self.reveal.take()
+                    && let Some(i) = rows
+                        .iter()
+                        .position(|row| *row == (key.as_str(), text.as_str()))
                 {
                     ui.scroll_to_row(&list, i);
                 }
@@ -190,12 +197,20 @@ impl WordManager {
 
     fn save_word(&mut self, book: &mut WordBook) -> Result<()> {
         let form = &self.form;
-        book.save_word(form.original.as_deref(), &form.key, &form.text)?;
+        let original = form
+            .original
+            .as_ref()
+            .map(|(key, text)| (key.as_str(), text.as_str()));
+        book.save_word(original, &form.key, &form.text)?;
         let key = form.key.to_ascii_lowercase();
-        if !self.query.is_empty() && !book.find_words(&self.query).iter().any(|r| r.0 == key) {
+        if !self.query.is_empty()
+            && !book
+                .find_words(&self.query)
+                .contains(&(key.as_str(), form.text.as_str()))
+        {
             self.query.clear();
         }
-        self.reveal = Some(key);
+        self.reveal = Some((key, form.text.clone()));
         Ok(())
     }
 
@@ -220,12 +235,12 @@ impl WordManager {
                         .aria_label("按键")
                         .placeholder("例如 xhim")
                         .response();
-                    ui.text("首选词").font_medium();
+                    ui.text("词条内容").font_medium();
                     let word = ui
                         .text_input(&mut form.text)
                         .w_fill()
                         .max_length(128)
-                        .aria_label("首选词")
+                        .aria_label("词条内容")
                         .placeholder("例如 行鹤输入法")
                         .response();
                     if code.submitted() {
@@ -237,7 +252,7 @@ impl WordManager {
                     if !form.error.is_empty() {
                         ui.text(&form.error).w_fill().text_sm().text_color(RED);
                     } else {
-                        ui.text("手动保存的首选词不会被自动学习覆盖。")
+                        ui.text("同一组按键可以添加不同的词。")
                             .w_fill()
                             .muted()
                             .text_sm();
@@ -260,11 +275,9 @@ impl WordManager {
                     });
                 });
             });
-        if let Some(key) = self.deleting.as_deref()
-            && let Some(text) = book.words.entries.get(key)
-        {
+        if let Some((key, text)) = self.deleting.as_ref() {
             let description = format!(
-                "按键 {} 对应的首选词“{}”将从本机词库移除。",
+                "按键 {} 对应的词条“{}”将从本机词库移除。",
                 preview(key),
                 preview(text)
             );
@@ -276,7 +289,7 @@ impl WordManager {
                 .danger()
                 .confirmed()
             {
-                match book.remove_word(key) {
+                match book.remove_word(key, text) {
                     Ok(()) => {
                         ui.toast("已删除自定义词").success();
                     }

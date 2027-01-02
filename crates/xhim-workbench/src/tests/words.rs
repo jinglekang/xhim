@@ -21,17 +21,19 @@ fn external_word_changes_only_affect_personal_analysis() {
     let clean = app.result.clone();
     assert!(other.learn("xkhe", "行鹤").unwrap());
     app.reload_words();
-    assert!(app.store.personal.words().is_learned("xkhe"));
+    assert!(app.store.personal.words().get("xkhe")[0].learned);
     assert_eq!(app.result, clean);
     app.use_personal = true;
     app.refresh(true);
     assert_eq!(app.result.text(0), "行鹤输入法");
     assert_eq!(app.result.items[0].kind, "personal");
-    other.remove(&other.refresh().unwrap(), "xkhe").unwrap();
+    other
+        .remove(&other.refresh().unwrap(), "xkhe", "行鹤")
+        .unwrap();
     app.reload_words();
     app.refresh(false);
     assert_eq!(app.result, clean);
-    assert!(app.store.personal.words().entries.is_empty());
+    assert!(app.store.personal.words().is_empty());
 }
 
 #[test]
@@ -55,11 +57,11 @@ fn settings_edits_refresh_selected_profile_without_losing_analysis_input() {
     return_from_settings(&mut app);
     assert_eq!(app.result.text(0), "行鹤");
     editor
-        .save(&editor.words(), Some("xh"), "xh", "行鹤输入法")
+        .save(&editor.words(), Some(("xh", "行鹤")), "xh", "行鹤输入法")
         .unwrap();
     return_from_settings(&mut app);
     assert_eq!(app.result.text(0), "行鹤输入法");
-    editor.remove(&editor.words(), "xh").unwrap();
+    editor.remove(&editor.words(), "xh", "行鹤输入法").unwrap();
     return_from_settings(&mut app);
     assert!(app.use_personal);
     assert_eq!(app.keys, "xh");
@@ -88,5 +90,5 @@ fn analysis_can_show_learned_order_without_writing_its_own_experiments() {
         reopened.session().compose(&ENGINE, code, "", false).text(0),
         "纪检"
     );
-    assert!(reopened.words().entries.is_empty());
+    assert!(reopened.words().is_empty());
 }
