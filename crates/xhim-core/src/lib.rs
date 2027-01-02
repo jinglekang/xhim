@@ -1259,6 +1259,9 @@ impl Engine {
                 }
                 rows = best(rows, usize::MAX, |r| r);
             }
+            // Evaluate the actual competition, including neighbouring keys.
+            // A provisional sentence ending must never affect prefix search.
+            self.review_short_clause(raw, window, &completions, &mut rows);
         } else {
             rows.extend(corrections.into_iter().map(|(row, _)| row));
         }

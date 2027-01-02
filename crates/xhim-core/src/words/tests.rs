@@ -55,7 +55,13 @@ fn competing_dialogue_readings_can_follow_repeated_selections() -> Result<()> {
     let dir = tempdir()?;
     let personal = Personal::open(dir.path())?;
     let mut session = personal.session();
-    for (keys, other) in [("hfxlni", "很像你"), ("uiyslmjp", "使用连接")] {
+    for (keys, other) in [
+        ("hfxlni", "很像你"),
+        ("uiyslmjp", "使用连接"),
+        ("dvma", "对骂"),
+        ("zzma", "走马"),
+        ("iima", "尺码"),
+    ] {
         let mut edit = crate::Preedit::default();
         assert!(edit.replace(0..0, keys));
         let result = session.compose_edit(&model, &edit, "", false);

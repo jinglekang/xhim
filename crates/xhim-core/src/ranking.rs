@@ -1,9 +1,12 @@
 mod collocations;
+mod short;
 use super::{Candidate, Features, Model, Route};
 use anyhow::{Result, ensure};
 pub(super) use collocations::Contexts;
 use serde::Deserialize;
 use std::collections::HashMap;
+
+const CHAT_CEILING: f64 = 19.;
 
 #[derive(Deserialize)]
 pub(super) struct Ranker {
@@ -72,7 +75,7 @@ impl Ranker {
             return 0.;
         }
         let [_, _, chat] = language.grammar.score(&route.row.text, true);
-        let evidence = (19. - chat).clamp(0., 8.);
+        let evidence = (CHAT_CEILING - chat).clamp(0., 8.);
         let prior = 0.6 * (route.lm - 11.).clamp(0., 10.);
         if whole {
             prior + 0.2 * evidence + 0.1 * (14. - route.lex).clamp(0., 8.)

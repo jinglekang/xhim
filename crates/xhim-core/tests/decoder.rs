@@ -357,6 +357,87 @@ fn single_syllable_continuations_follow_the_committed_word() {
 }
 
 #[test]
+fn four_key_questions_keep_the_competing_word_on_the_first_page() {
+    use xhim_core::{Choice, Preedit};
+    for correct in [false, true] {
+        for (keys, question, alternative, neighbor) in [
+            ("dvma", "对吗", "对骂", false),
+            ("zzma", "走吗", "走马", false),
+            ("iima", "吃吗", "尺码", false),
+            ("ldma", "来吗", "来嘛", false),
+            ("mhma", "忙吗", "木马", true),
+            ("lwma", "累吗", "喇嘛", true),
+        ] {
+            let mut edit = Preedit::default();
+            let mut session = Session::default();
+            for n in 1..keys.len() {
+                edit.sync(&keys[..n], n..n);
+                session.compose_edit(&ENGINE, &edit, "", correct);
+            }
+            edit.sync(keys, keys.len()..keys.len());
+            let result = session.compose_edit(&ENGINE, &edit, "", correct);
+            let menu = ENGINE.choices(&edit, &result);
+            assert!(matches!(menu[0].target, Choice::Whole(0)));
+            assert_eq!(result.text(0), question, "{keys} correct={correct}");
+            assert_eq!(result.items[0].kind, "exact");
+            let visible = menu
+                .iter()
+                .take(5)
+                .any(|c| matches!(c.target, Choice::Whole(i) if result.text(i) == alternative));
+            assert_eq!(visible, !neighbor || correct, "{keys} correct={correct}");
+        }
+    }
+}
+
+#[test]
+fn short_clause_corrections_require_support_from_the_current_context() {
+    let mut session = Session::default();
+    for context in ["检测到", "检查到"] {
+        let result = session.compose(&ENGINE, "mhma", context, true);
+        assert_eq!(result.text(0), "木马", "{context}");
+        assert_eq!(result.items[0].kind, "correct");
+        assert_eq!(result.text(1), "忙吗");
+
+        let result = session.compose(&ENGINE, "mhma", context, false);
+        assert_eq!(result.text(0), "忙吗", "{context}");
+        assert_eq!(result.items[0].kind, "exact");
+        assert!(result.rank("木马").is_none());
+    }
+    for context in ["你现在", "你今天", "你最近", "检测到。", "检测到，"] {
+        let result = session.compose(&ENGINE, "mhma", context, true);
+        assert_eq!(result.text(0), "忙吗", "{context}");
+    }
+    for (context, keys, expected) in [
+        ("现在", "lwma", "累吗"),
+        ("他们", "lwma", "累吗"),
+        ("他现在", "lwma", "累吗"),
+        ("你现在", "zdma", "在吗"),
+        ("你现在", "dsma", "懂吗"),
+        ("今天", "gvma", "贵吗"),
+        ("你最近", "rema", "热吗"),
+    ] {
+        let result = session.compose(&ENGINE, keys, context, true);
+        assert_eq!(result.text(0), expected, "{context} + {keys}");
+    }
+}
+
+#[test]
+fn provisional_question_does_not_override_longer_input_or_personal_words() {
+    let mut session = Session::default();
+    let keys = "zzmagrhx";
+    for n in (1..=keys.len()).chain((4..keys.len()).rev()) {
+        let result = session.compose(&ENGINE, &keys[..n], "", true);
+        if n == 4 {
+            assert_eq!(result.text(0), "走吗");
+        } else if n == keys.len() {
+            assert_eq!(result.text(0), "走马观花");
+        }
+    }
+    session.set_dictionary([("zzma".into(), "走马".into())]);
+    assert_eq!(session.compose(&ENGINE, "zzma", "", true).text(0), "走马");
+}
+
+#[test]
 fn short_questions_compete_with_continuations_and_preserve_complete_words() {
     let mut session = Session::default();
     for (context, keys, expected) in [
@@ -370,6 +451,10 @@ fn short_questions_compete_with_continuations_and_preserve_complete_words() {
         ("是", "ma", "吗"),
         ("行", "ma", "吗"),
         ("对", "ma", "吗"),
+        ("来", "ma", "吗"),
+        ("真", "ma", "吗"),
+        ("人", "ne", "呢"),
+        ("好", "aa", "啊"),
         ("你在", "ma", "吗"),
         ("他在", "ma", "吗"),
         ("能配置shift上屏", "ma", "吗"),
@@ -379,6 +464,15 @@ fn short_questions_compete_with_continuations_and_preserve_complete_words() {
         ("密", "ma", "码"),
         ("代", "ma", "码"),
         ("白", "ma", "马"),
+        ("跑", "ma", "马"),
+        ("黑", "ma", "马"),
+        ("条", "ma", "码"),
+        ("老", "ma", "妈"),
+        ("都", "ba", "把"),
+        ("人", "ma", "吗"),
+        ("这件衣服的", "iima", "尺码"),
+        ("", "muma", "木马"),
+        ("", "lama", "喇嘛"),
         ("妈", "ma", "妈"),
         ("", "hcma", "号码"),
         ("", "ma", "马"),
@@ -394,6 +488,12 @@ fn short_questions_compete_with_continuations_and_preserve_complete_words() {
                 "{context} + {keys}, correct={correct}"
             );
         }
+    }
+    // Several dictionary completions compete here. A second frequency
+    // bonus for one of them would push the question beyond the third slot.
+    for correct in [false, true] {
+        let result = session.compose(&ENGINE, "ma", "大", correct);
+        assert!(result.rank("吗").is_some_and(|rank| rank <= 3));
     }
     session.set_dictionary([("ma".into(), "嘛".into())]);
     assert_eq!(session.compose(&ENGINE, "ma", "在", true).text(0), "嘛");
