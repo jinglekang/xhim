@@ -72,7 +72,8 @@ fn preview_keys(endpoint: &Endpoint, keys: &str) -> (Connection, xhim_ipc::Previ
 
 fn first(endpoint: &Endpoint, keys: &str) -> String {
     let mut pipe = type_keys(endpoint, keys);
-    pipe.send(&Request::Key(Key::Pick(0))).unwrap();
+    // Inspect the default without explicitly picking it and changing its frequency.
+    pipe.send(&Request::Key(Key::Confirm)).unwrap();
     let Reply::Commit { text, learn: false } = pipe.receive(None).unwrap() else {
         panic!()
     };
@@ -257,13 +258,22 @@ fn broken_database_keeps_typing_and_status_available_even_when_logging_fails() {
 }
 
 #[test]
-fn setup_waits_for_a_blocked_final_frequency_write() {
+fn setup_waits_for_blocked_word_and_frequency_writes() {
     let install = install();
     let endpoint = &install.endpoint;
     let mut engine = launch(&install.exe, endpoint);
     let file = install.exe.parent().unwrap().join("xhim/user.db");
     let db = rusqlite::Connection::open(file).unwrap();
     db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    // The normal pipe deadline applies even while another process owns the writer.
+    let mut typing = type_keys(endpoint, "Gemini");
+    typing.send(&Request::Key(Key::Literal)).unwrap();
+    assert!(matches!(typing.receive(None).unwrap(),
+        Reply::Commit { text, learn: true } if text == "Gemini"));
+    typing.send(&Request::Learn).unwrap();
+    assert!(matches!(typing.receive(None).unwrap(), Reply::Saved));
+    drop(typing);
+    assert_eq!(first(endpoint, "gemini"), "Gemini");
     select_alternative(endpoint, "jijm", "纪检", false, true);
     thread::scope(|scope| {
         let stop = scope.spawn(|| endpoint.pause_for_setup());
@@ -287,6 +297,14 @@ fn setup_waits_for_a_blocked_final_frequency_write() {
         )
         .unwrap();
     assert_eq!(uses, 1);
+    let saved: String = db
+        .query_row(
+            "SELECT word FROM custom_words WHERE code='gemini' AND learned=1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(saved, "Gemini");
 }
 
 #[test]

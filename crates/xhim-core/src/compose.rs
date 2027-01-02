@@ -435,8 +435,7 @@ fn complete_english(
         return;
     }
     for word in pins
-        .entries
-        .range::<str, _>((Bound::Excluded(lower), Bound::Unbounded))
+        .groups(Bound::Excluded(lower))
         .take_while(|(key, _)| key.starts_with(lower))
         .flat_map(|(key, group)| {
             ranked_words(group, key, scores, |text| {

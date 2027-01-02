@@ -120,6 +120,29 @@ pub(super) fn exercise(
         assert!(host.active.get().is_none());
         assert_eq!(host.ends.get(), 1);
 
+        // Accepting a contextual default with Space must not pin it, while
+        // a host explicitly selecting and finalizing row zero must pin it.
+        for explicit in [false, true] {
+            context::set_text(&data, "生成式");
+            press(VK_A)?;
+            press(VK_I)?;
+            let ai = active()?;
+            assert_eq!(ai.GetString(0)?.to_string(), "AI");
+            if explicit {
+                ai.SetSelection(0)?;
+                ai.Finalize()?;
+            } else {
+                press(VK_SPACE)?;
+            }
+            assert_eq!(data.text(), "生成式AI");
+            context::set_text(&data, "");
+            press(VK_A)?;
+            press(VK_I)?;
+            assert_eq!(active()?.GetString(0)? == "AI", explicit);
+            press(VK_ESCAPE)?;
+        }
+        context::set_text(&data, "你好");
+
         // Honor pages supplied by the host, including number-key selection.
         press(VK_A)?;
         press(VK_I)?;

@@ -7,7 +7,7 @@ use windows::{
     core::{HSTRING, w},
 };
 
-fn set_text(data: &Document, text: &str) {
+pub(super) fn set_text(data: &Document, text: &str) {
     let text: Vec<u16> = text.encode_utf16().collect();
     let end = text.len() as i32;
     let old = data.text.replace(text).len() as i32;

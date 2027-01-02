@@ -264,3 +264,50 @@ fn completion_selects_and_removes_the_full_case_sensitive_entry_only() {
     assert_eq!(p.words().get("gemini").len(), 1);
     assert_eq!(p.words().get("gemini")[0].text, "Gemini");
 }
+
+#[test]
+fn space_on_the_default_never_teaches_english_but_picking_the_same_row_does() {
+    let engine = shared_model();
+    for (keys, word) in [
+        ("hello", "hello"),
+        ("python", "Python"),
+        ("github", "GitHub"),
+    ] {
+        let mut input = type_keys(&engine, keys);
+        assert!(commit(&mut input, &engine, Key::Confirm, word).is_none());
+        let mut input = type_keys(&engine, keys);
+        assert!(matches!(
+            commit(&mut input, &engine, Key::Pick(0), word),
+            Some(Learning::CustomWord { code, text }) if code == keys && text == word
+        ));
+    }
+}
+
+#[test]
+fn a_host_can_explicitly_choose_the_contextual_first_row() {
+    let engine = shared_model();
+    let dir = tempfile::tempdir().unwrap();
+    let p = Personal::open(dir.path()).unwrap();
+    let mut input = Input::new(p.session(), "生成式".into());
+    for c in "ai".chars() {
+        input.apply(Key::Type(c), &engine);
+    }
+    assert_eq!(input.choice_text(0), Some("AI"));
+    assert!(input.learning(Key::Confirm, &engine, "AI").is_none());
+    let select = Key::Candidate {
+        index: 0,
+        confirm: false,
+    };
+    assert!(matches!(input.apply(select, &engine), Outcome::Preview));
+    let finalize = Key::Candidate {
+        index: input.highlighted,
+        confirm: true,
+    };
+    let selection = commit(&mut input, &engine, finalize, "AI").unwrap();
+    assert!(p.words().is_empty());
+    assert_eq!(selection.save(&p), Some(true));
+    assert_eq!(
+        type_in(&engine, p.session(), "ai").choice_text(0),
+        Some("AI")
+    );
+}

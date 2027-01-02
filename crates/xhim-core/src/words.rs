@@ -11,10 +11,11 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use database::Database;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
+    ops::Bound,
     path::{Path, PathBuf},
     sync::{
-        Arc, RwLock,
+        Arc, Mutex, RwLock,
         mpsc::{self, Sender},
     },
     thread::{self, JoinHandle},
@@ -51,27 +52,71 @@ pub struct Entry {
 /// Each bucket keeps insertion order as the stable tie break for equal scores.
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct Dictionary {
-    pub(super) entries: Arc<BTreeMap<String, Vec<Entry>>>,
+    entries: Arc<BTreeMap<String, Vec<Entry>>>,
+    // Only a reader's snapshot has these buckets. Never clone the entire
+    // committed dictionary on a key event while a write is awaiting retry.
+    pending: BTreeMap<String, Vec<Entry>>,
 }
 
 impl Dictionary {
     pub fn get(&self, code: &str) -> &[Entry] {
-        self.entries.get(code).map_or(&[], Vec::as_slice)
+        self.pending
+            .get(code)
+            .or_else(|| self.entries.get(code))
+            .map_or(&[], Vec::as_slice)
     }
 
     pub fn find(&self, code: &str, text: &str) -> Option<(&str, &Entry)> {
-        let (code, group) = self.entries.get_key_value(code)?;
+        let (code, group) = self
+            .pending
+            .get_key_value(code)
+            .or_else(|| self.entries.get_key_value(code))?;
         Some((code, group.iter().find(|item| item.text == text)?))
     }
 
+    // Merge in key order for both the settings list and prefix completions.
+    pub(super) fn groups(
+        &self,
+        start: Bound<&str>,
+    ) -> impl Iterator<Item = (&String, &Vec<Entry>)> {
+        let range = (start, Bound::Unbounded);
+        let mut stored = self.entries.range::<str, _>(range).peekable();
+        let mut pending = self.pending.range::<str, _>(range).peekable();
+        std::iter::from_fn(move || {
+            if let (Some((a, _)), Some((b, _))) = (stored.peek(), pending.peek()) {
+                if a == b {
+                    stored.next();
+                    return pending.next();
+                }
+                if b < a {
+                    return pending.next();
+                }
+            }
+            stored.next().or_else(|| pending.next())
+        })
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (&str, &Entry)> {
-        self.entries
-            .iter()
+        self.groups(Bound::Unbounded)
             .flat_map(|(key, group)| group.iter().map(move |entry| (key.as_str(), entry)))
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries.is_empty() && self.pending.is_empty()
+    }
+
+    fn preview(&mut self, word: &Word) {
+        if self.find(&word.code, &word.text).is_some() {
+            return;
+        }
+        let group = self
+            .pending
+            .entry(word.code.clone())
+            .or_insert_with(|| self.entries.get(&word.code).cloned().unwrap_or_default());
+        group.push(Entry {
+            text: word.text.clone(),
+            learned: true,
+        });
     }
 
     fn original(&self, code: &str, text: &str) -> Result<Word> {
@@ -121,6 +166,7 @@ impl FromIterator<(String, String)> for Dictionary {
     }
 }
 
+#[derive(Clone)]
 struct Word {
     code: String,
     text: String,
@@ -129,6 +175,7 @@ struct Word {
 
 // Includes both the channel and batches held by the SQLite worker.
 const MAX_PENDING_SELECTIONS: usize = 1024;
+const MAX_PENDING_WORDS: usize = 1024;
 
 struct Selection {
     code: String,
@@ -141,6 +188,8 @@ type EditDone = Box<dyn FnOnce(Result<bool>) + Send>;
 
 enum Command {
     Select(Selection),
+    // Authorizes the worker to persist one more entry from pending_words.
+    Learn,
     // Both None requests a dictionary refresh, even during a frequency retry.
     Edit(Option<Word>, Option<Word>, EditDone),
 }
@@ -148,6 +197,7 @@ enum Command {
 #[derive(Default)]
 struct Index {
     words: RwLock<Dictionary>,
+    pending_words: Mutex<VecDeque<Word>>,
     scores: Arc<Frequencies>,
 }
 
@@ -184,7 +234,12 @@ impl Personal {
     }
 
     pub fn words(&self) -> Dictionary {
-        self.index.words.read().unwrap().clone()
+        let pending = self.index.pending_words.lock().unwrap();
+        let mut snapshot = self.index.words.read().unwrap().clone();
+        for word in pending.iter() {
+            snapshot.preview(word);
+        }
+        snapshot
     }
 
     pub fn session(&self) -> Session {
@@ -275,11 +330,47 @@ impl Personal {
         )
     }
 
+    /// Admit a confirmed automatic word without waiting for SQLite. Explicit
+    /// editor operations still report whether their transaction committed.
+    pub fn queue_learn(&self, code: &str, text: &str) -> Result<bool> {
+        validate(code, text)?;
+        let code = code.to_ascii_lowercase();
+        let mut pending = self.index.pending_words.lock().unwrap();
+        if self.index.words.read().unwrap().find(&code, text).is_some()
+            || pending
+                .iter()
+                .any(|word| word.code == code && word.text == text)
+        {
+            return Ok(false);
+        }
+        ensure!(pending.len() < MAX_PENDING_WORDS, "自动词条写入队列已满");
+        // Serialize sends and pushes together. Only the worker removes entries,
+        // and it never holds this lock while waiting for a database operation.
+        self.queue
+            .as_ref()
+            .unwrap()
+            .send(Command::Learn)
+            .map_err(|_| anyhow::anyhow!("个人词库不可用"))?;
+        pending.push_back(Word {
+            code,
+            text: text.into(),
+            learned: true,
+        });
+        Ok(true)
+    }
+
     /// Called only after the host acknowledged an explicit alternative.
     pub fn record(&self, code: &str, text: &str) {
         // Only saved entries may use arbitrary shortcuts, long codes or pure English.
         let pair = Pair::new(code, text).or_else(|| {
-            self.index.words.read().unwrap().find(code, text)?;
+            let pending = self.index.pending_words.lock().unwrap();
+            if self.index.words.read().unwrap().find(code, text).is_none()
+                && !pending
+                    .iter()
+                    .any(|word| word.code == code && word.text == text)
+            {
+                return None;
+            }
             Pair::custom(code, text)
         });
         let Some(pair) = pair else {

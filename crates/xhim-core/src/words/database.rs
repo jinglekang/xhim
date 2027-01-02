@@ -188,12 +188,11 @@ impl Database {
         Ok(())
     }
 
-    fn edit(&mut self, old: Option<Word>, new: Option<Word>) -> Result<bool> {
+    fn edit(&mut self, old: Option<Word>, new: &[Word]) -> Result<bool> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         Self::sync_words(&tx, &self.index, &mut self.words_revision)?;
-        let revision = self.words_revision + 1;
         if let Some(old) = &old {
             ensure!(
                 tx.execute(
@@ -203,23 +202,31 @@ impl Database {
                 "词条已更新，请重新打开自定义词后操作"
             );
         }
-        if let Some(word) = &new {
+        let mut added = Vec::new();
+        let mut revision = self.words_revision;
+        for word in new {
             let changed = tx.execute(
                 "INSERT INTO custom_words VALUES (?1,?2,?3,?4)
                 ON CONFLICT(code,word) DO NOTHING",
-                params![word.code, word.text, word.learned, revision],
+                params![word.code, word.text, word.learned, revision + 1],
             )?;
             if changed == 0 {
                 ensure!(word.learned, "相同按键和内容的词条已存在");
+                continue;
+            }
+            revision += 1;
+            added.push(word);
+        }
+        if added.is_empty() {
+            if old.is_none() {
                 return Ok(false);
             }
+            revision += 1;
         }
-        // This includes renames within one bucket and changes of source.
-        let removed = old.is_some();
         tx.execute(
             "UPDATE dictionary_revision SET revision=?1,
             last_removal=CASE WHEN ?2 THEN ?1 ELSE last_removal END WHERE id=1",
-            params![revision, removed],
+            params![revision, old.is_some()],
         )?;
         tx.commit()?;
         self.words_revision = revision;
@@ -227,11 +234,72 @@ impl Database {
             if let Some(old) = old {
                 snapshot.remove(&old);
             }
-            if let Some(word) = new {
-                snapshot.insert(word);
+            for word in added {
+                snapshot.insert(word.clone());
             }
         });
         Ok(true)
+    }
+
+    // The front of the shared queue corresponds to Learn commands already
+    // received. Entries after this prefix were posted after the current edit.
+    fn flush_words(&mut self, ready: &mut usize) -> Result<()> {
+        while *ready > 0 {
+            let n = (*ready).min(BATCH_SIZE);
+            let batch: Vec<_> = self
+                .index
+                .pending_words
+                .lock()
+                .unwrap()
+                .iter()
+                .take(n)
+                .cloned()
+                .collect();
+            self.edit(None, &batch)?;
+            self.index.pending_words.lock().unwrap().drain(..n);
+            *ready -= n;
+        }
+        Ok(())
+    }
+
+    fn explicit_edit(
+        &mut self,
+        old: Option<Word>,
+        new: Option<Word>,
+        ready: &mut usize,
+    ) -> Result<bool> {
+        let pending = old.as_ref().and_then(|old| {
+            self.index
+                .pending_words
+                .lock()
+                .unwrap()
+                .iter()
+                .take(*ready)
+                .position(|w| w.code == old.code && w.text == old.text)
+        });
+        // A just-created word can be deleted even while the database is busy.
+        // Cancel a deferred insert only after a replacement has succeeded.
+        let old = old.filter(|w| {
+            pending.is_none()
+                || !w.learned
+                || self
+                    .index
+                    .words
+                    .read()
+                    .unwrap()
+                    .find(&w.code, &w.text)
+                    .is_some()
+        });
+        let changed = if old.is_none() && new.is_none() {
+            true
+        } else {
+            self.edit(old, new.as_slice())?
+        };
+        if let Some(i) = pending {
+            self.index.pending_words.lock().unwrap().remove(i);
+            *ready -= 1;
+        }
+        Ok(changed)
     }
 
     fn data_version(&mut self) -> Option<i64> {
@@ -438,18 +506,20 @@ impl Database {
         Ok(())
     }
 
-    // Leave the normal timeout in place for explicit edits and the final flush.
-    fn try_flush(&mut self, pending: &mut Vec<Selection>) -> Result<()> {
+    // Short write attempts keep the worker responsive to edits. On exit, give
+    // each remaining queue a final attempt with the normal timeout.
+    fn try_write(&mut self, write: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
         self.db.busy_timeout(Duration::from_millis(50))?;
-        let result = self.flush(pending);
+        let result = write(self);
         self.db.busy_timeout(WRITE_TIMEOUT)?;
         result
     }
 
     pub fn run(mut self, rx: Receiver<Command>) {
-        let mut write_failed = false;
         let mut pending = Vec::new();
-        let mut retry: Option<(Instant, Duration)> = None;
+        let mut ready = 0;
+        let mut selections = Retry::default();
+        let mut words = Retry::default();
         let mut next = None;
         loop {
             let cmd = next
@@ -459,50 +529,43 @@ impl Database {
             let mut reply = None;
             let mut idle = false;
             match cmd {
-                Ok(Command::Select(event)) => {
-                    pending.push(event);
-                    for _ in 1..BATCH_SIZE {
-                        match rx.try_recv() {
-                            Ok(Command::Select(event)) => pending.push(event),
-                            Ok(edit) => {
+                Ok(cmd @ (Command::Select(_) | Command::Learn)) => {
+                    for event in std::iter::once(cmd).chain(rx.try_iter()).take(BATCH_SIZE) {
+                        match event {
+                            Command::Select(event) => pending.push(event),
+                            Command::Learn => ready += 1,
+                            edit => {
                                 next = Some(edit);
                                 break;
                             }
-                            Err(_) => break,
                         }
                     }
                 }
                 Ok(Command::Edit(None, None, done)) => reply = Some(done),
-                Ok(Command::Edit(old, new, done)) => done(self.edit(old, new)),
+                Ok(Command::Edit(old, new, done)) => {
+                    done(self.explicit_edit(old, new, &mut ready));
+                    if ready == 0 {
+                        words.reset();
+                    }
+                }
                 Err(RecvTimeoutError::Timeout) => idle = true,
                 Err(RecvTimeoutError::Disconnected) => {
-                    let result = self.flush(&mut pending);
-                    if let Err(e) = result {
-                        record(
-                            &self.root,
-                            "退出时写入词频",
-                            Some(PersonalError::classify(&e).0),
-                        );
-                    } else if write_failed {
-                        record(&self.root, "写入词频", None);
-                    }
+                    let saved = self.flush_words(&mut ready);
+                    words.finish(&self.root, "退出时写入自动词条", "写入自动词条", &saved);
+                    let saved = self.flush(&mut pending);
+                    selections.finish(&self.root, "退出时写入词频", "写入词频", &saved);
                     return;
                 }
             }
-            if !pending.is_empty() && retry.is_none_or(|(due, _)| Instant::now() >= due) {
-                // An idle retry can commit one batch even if a later batch fails.
+            if ready > 0 && words.due() {
                 idle = false;
-                let result = self.try_flush(&mut pending);
-                report(&self.root, "写入词频", &mut write_failed, &result);
-                retry = match result {
-                    Ok(()) => None,
-                    Err(_) => {
-                        let delay = retry.map_or(POLL_INTERVAL, |(_, previous)| {
-                            (previous * 2).min(MAX_RETRY_DELAY)
-                        });
-                        Some((Instant::now() + delay, delay))
-                    }
-                };
+                let result = self.try_write(|db| db.flush_words(&mut ready));
+                words.update(&self.root, "写入自动词条", &result);
+            }
+            if !pending.is_empty() && selections.due() {
+                idle = false;
+                let result = self.try_write(|db| db.flush(&mut pending));
+                selections.update(&self.root, "写入词频", &result);
             }
             let words = self.sync(idle);
             if let Some(done) = reply {
@@ -512,6 +575,48 @@ impl Database {
                         .map_err(|e| PersonalError::classify(&e).into()),
                 );
             }
+        }
+    }
+}
+
+// Keep the two retry schedules independent. A failure in the frequency table
+// must not prevent new custom words from being saved and vice versa.
+#[derive(Default)]
+struct Retry {
+    next: Option<(Instant, Duration)>,
+    failed: bool,
+}
+
+impl Retry {
+    fn due(&self) -> bool {
+        self.next.is_none_or(|(due, _)| Instant::now() >= due)
+    }
+
+    fn reset(&mut self) {
+        self.next = None;
+    }
+
+    fn update(&mut self, root: &Path, operation: &'static str, result: &Result<()>) {
+        report(root, operation, &mut self.failed, result);
+        self.next = result.as_ref().err().map(|_| {
+            let delay = self.next.map_or(POLL_INTERVAL, |(_, previous)| {
+                (previous * 2).min(MAX_RETRY_DELAY)
+            });
+            (Instant::now() + delay, delay)
+        });
+    }
+
+    fn finish(
+        &self,
+        root: &Path,
+        exit: &'static str,
+        operation: &'static str,
+        result: &Result<()>,
+    ) {
+        if let Err(e) = result {
+            record(root, exit, Some(PersonalError::classify(e).0));
+        } else if self.failed {
+            record(root, operation, None);
         }
     }
 }

@@ -68,7 +68,9 @@ impl Workbench {
     pub fn draw(&mut self, ui: &mut Ui<'_>) {
         #[cfg(windows)]
         if let Some(saved) = self.trial.word_update() {
-            self.reload_words();
+            // Trial input shares this index. An explicit SQLite refresh here
+            // would put a busy writer back on the UI thread.
+            self.update_words(self.store.personal.words());
             if !saved {
                 self.notice = "自定义词未能更新，请检查本机词库".into();
             }

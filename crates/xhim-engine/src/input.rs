@@ -131,10 +131,11 @@ pub enum Learning {
 }
 
 impl Learning {
+    /// Acknowledges admission to the local index, not disk durability.
     /// Only changes to the custom dictionary require a UI refresh.
     pub fn save(self, personal: &Personal) -> Option<bool> {
         match self {
-            Self::CustomWord { code, text } => match personal.learn(&code, &text) {
+            Self::CustomWord { code, text } => match personal.queue_learn(&code, &text) {
                 Ok(false) => None,
                 result => Some(result.is_ok()),
             },
@@ -175,9 +176,12 @@ impl Input {
                 return Some(Learning::Alternatives(vec![(code.into(), saved.into())]));
             }
         }
-        let english = self
-            .edit
-            .english_word(engine, &self.candidates, text, picked);
+        // Space may accept a model default that happens to equal the raw keys.
+        // It is neither a request to learn that spelling nor a literal commit.
+        let english = (picked || literal)
+            && self
+                .edit
+                .english_word(engine, &self.candidates, text, picked);
         if english || (!literal && self.edit.assembled_word(engine, &self.candidates, text)) {
             let code = if english { text } else { self.edit.keys() }.to_ascii_lowercase();
             if self.session.dictionary().find(&code, text).is_some() {

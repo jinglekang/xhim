@@ -220,8 +220,7 @@ impl Preedit {
             return false;
         }
         if !picked {
-            // Enter on "nihc" must not displace 你好. Accepting a contextual
-            // default such as "AI" for "ai" also leaves the spelling alone.
+            // Literal Enter or Shift on "nihc" must not displace 你好.
             return self.keys == text
                 && (text.bytes().any(|b| b.is_ascii_uppercase()) || !engine.lex.chinese_run(text));
         }

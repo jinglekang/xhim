@@ -321,15 +321,17 @@ impl Workbench {
             wake.wake();
         });
     }
+    fn update_words(&mut self, words: xhim_core::words::Dictionary) {
+        self.personal.set_words(words);
+        if self.use_personal {
+            // Recompute once after the editor has restored its text selection.
+            self.last = None;
+        }
+    }
+
     fn reload_words(&mut self) {
         match self.store.personal.refresh() {
-            Ok(words) => {
-                self.personal.set_words(words);
-                if self.use_personal {
-                    // Recompute once after the editor has restored its text selection.
-                    self.last = None;
-                }
-            }
+            Ok(words) => self.update_words(words),
             Err(e) => self.notice = e.to_string(),
         }
     }

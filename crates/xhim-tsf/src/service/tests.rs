@@ -373,7 +373,7 @@ fn exercise_tsf(_: &HSTRING) -> Result<()> {
         Ok(xhim_engine::Server::start(
             endpoint.clone(),
             engine.clone(),
-            Err(xhim_core::words::PersonalError::DISABLED),
+            Ok(xhim_core::words::Personal::open(preferences.path()).unwrap()),
             Some(preferences.path()),
             |_| {},
         )

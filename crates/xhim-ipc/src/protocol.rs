@@ -62,8 +62,12 @@ pub struct Preview {
 #[derive(Serialize, Deserialize)]
 pub enum Reply {
     Preview(Preview),
-    Commit { text: String, learn: bool },
+    Commit {
+        text: String,
+        learn: bool,
+    },
     Cancel,
+    /// The engine handled Learn. Database writes can still be pending.
     Saved,
 }
 

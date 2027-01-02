@@ -97,6 +97,9 @@ public:
 
 void sameCodeWords(Instance &instance) {
     Editor ic(instance);
+    // The package check verifies that Space did not add this default.
+    ic.type("world ");
+    ic.expect("world");
     ic.type("lina");
     ic.click("丽");
     ic.click("娜");

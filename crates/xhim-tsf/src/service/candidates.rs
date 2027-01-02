@@ -355,7 +355,12 @@ impl ITfCandidateListUIElementBehavior_Impl for List_Impl {
     }
 
     fn Finalize(&self) -> Result<()> {
-        self.action(Key::Confirm)
+        // The host confirms a specific absolute row, including row zero.
+        // Ordinary Space reaches the engine separately through the key sink.
+        self.action(Key::Candidate {
+            index: self.selected.get() as usize,
+            confirm: true,
+        })
     }
 
     fn Abort(&self) -> Result<()> {

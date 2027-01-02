@@ -333,6 +333,130 @@ fn typing_never_waits_for_the_sqlite_writer() -> Result<()> {
     Ok(())
 }
 
+fn wait_for_words(client: &Personal) {
+    wait_until(|| client.index.pending_words.lock().unwrap().is_empty());
+}
+
+#[test]
+fn automatic_words_are_visible_while_locked_and_retry_in_order_without_duplicates() -> Result<()> {
+    let dir = tempdir()?;
+    let client = Personal::open(dir.path())?;
+    let reader = Personal::open(dir.path())?;
+    client.save(&client.words(), None, "lina", "丽娜")?;
+    let db = Connection::open(dir.path().join("user.db"))?;
+    db.execute_batch("BEGIN IMMEDIATE")?;
+    let start = Instant::now();
+    assert!(client.queue_learn("Gemini", "Gemini")?);
+    assert!(client.queue_learn("lina", "Lina")?);
+    assert!(client.queue_learn("lina", "莉娜")?);
+    assert!(!client.queue_learn("LINA", "Lina")?);
+    assert!(!client.queue_learn("lina", "丽娜")?);
+    let now = client.words();
+    assert!(start.elapsed() < Duration::from_millis(500));
+    assert_eq!(now.get("lina").len(), 3);
+    assert_eq!(now.get("lina")[0].text, "丽娜");
+    assert!(!now.get("lina")[0].learned);
+    assert_eq!(now.get("lina")[1].text, "Lina");
+    assert_eq!(now.get("lina")[2].text, "莉娜");
+    client.record("gemini", "Gemini");
+    client.refresh()?;
+    assert!(reader.refresh()?.get("gemini").is_empty());
+    let model = model();
+    let mut session = client.session();
+    assert_eq!(
+        session.compose(&model, "gemini", "", false).text(0),
+        "Gemini"
+    );
+    assert!(
+        session
+            .compose(&model, "gem", "", false)
+            .rank("Gemini")
+            .is_some()
+    );
+    db.execute_batch("ROLLBACK")?;
+    wait_for_words(&client);
+    wait_for_writes(&client);
+    let saved = reader.refresh()?;
+    assert_eq!(saved.get("lina"), now.get("lina"));
+    assert_eq!(saved.get("gemini"), now.get("gemini"));
+    assert_eq!(saved.iter().count(), 4);
+    assert_eq!(counts(dir.path()), [("Gemini".into(), 1)]);
+    Ok(())
+}
+
+#[test]
+fn deletion_cancels_a_retry_and_same_code_siblings_survive() -> Result<()> {
+    let dir = tempdir()?;
+    let client = Personal::open(dir.path())?;
+    let db = Connection::open(dir.path().join("user.db"))?;
+    db.execute_batch("BEGIN IMMEDIATE")?;
+    client.queue_learn("lina", "丽娜")?;
+    client.queue_learn("lina", "Lina")?;
+    let before = client.refresh()?;
+    client.remove(&before, "lina", "Lina")?;
+    assert_eq!(client.words().get("lina").len(), 1);
+    assert_eq!(before.get("lina").len(), 2);
+    db.execute_batch("ROLLBACK")?;
+    // A normal exit still flushes remaining words before the next scheduled retry.
+    drop(client);
+    let reopened = Personal::open(dir.path())?;
+    let words = reopened.words();
+    assert_eq!(words.get("lina").len(), 1);
+    assert_eq!(words.get("lina")[0].text, "丽娜");
+    Ok(())
+}
+
+#[test]
+fn manual_replacements_and_concurrent_manual_words_survive_a_learning_retry() -> Result<()> {
+    let dir = tempdir()?;
+    let client = Personal::open(dir.path())?;
+    let db = Connection::open(dir.path().join("user.db"))?;
+    db.execute_batch("BEGIN IMMEDIATE")?;
+    client.queue_learn("gemini", "Gemini")?;
+    client.queue_learn("lina", "Lina")?;
+    let words = client.refresh()?;
+    db.execute_batch(
+        "INSERT INTO custom_words VALUES('lina','Lina',0,1);
+         UPDATE dictionary_revision SET revision=1; COMMIT",
+    )?;
+    client.save(&words, Some(("gemini", "Gemini")), "gm", "双子座")?;
+    wait_for_words(&client);
+    let persisted = Personal::open(dir.path())?.words();
+    assert!(persisted.get("gemini").is_empty());
+    assert!(!persisted.find("gm", "双子座").unwrap().1.learned);
+    assert!(!persisted.find("lina", "Lina").unwrap().1.learned);
+    assert_eq!(persisted.iter().count(), 2);
+    Ok(())
+}
+
+#[test]
+fn automatic_word_failures_are_bounded_and_do_not_hold_up_frequency() -> Result<()> {
+    let dir = tempdir()?;
+    let client = Personal::open(dir.path())?;
+    let db = Connection::open(dir.path().join("user.db"))?;
+    db.execute_batch(
+        "CREATE TRIGGER reject BEFORE INSERT ON custom_words
+        BEGIN SELECT RAISE(ABORT,'write rejected'); END;",
+    )?;
+    for n in 0..MAX_PENDING_WORDS {
+        assert!(client.queue_learn(&format!("key{n}"), "词")?);
+    }
+    assert!(client.queue_learn("another", "词").is_err());
+    assert!(!client.queue_learn("key0", "词")?);
+    client.record("ciku", "词库");
+    wait_for_writes(&client);
+    assert_eq!(counts(dir.path()), [("词库".into(), 1)]);
+    db.execute_batch("DROP TRIGGER reject")?;
+    wait_for_words(&client);
+    assert!(client.queue_learn("another", "词")?);
+    drop(client);
+    assert_eq!(
+        Personal::open(dir.path())?.words().iter().count(),
+        MAX_PENDING_WORDS + 1
+    );
+    Ok(())
+}
+
 #[cfg(windows)]
 #[test]
 fn candidate_deletion_waits_off_the_typing_thread_and_preserves_frequency() -> Result<()> {
