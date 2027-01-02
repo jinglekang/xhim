@@ -1553,6 +1553,51 @@ fn exact_readings_are_reviewed_before_competing_with_corrections() {
 }
 
 #[test]
+fn crowded_homophones_leave_corrected_words_reachable() {
+    let mut session = Session::default();
+    for (keys, first, neighbor, limit, spelling) in [
+        ("jijx", "几家", "计划", 5, "jihx"),
+        ("vghc", "正好", "账号", 10, "vhhc"),
+    ] {
+        for correct in [false, true, false] {
+            let r = session.compose(&ENGINE, keys, "", correct);
+            assert_eq!(r.text(0), first);
+            assert_eq!(r.items[0].kind, "exact");
+            if correct {
+                let position = r.rank(neighbor).unwrap();
+                assert!(position <= limit, "{keys} {neighbor} #{position}");
+                assert_eq!(r.items[position - 1].kind, "correct");
+            } else {
+                assert!(r.rank(neighbor).is_none());
+            }
+            let exact = session.compose(&ENGINE, spelling, "", correct);
+            assert_eq!(exact.text(0), neighbor);
+            assert_eq!(exact.items[0].kind, "exact");
+        }
+    }
+}
+
+#[test]
+fn stronger_readings_keep_alternate_spellings_and_personal_priority() {
+    let mut session = Session::default();
+    for (keys, first, other) in [
+        ("bubw", "不被", "不背"),
+        ("buyk", "不应", "不赢"),
+        ("nadm", "那点", "哪点"),
+        ("yiwo", "以我", "依我"),
+        ("glde", "广德", "光的"),
+    ] {
+        for correct in [true, false] {
+            let r = session.compose(&ENGINE, keys, "", correct);
+            assert_eq!(r.text(0), first, "{keys}");
+            assert_eq!(r.text(1), other, "{keys}");
+        }
+    }
+    session.set_dictionary([("bubw".into(), "不背".into())]);
+    assert_eq!(session.compose(&ENGINE, "bubw", "", true).text(0), "不背");
+}
+
+#[test]
 fn pair_calibration_preserves_neighbor_corrections() {
     for (mistyped, keys, word) in [
         ("iijm", "uijm", "时间"),

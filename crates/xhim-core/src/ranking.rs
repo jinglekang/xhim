@@ -6,6 +6,11 @@ pub(super) use collocations::Contexts;
 use serde::Deserialize;
 use std::collections::HashMap;
 
+// Four-key alternatives need either a supported reading of the exact
+// spelling or substantial corpus evidence for a corrected spelling.
+pub(super) const WORD_SUPPORT: f64 = 8.;
+pub(super) const COMMON_PAIR_COUNT: f32 = 1024.;
+
 const CHAT_CEILING: f64 = 19.;
 
 #[derive(Deserialize)]

@@ -1,4 +1,5 @@
 use super::{Candidate, Composition, Engine, Preedit, WordPrefix};
+use crate::ranking::{COMMON_PAIR_COUNT, WORD_SUPPORT};
 
 pub enum Choice {
     Whole(usize),
@@ -25,8 +26,19 @@ pub struct RankedChoice {
     pub score: u8,
 }
 
+const SHORT_LIST: usize = 10;
 const MATCHING_PREFIX_GAP: f64 = 1.5;
 const OTHER_PREFIX_GAP: f64 = 3.;
+
+// Compress a competitive whole option into the interval between the
+// matching initial and unrelated characters. Preserve the order of ties.
+fn before_other_prefixes(gap: f64) -> f64 {
+    if gap <= MATCHING_PREFIX_GAP {
+        return gap;
+    }
+    let delta = gap - MATCHING_PREFIX_GAP;
+    MATCHING_PREFIX_GAP + (OTHER_PREFIX_GAP - MATCHING_PREFIX_GAP) * delta / (1. + delta)
+}
 
 impl Engine {
     fn choice_kind(row: &Candidate, word_score: f64) -> ChoiceKind {
@@ -102,9 +114,7 @@ impl Engine {
                 && ((kind == ChoiceKind::Word && code.len() >= crate::lexicon::LONG_WORD_KEYS)
                     || (kind == ChoiceKind::Phrase && self.paired_alternative(first, row)))
             {
-                let delta = gap - MATCHING_PREFIX_GAP;
-                gap = MATCHING_PREFIX_GAP
-                    + (OTHER_PREFIX_GAP - MATCHING_PREFIX_GAP) * delta / (1. + delta);
+                gap = before_other_prefixes(gap);
             }
             if prefixes && i != 0 && code.len() == 4 {
                 // Strong homophones can compete with prefix selections even
@@ -117,6 +127,10 @@ impl Engine {
                         // also pushing the matching first character down.
                         if standalone && gap > MATCHING_PREFIX_GAP {
                             gap = MATCHING_PREFIX_GAP + (gap - MATCHING_PREFIX_GAP) / support;
+                            if i < SHORT_LIST && word_score >= WORD_SUPPORT {
+                                // A small gap may already beat the compressed score.
+                                gap = gap.min(before_other_prefixes(gap));
+                            }
                         }
                     }
                     // Leave room for common initials after a direct match.
@@ -199,6 +213,14 @@ impl Engine {
                 }
             }
             actions.sort_by(|a, b| a.0.total_cmp(&b.0));
+            if standalone
+                && result.personal_prefixes.is_empty()
+                && first.kind == "exact"
+                && self.has_direct_word(code, &first.text)
+                && let Some(lang) = &self.language
+            {
+                keep_corrections(&mut actions, result, &lang.grammar);
+            }
         }
         actions
             .into_iter()
@@ -208,5 +230,47 @@ impl Engine {
                 score: (100. / (1. + gap / 10.)).round() as u8,
             })
             .collect()
+    }
+}
+
+// Keep the top five actions intact. When single-character prefixes crowd
+// out strong corrections, make room by moving only prefixes down. Existing
+// whole choices in the top ten keep their relative order and never fall.
+fn keep_corrections(
+    actions: &mut [(f64, Choice, ChoiceKind)],
+    result: &Composition,
+    grammar: &xhim_model::Grammar,
+) {
+    let eligible = |action: &(f64, Choice, ChoiceKind)| {
+        matches!(action, (_, Choice::Whole(i), ChoiceKind::Correction)
+            if *i < SHORT_LIST && grammar.observed(&result.items[*i].text) >= COMMON_PAIR_COUNT)
+    };
+    // Only intervene when the top ten have no correction at all.
+    if actions.len() <= SHORT_LIST
+        || actions[..SHORT_LIST]
+            .iter()
+            .any(|a| a.2 == ChoiceKind::Correction)
+        || !actions[SHORT_LIST..].iter().any(eligible)
+    {
+        return;
+    }
+    const PROTECTED: usize = 5;
+    let mut slot = PROTECTED;
+    for i in PROTECTED..actions.len() {
+        let keep = if i < SHORT_LIST {
+            actions[i].2 != ChoiceKind::Prefix || actions[i].0 < OTHER_PREFIX_GAP
+        } else {
+            eligible(&actions[i])
+        };
+        if !keep {
+            continue;
+        }
+        let gap = actions[slot].0;
+        actions[slot..=i].rotate_right(1);
+        actions[slot].0 = gap;
+        slot += 1;
+        if slot == SHORT_LIST {
+            break;
+        }
     }
 }

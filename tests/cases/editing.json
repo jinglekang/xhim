@@ -89,5 +89,23 @@
     "name": "删去后缀恢复原选",
     "steps": [{"keys":"tsui"},{"keys":"mf"},"backspace","backspace"],
     "expected": "同时"
+  },
+  {
+    "name": "两次选中纠错词后在中间插入英文",
+    "correct": true,
+    "steps": [{"keys":"jijx"},{"pick":"计划"},{"keys":"!vghc"},{"pick":"账号"},{"select":[5,5]},{"keys":"github"},{"select":[5,11]},{"pick":"GitHub"}],
+    "expected": "计划！GitHub账号"
+  },
+  {
+    "name": "多次改写中间短句并保留两侧英文",
+    "correct": true,
+    "steps": [{"keys":"Gemini"},{"pick":"Gemini"},{"keys":",nihc,github"},{"pick":"GitHub"},{"select":[7,11]},{"keys":"uijp"},{"select":[7,11]},{"keys":"hvfuxnxi"},{"select":[11,15]},"backspace",{"keys":"xits"}],
+    "expected": "Gemini，恢复系统，GitHub"
+  },
+  {
+    "name": "删去已选纠错词后用原码重打并改换标点",
+    "correct": true,
+    "steps": [{"keys":"jijx"},{"pick":"计划"},{"keys":",code"},{"pick":"Code"},{"select":[0,4]},"backspace",{"keys":"jihx"},{"select":[4,5]},{"keys":"!\n"}],
+    "expected": "计划！\nCode"
   }
 ]

@@ -349,6 +349,40 @@ fn neighbor_correction_can_win_but_never_overrides_the_off_switch() {
 }
 
 #[test]
+fn crowded_corrections_can_be_picked_without_displacing_exact_choices() {
+    let engine = shared_model();
+    for (keys, first, target) in [
+        ("jijx", "几家", "计划"),
+        ("vghc", "正好", "账号"),
+        ("vfdr", "诊断", "真的"),
+        ("uuqk", "抒情", "事情"),
+        ("lmxu", "连续", "联系"),
+    ] {
+        let mut input = type_keys(&engine, keys);
+        assert_eq!(input.choice_text(0), Some(first));
+        assert!((1..5).any(|i| matches!(&input.choices[i].target,
+            Choice::Prefix(p) if first.starts_with(&p.text))));
+        assert!(
+            (1..10).any(|i| input.choice_text(i) == Some(target)),
+            "{keys}"
+        );
+        assert!(input.choices.windows(2).all(|p| p[0].score >= p[1].score));
+        assert!(matches!(pick(&mut input, &engine, target), Outcome::Commit(s) if s == target));
+    }
+    for (keys, word, limit) in [
+        ("jbhh", "金航", 6),
+        ("qudc", "去到", 7),
+        ("xkxk", "猩猩", 10),
+    ] {
+        let input = type_keys(&engine, keys);
+        assert!(
+            (0..limit).any(|i| input.choice_text(i) == Some(word)),
+            "{keys} {word}"
+        );
+    }
+}
+
+#[test]
 fn short_words_and_prefixes_are_ranked_before_paging() {
     let engine = shared_model();
     let mut input = type_keys(&engine, "ciku");

@@ -127,6 +127,39 @@ fn locks_survive_cache_changes_and_stay_out_of_other_compositions() {
 }
 
 #[test]
+fn changing_topics_and_retyping_uses_only_the_current_clause() {
+    let mut session = Session::default();
+    let mut edit = Preedit::default();
+    let mut history = "GitHub v1.2 检测到木马，你现在忙吗，".repeat(12);
+    for (before, keys, expected) in [
+        ("。检测到", "mhma", "木马"),
+        ("！你现在", "mhma", "忙吗"),
+        ("\n这件衣服的", "iima", "尺码"),
+        ("？你还", "iima", "吃吗"),
+        ("。能配置shift上屏", "ma", "吗"),
+        ("\n验证", "ma", "码"),
+        ("。好", "ma", "吗"),
+    ] {
+        history.push_str(before);
+        let fresh = Session::default().compose(&ENGINE, keys, before, true);
+        assert_eq!(fresh.text(0), expected);
+        for n in (1..=keys.len()).chain([keys.len() - 1, keys.len()]) {
+            edit.sync(&keys[..n], n..n);
+            let result = session.compose_edit(&ENGINE, &edit, &history, true);
+            if n == keys.len() {
+                let top = |r: &Composition| {
+                    (0..r.items.len().min(10))
+                        .map(|i| r.text(i))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(top(&result), top(&fresh), "{before} + {keys}");
+            }
+        }
+        history.push_str(expected);
+    }
+}
+
+#[test]
 fn long_input_keeps_a_choice_across_the_decoder_limit() {
     let mut edit = Preedit::default();
     let raw = format!("{}code{}", "nihc".repeat(15), "uijp".repeat(2));
